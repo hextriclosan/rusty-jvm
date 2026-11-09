@@ -444,6 +444,14 @@ impl JavaClass {
         Ok(real_offset)
     }
 
+    pub fn get_static_field_info_by_offset(&self, offset: i64) -> Result<&Arc<FieldInfo>> {
+        let field = self
+            .static_fields
+            .get_index((offset - STATIC_FIELDS_START) as usize)
+            .and_then(|(name, _)| self.fields_info.get(name));
+        field.ok_or_else(|| Error::new_execution(&format!("Invalid static field offset {offset}")))
+    }
+
     pub fn get_static_field_by_offset(&self, offset: i64) -> Result<Arc<FieldValue>> {
         let real_offset = offset - STATIC_FIELDS_START; // adjust offset to match the index in static_fields
         let (_field_name, field_value) = self
