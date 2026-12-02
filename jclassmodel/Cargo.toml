@@ -17,7 +17,7 @@ exclude = ["tests/**"]
 workspace = ".."
 
 [dependencies]
-jclassfile = "0.6.1"
+jclassfile = "0.7.0"
 jdescriptor = "0.2.0"
 bitflags = "2.13.1"
 derive-new = "0.7.0"
