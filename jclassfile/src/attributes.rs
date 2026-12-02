@@ -1177,6 +1177,7 @@ fn get_parameter_annotations(data: &[u8], start_from: &mut usize) -> Result<Vec<
 #[repr(u8)]
 #[allow(non_camel_case_types)]
 #[derive(Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TargetType {
     // Regular type parameter annotations
     CLASS_TYPE_PARAMETER = 0x00,

@@ -81,6 +81,8 @@ pub fn main() {
 `parse` applies format checking ([§4.8][jvms-4.8]): a class file with a wrong magic number, a predefined
 attribute of the wrong length, missing or extra bytes, a constant pool that breaks the constraints of
 [§4.4][jvms-4.4], or a field or method reference with a malformed name, class or descriptor is rejected with an error.
+The length check has the exceptions that [§4.8][jvms-4.8] makes: `StackMapTable`, `AnnotationDefault` and the six
+`Runtime*Annotations` attributes may be shorter than declared, but may not run past their end.
 
 To look into a malformed class file, use `parse_unchecked`, which leaves the constant pool unchecked.
 
