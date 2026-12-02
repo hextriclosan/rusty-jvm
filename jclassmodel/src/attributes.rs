@@ -130,9 +130,9 @@ impl From<&Attribute> for AttributeType {
                 AttributeType::RuntimeInvisibleTypeAnnotations
             }
             Attribute::MethodParameters { .. } => AttributeType::MethodParameters,
-            Attribute::Module => AttributeType::Module,
-            Attribute::ModulePackages => AttributeType::ModulePackages,
-            Attribute::ModuleMainClass => AttributeType::ModuleMainClass,
+            Attribute::Module { .. } => AttributeType::Module,
+            Attribute::ModulePackages { .. } => AttributeType::ModulePackages,
+            Attribute::ModuleMainClass { .. } => AttributeType::ModuleMainClass,
             Attribute::NestHost { .. } => AttributeType::NestHost,
             Attribute::NestMembers { .. } => AttributeType::NestMembers,
             Attribute::Record { .. } => AttributeType::Record,

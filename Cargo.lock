@@ -575,13 +575,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "jclassfile"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8becd7885736c6b62b5b9a96fd4a762064c58217b4f77d155e5465456984648d"
+dependencies = [
+ "bitflags 2.13.2",
+ "cesu8",
+ "derive-new",
+ "getset",
+ "num-traits",
+]
+
+[[package]]
 name = "jclassmodel"
 version = "0.1.1"
 dependencies = [
  "bitflags 2.13.2",
  "derive-new",
  "getset",
- "jclassfile 0.6.1",
+ "jclassfile 0.7.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "jdescriptor 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "mockall",
 ]
