@@ -294,6 +294,30 @@ pub struct FieldModel {
     pub name: String,
     pub descriptor: TypeDescriptor,
     pub modifiers: FieldModifier,
+    /// The value a static field holds before the class initializer runs, from its `ConstantValue`
+    /// attribute (JVMS §4.7.2). javac emits one for a `static final` primitive or `String` field
+    /// initialized with a compile-time constant, and then no store for it in `<clinit>`.
+    ///
+    /// Always `None` for an instance field: JVMS §4.7.2 has a JVM silently ignore the attribute
+    /// there.
+    pub constant_value: Option<ConstantValue>,
+}
+
+/// The value of a `ConstantValue` attribute, of the kind JVMS Table 4.7.2-A pairs with the field's
+/// type.
+///
+/// A `boolean`, `byte`, `char` or `short` field gets an [`ConstantValue::Integer`] just as an
+/// `int` field does, since the class file has no narrower constant; narrowing it to the field's
+/// width is up to whoever stores it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstantValue {
+    Integer(i32),
+    Float(f32),
+    Long(i64),
+    Double(f64),
+    /// The contents of a `java.lang.String` constant, which a JVM interns as it does one loaded by
+    /// `ldc`.
+    String(String),
 }
 
 impl MethodModel {
@@ -442,15 +466,58 @@ impl FieldModel {
             )
         })?;
 
+        let modifiers = FieldModifier::from_bits_truncate(field_info.access_flags().bits());
+
+        // JVMS §4.7.2: the attribute only initializes static fields, so on an instance field it is
+        // ignored rather than checked.
+        let constant_value = if modifiers.contains(FieldModifier::Static) {
+            Attributes::new(field_info.attributes())
+                .get_constant_value_index()
+                .map(|index| {
+                    constant_value(constant_pool, index, &descriptor).ok_or_else(|| {
+                        Error::constant_pool(format!(
+                            "Error getting constant value of field {name} of type {raw_descriptor} by index={index}"
+                        ))
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+
         Ok(Self {
             name,
             descriptor,
-            modifiers: FieldModifier::from_bits_truncate(field_info.access_flags().bits()),
+            modifiers,
+            constant_value,
         })
     }
 
     pub fn is_static(&self) -> bool {
         self.modifiers.contains(FieldModifier::Static)
+    }
+}
+
+/// Resolves a `ConstantValue` index to the kind of entry JVMS Table 4.7.2-A requires for a field
+/// of this type, or `None` when the entry is of another kind or the type takes no constant.
+fn constant_value(
+    constant_pool: &ConstantPool,
+    index: u16,
+    descriptor: &TypeDescriptor,
+) -> Option<ConstantValue> {
+    match descriptor {
+        TypeDescriptor::Integer
+        | TypeDescriptor::Short
+        | TypeDescriptor::Char
+        | TypeDescriptor::Byte
+        | TypeDescriptor::Boolean => constant_pool.get_integer(index).map(ConstantValue::Integer),
+        TypeDescriptor::Float => constant_pool.get_float(index).map(ConstantValue::Float),
+        TypeDescriptor::Long => constant_pool.get_long(index).map(ConstantValue::Long),
+        TypeDescriptor::Double => constant_pool.get_double(index).map(ConstantValue::Double),
+        TypeDescriptor::Object(class_name) if class_name == "java/lang/String" => {
+            constant_pool.get_string(index).map(ConstantValue::String)
+        }
+        _ => None,
     }
 }
 
@@ -500,7 +567,10 @@ mod tests {
         Attribute, MethodParameterFlags, MethodParameterRecord, NestedClassFlags,
     };
     use jclassfile::constant_pool::ConstantPool as Entry;
-    use jclassfile::constant_pool::ConstantPool::{Class, Empty, NameAndType, Utf8};
+    use jclassfile::constant_pool::ConstantPool::{
+        Class, Double, Empty, Float, Integer, Long, NameAndType, Utf8,
+    };
+    use jclassfile::fields::FieldFlags;
 
     #[test]
     fn class_file_version_should_recognise_preview() {
@@ -774,6 +844,120 @@ mod tests {
                 .expect_err("an absent index should not resolve")
                 .kind()
         );
+    }
+
+    /// Constant pool for the `ConstantValue` tests: field name and descriptors at 1-8, then one
+    /// constant of each kind at 9-15 (a `Long` and a `Double` each take two entries).
+    fn constant_value_cpool() -> Vec<Entry> {
+        let utf8 = |value: &str| Utf8 {
+            value: value.into(),
+        };
+        vec![
+            Empty,
+            utf8("VALUE"),
+            utf8("I"),
+            utf8("Z"),
+            utf8("F"),
+            utf8("J"),
+            utf8("D"),
+            utf8("Ljava/lang/String;"),
+            utf8("Ljava/lang/Object;"),
+            Integer { value: 42 },
+            Float { value: 1.5 },
+            Long { value: -7 },
+            Empty,
+            Double { value: 2.25 },
+            Empty,
+            Entry::String { string_index: 16 },
+            utf8("hello"),
+        ]
+    }
+
+    fn field_with_constant_value(
+        access_flags: FieldFlags,
+        descriptor_index: u16,
+        constantvalue_index: u16,
+    ) -> FieldInfo {
+        FieldInfo::new(
+            access_flags,
+            1,
+            descriptor_index,
+            vec![Attribute::ConstantValue {
+                constantvalue_index,
+            }],
+        )
+    }
+
+    #[test]
+    fn should_resolve_constant_value_of_each_kind() {
+        let cases = [
+            (2, 9, ConstantValue::Integer(42)),
+            // narrower types share `CONSTANT_Integer` with `int`
+            (3, 9, ConstantValue::Integer(42)),
+            (4, 10, ConstantValue::Float(1.5)),
+            (5, 11, ConstantValue::Long(-7)),
+            (6, 13, ConstantValue::Double(2.25)),
+            (7, 15, ConstantValue::String("hello".to_string())),
+        ];
+
+        for (descriptor_index, constantvalue_index, expected) in cases {
+            let field_info = field_with_constant_value(
+                FieldFlags::ACC_STATIC | FieldFlags::ACC_FINAL,
+                descriptor_index,
+                constantvalue_index,
+            );
+
+            let actual = FieldModel::new(&field_info, &ConstantPool::new(&constant_value_cpool()))
+                .expect("field should resolve");
+
+            assert_eq!(Some(expected), actual.constant_value);
+        }
+    }
+
+    #[test]
+    fn should_resolve_no_constant_value_without_the_attribute() {
+        let field_info = FieldInfo::new(FieldFlags::ACC_STATIC, 1, 2, vec![]);
+
+        let actual = FieldModel::new(&field_info, &ConstantPool::new(&constant_value_cpool()))
+            .expect("field should resolve");
+
+        assert_eq!(None, actual.constant_value);
+    }
+
+    /// JVMS §4.7.2 has a JVM silently ignore the attribute on an instance field, so it is not
+    /// checked there either: a `long` field naming an `Integer` still resolves.
+    #[test]
+    fn should_ignore_constant_value_of_an_instance_field() {
+        let field_info = field_with_constant_value(FieldFlags::ACC_FINAL, 5, 9);
+
+        let actual = FieldModel::new(&field_info, &ConstantPool::new(&constant_value_cpool()))
+            .expect("field should resolve");
+
+        assert_eq!(None, actual.constant_value);
+    }
+
+    /// Each case names an entry of a kind JVMS Table 4.7.2-A does not pair with the field's type,
+    /// an entry that does not exist, or a constant for a type that takes none.
+    #[test]
+    fn should_fail_on_a_constant_value_that_does_not_fit_the_field() {
+        let cases = [(5, 9), (2, 11), (2, 16), (2, 99), (8, 15)];
+
+        for (descriptor_index, constantvalue_index) in cases {
+            let field_info = field_with_constant_value(
+                FieldFlags::ACC_STATIC,
+                descriptor_index,
+                constantvalue_index,
+            );
+
+            let actual = FieldModel::new(&field_info, &ConstantPool::new(&constant_value_cpool()));
+
+            assert_eq!(
+                ErrorKind::ConstantPool,
+                actual
+                    .expect_err("a mismatched constant should not resolve")
+                    .kind()
+            );
+        }
     }
 
     #[test]

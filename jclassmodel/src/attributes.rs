@@ -321,6 +321,17 @@ impl Attributes {
         ))
     }
 
+    /// The `constantvalue_index` of a field's `ConstantValue` attribute, left unresolved because
+    /// the kind of entry it has to name depends on the field's type.
+    pub(crate) fn get_constant_value_index(&self) -> Option<u16> {
+        match self.data.get(&AttributeType::ConstantValue)? {
+            Attribute::ConstantValue {
+                constantvalue_index,
+            } => Some(*constantvalue_index),
+            _ => None,
+        }
+    }
+
     pub fn get_exception_indexes(&self) -> Option<Vec<u16>> {
         match self.data.get(&AttributeType::Exceptions)? {
             Attribute::Exceptions {
