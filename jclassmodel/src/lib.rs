@@ -88,8 +88,8 @@ pub mod modifiers;
 
 pub use attributes::{Attributes, BootstrapMethodInfo, LocalVariableInfo};
 pub use class_model::{
-    parse, ClassFileVersion, ClassModel, CodeModel, EnclosingMethodInfo, EnclosingMethodRef,
-    FieldModel, MethodModel, ParameterInfo, ParsedClass,
+    parse, ClassFileVersion, ClassModel, CodeModel, ConstantValue, EnclosingMethodInfo,
+    EnclosingMethodRef, FieldModel, MethodModel, ParameterInfo, ParsedClass,
 };
 pub use constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
 pub use error::{Error, ErrorKind, Result};

@@ -136,6 +136,7 @@ declaring your own dependency on it.
 | `Attribute::EnclosingMethod` | `EnclosingMethodInfo` | Two indexes become an enclosing class name plus an `Option` method name and descriptor, since JVMS §4.7.7 allows `method_index` to be zero |
 | `Attribute::Exceptions` | `MethodModel::exceptions` | `exception_index_table: Vec<u16>` becomes `Vec<String>` of thrown class names, in declaration order |
 | `Attribute::SourceFile` | `ClassModel::source_file` | Index becomes `Option<String>` |
+| `Attribute::ConstantValue` | `FieldModel::constant_value` | Index becomes a `ConstantValue` of the kind JVMS Table 4.7.2-A pairs with the field's type, an error if the entry is another kind; `None` on an instance field, where JVMS §4.7.2 ignores it |
 | `Attribute::NestHost` | `Attributes::get_nest_host` | Host class index becomes `Option<String>`; `None` means the class hosts its own nest |
 | `Attribute::NestMembers` | `Attributes::get_nest_members` | `classes: Vec<u16>` becomes `Option<Vec<String>>` of member class names |
 | `Attribute::PermittedSubclasses` | `Attributes::get_permitted_subclasses` | `classes: Vec<u16>` becomes `Option<Vec<String>>`; `None` (not sealed) is kept apart from an empty list |
@@ -157,7 +158,6 @@ Needed by a JVM eventually, roughly in that order:
 
 | Attribute | What it unblocks |
 | --- | --- |
-| `ConstantValue` | Static final initializers. JVMS §5.4.2 has the JVM set these during preparation and javac emits no `<clinit>` store for them, so today they are visible only because javac inlines compile-time constants at their use sites; a reflective field read would see the default value |
 | `Record` | Reflection over record components |
 | `Signature` | Generic type information for reflection |
 
