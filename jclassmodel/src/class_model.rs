@@ -141,6 +141,7 @@ impl ParsedClass {
             .map(|(_annotations, annotations_raw)| annotations_raw);
         let enclosing_method = enclosing_method(&attributes, &constant_pool);
         let source_file = attributes.get_source_file(&constant_pool);
+        let signature = attributes.get_signature(&constant_pool)?;
 
         Ok(ClassModel {
             version,
@@ -156,6 +157,7 @@ impl ParsedClass {
             annotations_raw,
             enclosing_method,
             source_file,
+            signature,
             constant_pool,
             attributes,
         })
@@ -194,6 +196,13 @@ pub struct ClassModel {
     /// What lexically encloses this class, for local and anonymous classes.
     pub enclosing_method: Option<EnclosingMethodInfo>,
     pub source_file: Option<String>,
+    /// The class's generic signature from its `Signature` attribute (JVMS §4.7.9), such as
+    /// `<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/Comparable<TT;>;`. Absent when the
+    /// declaration uses no type variables or parameterized types.
+    ///
+    /// Kept exactly as recorded, neither parsed nor checked: JVMS §4.7.9.1 leaves that to the
+    /// class library, which reports a malformed signature only once reflection asks for it.
+    pub signature: Option<String>,
     pub constant_pool: ConstantPool,
     pub attributes: Attributes,
 }
@@ -264,6 +273,14 @@ pub struct MethodModel {
     pub annotation_default_raw: Option<Vec<u8>>,
     pub annotations_raw: Option<Vec<u8>>,
     pub runtime_visible_annotations: HashSet<String>,
+    /// The method's generic signature from its `Signature` attribute (JVMS §4.7.9), such as
+    /// `<T:Ljava/lang/Object;>(TT;)Ljava/util/List<TT;>;`, kept as recorded like
+    /// [`ClassModel::signature`]. Absent when the declaration uses no type variables or
+    /// parameterized types.
+    ///
+    /// JVMS §4.7.9.1 does not promise that it lists the same parameters as
+    /// [`MethodModel::descriptor`], which remains the authority on what the method takes.
+    pub signature: Option<String>,
 }
 
 /// A formal parameter from the `MethodParameters` attribute (JVMS §4.7.24).
@@ -301,6 +318,10 @@ pub struct FieldModel {
     /// Always `None` for an instance field: JVMS §4.7.2 has a JVM silently ignore the attribute
     /// there.
     pub constant_value: Option<ConstantValue>,
+    /// The field's generic type from its `Signature` attribute (JVMS §4.7.9), such as
+    /// `Ljava/util/List<Ljava/lang/String;>;`, kept as recorded like [`ClassModel::signature`].
+    /// Absent when the declared type uses no type variables or parameterized types.
+    pub signature: Option<String>,
 }
 
 /// The value of a `ConstantValue` attribute, of the kind JVMS Table 4.7.2-A pairs with the field's
@@ -328,17 +349,17 @@ impl MethodModel {
         })?;
 
         let descriptor_index = method_info.descriptor_index();
-        let signature = constant_pool.get_utf8(descriptor_index).ok_or_else(|| {
+        let raw_descriptor = constant_pool.get_utf8(descriptor_index).ok_or_else(|| {
             Error::constant_pool(format!(
-                "error getting method signature by index {descriptor_index}"
+                "error getting method descriptor by index {descriptor_index}"
             ))
         })?;
 
-        let name_signature = format!("{name}:{signature}");
-        let descriptor: MethodDescriptor = signature.parse().map_err(|err| {
+        let name_signature = format!("{name}:{raw_descriptor}");
+        let descriptor: MethodDescriptor = raw_descriptor.parse().map_err(|err| {
             Error::new(
                 ErrorKind::Descriptor,
-                format!("Error parsing signature {signature}: {err}"),
+                format!("Error parsing method descriptor {raw_descriptor}: {err}"),
             )
         })?;
 
@@ -412,6 +433,7 @@ impl MethodModel {
             annotation_default_raw: attributes.get_annotation_default_raw(),
             annotations_raw,
             runtime_visible_annotations,
+            signature: attributes.get_signature(constant_pool)?,
         })
     }
 
@@ -466,12 +488,13 @@ impl FieldModel {
             )
         })?;
 
+        let attributes = Attributes::new(field_info.attributes());
         let modifiers = FieldModifier::from_bits_truncate(field_info.access_flags().bits());
 
         // JVMS §4.7.2: the attribute only initializes static fields, so on an instance field it is
         // ignored rather than checked.
         let constant_value = if modifiers.contains(FieldModifier::Static) {
-            Attributes::new(field_info.attributes())
+            attributes
                 .get_constant_value_index()
                 .map(|index| {
                     constant_value(constant_pool, index, &descriptor).ok_or_else(|| {
@@ -490,6 +513,7 @@ impl FieldModel {
             descriptor,
             modifiers,
             constant_value,
+            signature: attributes.get_signature(constant_pool)?,
         })
     }
 
@@ -566,6 +590,7 @@ mod tests {
     use jclassfile::attributes::{
         Attribute, MethodParameterFlags, MethodParameterRecord, NestedClassFlags,
     };
+    use jclassfile::class_file::ClassFlags;
     use jclassfile::constant_pool::ConstantPool as Entry;
     use jclassfile::constant_pool::ConstantPool::{
         Class, Double, Empty, Float, Integer, Long, NameAndType, Utf8,
@@ -967,5 +992,119 @@ mod tests {
         let actual = enclosing_method(&attributes, &ConstantPool::new(&cpool()));
 
         assert_eq!(None, actual);
+    }
+
+    /// Constant pool for the `Signature` tests: class `Box` extending `java/lang/Object` at 1-4, a
+    /// member name with a field and a method descriptor at 5-7, then the generic signature of the
+    /// class, the field and the method at 8-10.
+    fn signature_cpool() -> Vec<Entry> {
+        let utf8 = |value: &str| Utf8 {
+            value: value.into(),
+        };
+        vec![
+            Empty,
+            Class { name_index: 2 },
+            utf8("Box"),
+            Class { name_index: 4 },
+            utf8("java/lang/Object"),
+            utf8("value"),
+            utf8("Ljava/lang/Object;"),
+            utf8("()Ljava/lang/Object;"),
+            utf8("<T:Ljava/lang/Object;>Ljava/lang/Object;"),
+            utf8("TT;"),
+            utf8("()TT;"),
+        ]
+    }
+
+    /// `abstract class Box<T> { T value; abstract T value(); }`, with a `Signature` attribute on
+    /// the class, the field and the method wherever an index is given.
+    fn generic_class(
+        class_signature: Option<u16>,
+        field_signature: Option<u16>,
+        method_signature: Option<u16>,
+    ) -> ParsedClass {
+        let signature = |index: Option<u16>| -> Vec<Attribute> {
+            index
+                .map(|signature_index| Attribute::Signature { signature_index })
+                .into_iter()
+                .collect()
+        };
+
+        ParsedClass {
+            class_file: ClassFile::new(
+                0xCAFEBABE,
+                0,
+                69,
+                signature_cpool(),
+                ClassFlags::ACC_ABSTRACT,
+                1,
+                3,
+                vec![],
+                vec![FieldInfo::new(
+                    FieldFlags::empty(),
+                    5,
+                    6,
+                    signature(field_signature),
+                )],
+                vec![MethodInfo::new(
+                    MethodFlags::ACC_ABSTRACT,
+                    5,
+                    7,
+                    signature(method_signature),
+                )],
+                signature(class_signature),
+            ),
+        }
+    }
+
+    #[test]
+    fn should_resolve_signatures_of_a_class_its_fields_and_methods() {
+        let actual = generic_class(Some(8), Some(9), Some(10))
+            .into_model_with_recorded_name()
+            .expect("class should resolve");
+
+        assert_eq!(
+            Some("<T:Ljava/lang/Object;>Ljava/lang/Object;"),
+            actual.signature.as_deref()
+        );
+        assert_eq!(Some("TT;"), actual.fields[0].signature.as_deref());
+        assert_eq!(Some("()TT;"), actual.methods[0].signature.as_deref());
+    }
+
+    /// A declaration without generics has no signature at all: its descriptor must not stand in
+    /// for one, or reflection would take the declaration for a generic one.
+    #[test]
+    fn should_resolve_no_signature_without_the_attribute() {
+        let actual = generic_class(None, None, None)
+            .into_model_with_recorded_name()
+            .expect("class should resolve");
+
+        assert_eq!(None, actual.signature);
+        assert_eq!(None, actual.fields[0].signature);
+        assert_eq!(None, actual.methods[0].signature);
+    }
+
+    /// Index 1 is a `Class` entry rather than a `Utf8` one, and index 99 is not in the pool.
+    #[test]
+    fn should_fail_on_an_unresolvable_signature_index() {
+        let cases = [
+            generic_class(Some(1), None, None),
+            generic_class(None, Some(1), None),
+            generic_class(None, None, Some(1)),
+            generic_class(Some(99), None, None),
+            generic_class(None, Some(99), None),
+            generic_class(None, None, Some(99)),
+        ];
+
+        for parsed_class in cases {
+            let actual = parsed_class.into_model_with_recorded_name();
+
+            assert_eq!(
+                ErrorKind::ConstantPool,
+                actual
+                    .expect_err("an unresolvable signature should not resolve")
+                    .kind()
+            );
+        }
     }
 }

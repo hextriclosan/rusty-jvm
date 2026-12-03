@@ -137,6 +137,7 @@ declaring your own dependency on it.
 | `Attribute::Exceptions` | `MethodModel::exceptions` | `exception_index_table: Vec<u16>` becomes `Vec<String>` of thrown class names, in declaration order |
 | `Attribute::SourceFile` | `ClassModel::source_file` | Index becomes `Option<String>` |
 | `Attribute::ConstantValue` | `FieldModel::constant_value` | Index becomes a `ConstantValue` of the kind JVMS Table 4.7.2-A pairs with the field's type, an error if the entry is another kind; `None` on an instance field, where JVMS §4.7.2 ignores it |
+| `Attribute::Signature` | `signature` on `ClassModel`, `MethodModel` and `FieldModel` | Index becomes `Option<String>`, the generic signature exactly as recorded: JVMS §4.7.9.1 leaves parsing and checking it to the class library, when reflection asks |
 | `Attribute::NestHost` | `Attributes::get_nest_host` | Host class index becomes `Option<String>`; `None` means the class hosts its own nest |
 | `Attribute::NestMembers` | `Attributes::get_nest_members` | `classes: Vec<u16>` becomes `Option<Vec<String>>` of member class names |
 | `Attribute::PermittedSubclasses` | `Attributes::get_permitted_subclasses` | `classes: Vec<u16>` becomes `Option<Vec<String>>`; `None` (not sealed) is kept apart from an empty list |
@@ -154,12 +155,11 @@ escape hatch: an attribute is reachable only once it has been modelled here. Any
 parsed by `jclassfile` and held in `Attributes`, but has no accessor yet. Each is a small, additive
 change when a consumer needs it, so treat this as a roadmap rather than a limitation.
 
-Needed by a JVM eventually, roughly in that order:
+Needed by a JVM eventually:
 
 | Attribute | What it unblocks |
 | --- | --- |
 | `Record` | Reflection over record components |
-| `Signature` | Generic type information for reflection |
 
 Deliberately out of scope for now: `StackMapTable`. It exists for the bytecode verifier, so it is
 worth modelling the day there is one, and `jclassfile` already parses it into `Vec<StackMapFrame>`
