@@ -141,7 +141,7 @@ declaring your own dependency on it.
 | `Attribute::NestHost` | `Attributes::get_nest_host` | Host class index becomes `Option<String>`; `None` means the class hosts its own nest |
 | `Attribute::NestMembers` | `Attributes::get_nest_members` | `classes: Vec<u16>` becomes `Option<Vec<String>>` of member class names |
 | `Attribute::PermittedSubclasses` | `Attributes::get_permitted_subclasses` | `classes: Vec<u16>` becomes `Option<Vec<String>>`; `None` (not sealed) is kept apart from an empty list |
-| `Attribute::RuntimeVisibleAnnotations` | `runtime_visible_annotations: HashSet<String>` | Annotation type indexes become type names; the raw bytes stay available as `annotations_raw` for reflection |
+| `Attribute::RuntimeVisibleAnnotations` | `annotations_raw` on `ClassModel`, `MethodModel` and `FieldModel` | The raw bytes, as reflection hands them back to Java unchanged; a method also gets `runtime_visible_annotations: HashSet<String>`, its annotation type indexes resolved into type names |
 | `ClassFlags` | `ClassModifier` | Same bits, owned by this crate so `jclassfile` stays private |
 | `MethodFlags` | `MethodModifier` | Same bits, plus `MethodModel::is_polymorphic_signature()` for the `MethodHandle` case |
 | `FieldFlags` | `FieldModifier` | Same bits, plus `FieldModel::is_static()` for the common case |
