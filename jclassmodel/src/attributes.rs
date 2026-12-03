@@ -351,6 +351,28 @@ impl Attributes {
         }
     }
 
+    /// The generic signature of a class, field or method (`Signature`), or `Ok(None)` when its
+    /// declaration uses no generics; an error when the signature does not resolve.
+    ///
+    /// The string is handed back as recorded: JVMS §4.7.9.1 leaves checking it to the class
+    /// library, at the point reflection asks for it.
+    pub fn get_signature<T: ConstantPoolLookup>(
+        &self,
+        constant_pool: &T,
+    ) -> Result<Option<String>> {
+        match self.data.get(&AttributeType::Signature) {
+            Some(Attribute::Signature { signature_index }) => constant_pool
+                .get_utf8(*signature_index)
+                .map(Some)
+                .ok_or_else(|| {
+                    Error::constant_pool(format!(
+                        "Error getting signature by index={signature_index}"
+                    ))
+                }),
+            _ => Ok(None),
+        }
+    }
+
     /// The host of the nest this class belongs to (`NestHost`), or `Ok(None)` when the class
     /// names none and so hosts its own nest; an error when the host does not resolve.
     pub fn get_nest_host<T: ConstantPoolLookup>(
@@ -769,5 +791,43 @@ mod tests {
                     .kind()
             );
         }
+    }
+
+    #[test]
+    fn should_return_signature() {
+        let attributes = Attributes::new(&[Attribute::Signature { signature_index: 7 }]);
+        let mut mock = MockConstantPoolLookup::new();
+        mock.expect_get_utf8()
+            .withf(|index| *index == 7)
+            .return_const(Some("Ljava/util/List<Ljava/lang/String;>;".to_string()));
+
+        assert_eq!(
+            Some("Ljava/util/List<Ljava/lang/String;>;".to_string()),
+            attributes.get_signature(&mock).unwrap()
+        );
+    }
+
+    #[test]
+    fn should_return_none_for_absent_signature() {
+        let attributes = Attributes::empty();
+        let mut mock = MockConstantPoolLookup::new();
+        mock.expect_get_utf8().never();
+
+        assert_eq!(None, attributes.get_signature(&mock).unwrap());
+    }
+
+    #[test]
+    fn should_reject_unresolvable_signature() {
+        let attributes = Attributes::new(&[Attribute::Signature { signature_index: 7 }]);
+        let mut mock = MockConstantPoolLookup::new();
+        mock.expect_get_utf8().return_const(None);
+
+        assert_eq!(
+            ErrorKind::ConstantPool,
+            attributes
+                .get_signature(&mock)
+                .expect_err("an unresolvable signature should be an error")
+                .kind()
+        );
     }
 }
