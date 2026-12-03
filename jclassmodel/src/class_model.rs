@@ -322,6 +322,9 @@ pub struct FieldModel {
     /// `Ljava/util/List<Ljava/lang/String;>;`, kept as recorded like [`ClassModel::signature`].
     /// Absent when the declared type uses no type variables or parameterized types.
     pub signature: Option<String>,
+    /// Raw `RuntimeVisibleAnnotations` bytes of the field, as reflection hands them back to Java
+    /// unchanged.
+    pub annotations_raw: Option<Vec<u8>>,
 }
 
 /// The value of a `ConstantValue` attribute, of the kind JVMS Table 4.7.2-A pairs with the field's
@@ -508,12 +511,17 @@ impl FieldModel {
             None
         };
 
+        let annotations_raw = attributes
+            .get_annotations(constant_pool)
+            .map(|(_annotations, annotations_raw)| annotations_raw);
+
         Ok(Self {
             name,
             descriptor,
             modifiers,
             constant_value,
             signature: attributes.get_signature(constant_pool)?,
+            annotations_raw,
         })
     }
 
@@ -588,7 +596,7 @@ fn enclosing_method(
 mod tests {
     use super::*;
     use jclassfile::attributes::{
-        Attribute, MethodParameterFlags, MethodParameterRecord, NestedClassFlags,
+        Annotation, Attribute, MethodParameterFlags, MethodParameterRecord, NestedClassFlags,
     };
     use jclassfile::class_file::ClassFlags;
     use jclassfile::constant_pool::ConstantPool as Entry;
@@ -1105,6 +1113,65 @@ mod tests {
                     .expect_err("an unresolvable signature should not resolve")
                     .kind()
             );
+        }
+    }
+
+    /// Constant pool for the field annotation tests: 1 = `"value"`, 2 = `"I"`, then the types of
+    /// two annotations at 3 and 4.
+    fn annotated_field_cpool() -> Vec<Entry> {
+        let utf8 = |value: &str| Utf8 {
+            value: value.into(),
+        };
+        vec![
+            Empty,
+            utf8("value"),
+            utf8("I"),
+            utf8("Ljava/lang/Deprecated;"),
+            utf8("Ljava/lang/SuppressWarnings;"),
+        ]
+    }
+
+    /// A field carrying one annotation that `javac` kept out of reflection's sight.
+    fn runtime_invisible_annotations() -> Attribute {
+        Attribute::RuntimeInvisibleAnnotations {
+            annotations: vec![Annotation::new(4, vec![])],
+        }
+    }
+
+    /// The bytes are the body of the attribute as it stands in the class file, which is what
+    /// `java.lang.reflect.Field` takes, and only of the annotations visible at run time.
+    #[test]
+    fn should_keep_raw_runtime_visible_annotations_of_a_field() {
+        let raw = vec![0, 1, 0, 3, 0, 0];
+        let field_info = FieldInfo::new(
+            FieldFlags::empty(),
+            1,
+            2,
+            vec![
+                runtime_invisible_annotations(),
+                Attribute::RuntimeVisibleAnnotations {
+                    annotations: vec![Annotation::new(3, vec![])],
+                    raw: raw.clone(),
+                },
+            ],
+        );
+
+        let actual = FieldModel::new(&field_info, &ConstantPool::new(&annotated_field_cpool()))
+            .expect("field should resolve");
+
+        assert_eq!(Some(raw), actual.annotations_raw);
+    }
+
+    #[test]
+    fn should_resolve_no_annotations_of_a_field_without_runtime_visible_ones() {
+        for attributes in [vec![], vec![runtime_invisible_annotations()]] {
+            let field_info = FieldInfo::new(FieldFlags::empty(), 1, 2, attributes);
+
+            let actual =
+                FieldModel::new(&field_info, &ConstantPool::new(&annotated_field_cpool()))
+                    .expect("field should resolve");
+
+            assert_eq!(None, actual.annotations_raw);
         }
     }
 }
