@@ -353,6 +353,7 @@ builtin_natives! {
     "java/lang/Class": instance fn getDeclaredConstructors0(flag: boolean) -> constructor_object_array => sn::class::get_declared_constructors0;
     "java/lang/Class": instance fn getRawAnnotations() -> byte_array => sn::class::get_raw_annotations;
     "java/lang/Class": instance fn getEnclosingMethod0() -> object_array => sn::class::get_enclosing_method0;
+    "java/lang/Class": instance fn getGenericSignature0() -> string => sn::class::get_generic_signature0;
     "java/lang/Class": instance fn getSimpleBinaryName0() -> string => sn::class::get_simple_binary_name0;
     "java/lang/Class": instance fn isAssignableFrom(clazz: class) -> boolean => sn::class::is_assignable_from;
     "java/lang/Class": instance fn isHidden() -> boolean => sn::class::is_hidden;  // we are treating all classes as non-hidden since we don't have a way to mark them as hidden (yet)

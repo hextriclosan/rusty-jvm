@@ -1853,6 +1853,7 @@ All declared methods:
 Information about method:sampleMethod
 ------------------------------------------------
 String representation:private native java.lang.String[] samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.sampleMethod(java.lang.String,int,double[]) throws java.io.IOError,java.lang.NullPointerException
+Generic String representation: private native java.lang.String[] samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.sampleMethod(java.lang.String,int,double...) throws java.io.IOError,java.lang.NullPointerException
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:class [Ljava.lang.String;
 Modifiers:private transient native
@@ -1875,10 +1876,12 @@ Generic Exception Types:
  - java.io.IOError
  - java.lang.NullPointerException
 Is VarArgs:true
+Generic Return Type:class [Ljava.lang.String;
 
 Information about method:lambda$print$0
 ------------------------------------------------
 String representation:private static int samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.lambda$print$0(java.lang.reflect.Method,java.lang.reflect.Method)
+Generic String representation: private static int samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.lambda$print$0(java.lang.reflect.Method,java.lang.reflect.Method)
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:int
 Modifiers:private static
@@ -1895,10 +1898,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:int
 
 Information about method:print
 ------------------------------------------------
 String representation:private static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.print(java.lang.reflect.Method)
+Generic String representation: private static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.print(java.lang.reflect.Method)
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:void
 Modifiers:private static
@@ -1913,10 +1918,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:print
 ------------------------------------------------
 String representation:private static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.print(java.lang.reflect.Method[])
+Generic String representation: private static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.print(java.lang.reflect.Method[])
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:void
 Modifiers:private static
@@ -1931,10 +1938,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:main
 ------------------------------------------------
 String representation:public static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.main(java.lang.String[])
+Generic String representation: public static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.main(java.lang.String[])
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:void
 Modifiers:public static
@@ -1949,12 +1958,14 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 
 Public only methods:
 Information about method:equals
 ------------------------------------------------
 String representation:public boolean java.lang.Object.equals(java.lang.Object)
+Generic String representation: public boolean java.lang.Object.equals(java.lang.Object)
 Class:class java.lang.Object
 Return Type:boolean
 Modifiers:public
@@ -1969,10 +1980,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:boolean
 
 Information about method:getClass
 ------------------------------------------------
 String representation:public final native java.lang.Class java.lang.Object.getClass()
+Generic String representation: public final native java.lang.Class<?> java.lang.Object.getClass()
 Class:class java.lang.Object
 Return Type:class java.lang.Class
 Modifiers:public final native
@@ -1985,10 +1998,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:java.lang.Class<?>
 
 Information about method:notify
 ------------------------------------------------
 String representation:public final native void java.lang.Object.notify()
+Generic String representation: public final native void java.lang.Object.notify()
 Class:class java.lang.Object
 Return Type:void
 Modifiers:public final native
@@ -2001,10 +2016,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:notifyAll
 ------------------------------------------------
 String representation:public final native void java.lang.Object.notifyAll()
+Generic String representation: public final native void java.lang.Object.notifyAll()
 Class:class java.lang.Object
 Return Type:void
 Modifiers:public final native
@@ -2017,10 +2034,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:wait
 ------------------------------------------------
 String representation:public final void java.lang.Object.wait() throws java.lang.InterruptedException
+Generic String representation: public final void java.lang.Object.wait() throws java.lang.InterruptedException
 Class:class java.lang.Object
 Return Type:void
 Modifiers:public final
@@ -2035,10 +2054,12 @@ Exception Types:
 Generic Exception Types:
  - java.lang.InterruptedException
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:wait
 ------------------------------------------------
 String representation:public final void java.lang.Object.wait(long) throws java.lang.InterruptedException
+Generic String representation: public final void java.lang.Object.wait(long) throws java.lang.InterruptedException
 Class:class java.lang.Object
 Return Type:void
 Modifiers:public final
@@ -2055,10 +2076,12 @@ Exception Types:
 Generic Exception Types:
  - java.lang.InterruptedException
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:wait
 ------------------------------------------------
 String representation:public final void java.lang.Object.wait(long,int) throws java.lang.InterruptedException
+Generic String representation: public final void java.lang.Object.wait(long,int) throws java.lang.InterruptedException
 Class:class java.lang.Object
 Return Type:void
 Modifiers:public final
@@ -2077,10 +2100,12 @@ Exception Types:
 Generic Exception Types:
  - java.lang.InterruptedException
 Is VarArgs:false
+Generic Return Type:void
 
 Information about method:toString
 ------------------------------------------------
 String representation:public java.lang.String java.lang.Object.toString()
+Generic String representation: public java.lang.String java.lang.Object.toString()
 Class:class java.lang.Object
 Return Type:class java.lang.String
 Modifiers:public
@@ -2093,10 +2118,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:class java.lang.String
 
 Information about method:hashCode
 ------------------------------------------------
 String representation:public native int java.lang.Object.hashCode()
+Generic String representation: public native int java.lang.Object.hashCode()
 Class:class java.lang.Object
 Return Type:int
 Modifiers:public native
@@ -2109,10 +2136,12 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:int
 
 Information about method:main
 ------------------------------------------------
 String representation:public static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.main(java.lang.String[])
+Generic String representation: public static void samples.reflection.trivial.declaredmethods.DeclaredMethodsExample.main(java.lang.String[])
 Class:class samples.reflection.trivial.declaredmethods.DeclaredMethodsExample
 Return Type:void
 Modifiers:public static
@@ -2127,6 +2156,7 @@ Is Bridge:false
 Exception Types:
 Generic Exception Types:
 Is VarArgs:false
+Generic Return Type:void
 
 "#,
     );
@@ -2151,6 +2181,7 @@ Constructor: protected samples.reflection.trivial.declaredconstructors.BasicExam
   Modifier: protected
   Throws: []
   Declaring class: class samples.reflection.trivial.declaredconstructors.BasicExample
+ - int
   Name: samples.reflection.trivial.declaredconstructors.BasicExample
   Parameter count: 1
 --------------------------------
@@ -2159,6 +2190,7 @@ Constructor: private samples.reflection.trivial.declaredconstructors.BasicExampl
   Modifier: private
   Throws: []
   Declaring class: class samples.reflection.trivial.declaredconstructors.BasicExample
+ - class java.lang.String
   Name: samples.reflection.trivial.declaredconstructors.BasicExample
   Parameter count: 1
 Edge Case Example Constructors:
@@ -2176,6 +2208,8 @@ Constructor: public samples.reflection.trivial.declaredconstructors.EdgeCaseExam
   Modifier: public
   Throws: [class java.lang.IllegalArgumentException]
   Declaring class: class samples.reflection.trivial.declaredconstructors.EdgeCaseExample
+ - class java.lang.String
+ - class java.lang.IllegalArgumentException
   Name: samples.reflection.trivial.declaredconstructors.EdgeCaseExample
   Parameter count: 1
 Handle Constructor Exceptions:
@@ -2186,6 +2220,7 @@ Constructor: private samples.reflection.trivial.declaredconstructors.BasicExampl
   Modifier: private
   Throws: []
   Declaring class: class samples.reflection.trivial.declaredconstructors.BasicExample
+ - class java.lang.String
   Name: samples.reflection.trivial.declaredconstructors.BasicExample
   Parameter count: 1
 Private instance created: BasicExample{}
@@ -3539,82 +3574,102 @@ All declared fields:
 Information about field: publicField
 ------------------------------------------------
 String representation: public int samples.reflection.trivial.declaredfields.Examinee.publicField
+Generic String representation: public int samples.reflection.trivial.declaredfields.Examinee.publicField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: public
 Type: int
+Generic Parameter Type: int
 Is Synthetic: false
 
 Information about field: publicStaticField
 ------------------------------------------------
 String representation: public static java.lang.Object samples.reflection.trivial.declaredfields.Examinee.publicStaticField
+Generic String representation: public static java.lang.Object samples.reflection.trivial.declaredfields.Examinee.publicStaticField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: public static
 Type: class java.lang.Object
+Generic Parameter Type: java.lang.Object
 Is Synthetic: false
 
 Information about field: protectedField
 ------------------------------------------------
 String representation: protected java.lang.String samples.reflection.trivial.declaredfields.Examinee.protectedField
+Generic String representation: protected java.lang.String samples.reflection.trivial.declaredfields.Examinee.protectedField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: protected
 Type: class java.lang.String
+Generic Parameter Type: java.lang.String
 Is Synthetic: false
 
 Information about field: privateField
 ------------------------------------------------
 String representation: private double samples.reflection.trivial.declaredfields.Examinee.privateField
+Generic String representation: private double samples.reflection.trivial.declaredfields.Examinee.privateField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: private
 Type: double
+Generic Parameter Type: double
 Is Synthetic: false
 
 Information about field: packagePrivateFinalField
 ------------------------------------------------
 String representation: final int[] samples.reflection.trivial.declaredfields.Examinee.packagePrivateFinalField
+Generic String representation: final int[] samples.reflection.trivial.declaredfields.Examinee.packagePrivateFinalField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: final
 Type: class [I
+Generic Parameter Type: int[]
 Is Synthetic: false
 
 Information about field: staticFinalField
 ------------------------------------------------
 String representation: static final java.lang.String samples.reflection.trivial.declaredfields.Examinee.staticFinalField
+Generic String representation: static final java.lang.String samples.reflection.trivial.declaredfields.Examinee.staticFinalField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: static final
 Type: class java.lang.String
+Generic Parameter Type: java.lang.String
 Is Synthetic: false
 
 Information about field: staticNonFinalField
 ------------------------------------------------
 String representation: static java.util.Map samples.reflection.trivial.declaredfields.Examinee.staticNonFinalField
+Generic String representation: static java.util.Map<java.lang.String, java.lang.Integer> samples.reflection.trivial.declaredfields.Examinee.staticNonFinalField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: static
 Type: interface java.util.Map
+Generic Parameter Type: java.util.Map<java.lang.String, java.lang.Integer>
 Is Synthetic: false
 
 Information about field: transientField
 ------------------------------------------------
 String representation: transient java.lang.String samples.reflection.trivial.declaredfields.Examinee.transientField
+Generic String representation: transient java.lang.String samples.reflection.trivial.declaredfields.Examinee.transientField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: transient
 Type: class java.lang.String
+Generic Parameter Type: java.lang.String
 Is Synthetic: false
 
 Public only fields:
 Information about field: publicField
 ------------------------------------------------
 String representation: public int samples.reflection.trivial.declaredfields.Examinee.publicField
+Generic String representation: public int samples.reflection.trivial.declaredfields.Examinee.publicField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: public
 Type: int
+Generic Parameter Type: int
 Is Synthetic: false
 
 Information about field: publicStaticField
 ------------------------------------------------
 String representation: public static java.lang.Object samples.reflection.trivial.declaredfields.Examinee.publicStaticField
+Generic String representation: public static java.lang.Object samples.reflection.trivial.declaredfields.Examinee.publicStaticField
 Class: class samples.reflection.trivial.declaredfields.Examinee
 Modifiers: public static
 Type: class java.lang.Object
+Generic Parameter Type: java.lang.Object
 Is Synthetic: false
 
 Class: samples.reflection.trivial.declaredfields.Examinee$MyInner
@@ -3622,20 +3677,71 @@ All declared fields:
 Information about field: i
 ------------------------------------------------
 String representation: int samples.reflection.trivial.declaredfields.Examinee$MyInner.i
+Generic String representation: int samples.reflection.trivial.declaredfields.Examinee$MyInner.i
 Class: class samples.reflection.trivial.declaredfields.Examinee$MyInner
 Modifiers: 
 Type: int
+Generic Parameter Type: int
 Is Synthetic: false
 
 Information about field: this$0
 ------------------------------------------------
 String representation: final samples.reflection.trivial.declaredfields.Examinee samples.reflection.trivial.declaredfields.Examinee$MyInner.this$0
+Generic String representation: final samples.reflection.trivial.declaredfields.Examinee samples.reflection.trivial.declaredfields.Examinee$MyInner.this$0
 Class: class samples.reflection.trivial.declaredfields.Examinee$MyInner
 Modifiers: final
 Type: class samples.reflection.trivial.declaredfields.Examinee
+Generic Parameter Type: samples.reflection.trivial.declaredfields.Examinee
 Is Synthetic: true
 
 Public only fields:
+"#,
+    );
+}
+
+#[test]
+fn should_support_generic_signatures_in_reflection() {
+    assert_success(
+        "samples.reflection.trivial.genericsignature.GenericSignatureExample",
+        r#"Class: abstract class samples.reflection.trivial.genericsignature.Box<T extends java.lang.Comparable<T> & java.io.Serializable,E extends java.lang.Exception>
+  bounds of T: [java.lang.Comparable<T>, interface java.io.Serializable]
+  bounds of E: [class java.lang.Exception]
+  generic superclass: java.util.AbstractList<T>
+  generic interfaces: [java.lang.Comparable<samples.reflection.trivial.genericsignature.Box<T, E>>, interface java.io.Serializable]
+Class: class samples.reflection.trivial.genericsignature.Box$Item
+  generic superclass: class java.lang.Object
+  generic interfaces: [java.lang.Comparable<samples.reflection.trivial.genericsignature.Box<T, E>$Item>]
+Class: class samples.reflection.trivial.genericsignature.Plain
+  generic superclass: class java.lang.Object
+  generic interfaces: []
+Class: int
+  generic superclass: null
+  generic interfaces: []
+Class: java.lang.String[]
+  generic superclass: class java.lang.Object
+  generic interfaces: [interface java.lang.Cloneable, interface java.io.Serializable]
+Field: java.util.Map<java.lang.String, ? super T> samples.reflection.trivial.genericsignature.Box.values
+  generic type: java.util.Map<java.lang.String, ? super T>
+Field: T[] samples.reflection.trivial.genericsignature.Box.array
+  generic type: T[]
+Field: T samples.reflection.trivial.genericsignature.Box$Item.value
+  generic type: T
+Field: java.lang.String samples.reflection.trivial.genericsignature.Plain.name
+  generic type: class java.lang.String
+Constructor: <V> samples.reflection.trivial.genericsignature.Box(T,java.util.List<? extends V>) throws E
+  type parameters: [V]
+  generic parameter types: [T, java.util.List<? extends V>]
+  generic exception types: [E]
+Method: <R extends java.lang.Number> java.util.List<R> samples.reflection.trivial.genericsignature.Box.convert(java.util.function.Function<? super T, ? extends R>,T[]) throws E
+  type parameters: [R]
+  generic parameter types: [java.util.function.Function<? super T, ? extends R>, T[]]
+  generic return type: java.util.List<R>
+  generic exception types: [E]
+Method: java.lang.String samples.reflection.trivial.genericsignature.Plain.rename(java.lang.String)
+  type parameters: []
+  generic parameter types: [class java.lang.String]
+  generic return type: class java.lang.String
+  generic exception types: []
 "#,
     );
 }

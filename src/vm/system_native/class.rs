@@ -288,6 +288,18 @@ pub(crate) fn get_raw_annotations(class_ref: i32) -> Result<i32> {
     Ok(annotations_ref)
 }
 
+/// `java.lang.Class.getGenericSignature0()Ljava/lang/String;`
+pub(crate) fn get_generic_signature0(class_ref: i32) -> Result<i32> {
+    let klass = klass(class_ref)?;
+
+    // `null` when the declaration uses no generics, which is also what a primitive or an array
+    // class answers
+    match klass.signature() {
+        Some(signature) => StringPoolHelper::get_string(signature),
+        None => Ok(0),
+    }
+}
+
 /// `java.lang.Class.getSimpleBinaryName0()Ljava/lang/String;`
 pub(crate) fn get_simple_binary_name0(class_ref: i32) -> Result<i32> {
     let klass = klass(class_ref)?;

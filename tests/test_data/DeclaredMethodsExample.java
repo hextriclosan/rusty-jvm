@@ -34,7 +34,7 @@ public class DeclaredMethodsExample {
         System.out.println("Information about method:" + method.getName());
         System.out.println("------------------------------------------------");
         System.out.println("String representation:" + method);
-        // System.out.println("Generic String representation: " + method.toGenericString()); // Generic String representation: public final native java.lang.Class<?> java.lang.Object.getClass() vs Generic String representation: public final native java.lang.Class java.lang.Object.getClass()
+        System.out.println("Generic String representation: " + method.toGenericString());
         System.out.println("Class:" + method.getDeclaringClass());
         System.out.println("Return Type:" + method.getReturnType());
         System.out.println("Modifiers:" + Modifier.toString(method.getModifiers()));
@@ -72,7 +72,7 @@ public class DeclaredMethodsExample {
         // for (Object annotation : method.getAnnotations()) { // Exception in thread "system" java.lang.InternalError: Proxy is not supported until module system is fully initialized
         //     System.out.println(" - " + String.valueOf(annotation));
         // }
-        // System.out.println("Generic Return Type:" + method.getGenericReturnType()); // Generic Return Type:java.lang.Class<?> vs Generic Return Type:class java.lang.Class
+        System.out.println("Generic Return Type:" + method.getGenericReturnType());
 
         System.out.println();
     }

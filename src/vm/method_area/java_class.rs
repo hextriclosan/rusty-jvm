@@ -82,6 +82,9 @@ pub(crate) struct JavaClass {
     enclosing_method: Option<EnclosingMethodInfo>,
     #[get = "pub"]
     source_file: Option<String>,
+    /// The generic signature of the class, present only when its declaration uses generics.
+    #[get = "pub"]
+    signature: Option<String>,
     #[get = "pub"]
     invoke_dynamic_runner: InvokeDynamicRunner,
     mirror_clazz_ref: OnceLock<i32>,
@@ -145,8 +148,7 @@ impl JavaClass {
             annotations_raw,
             enclosing_method,
             source_file,
-            // The generic signature is not used by the runtime yet either.
-            signature: _,
+            signature,
             constant_pool,
             attributes,
         } = model;
@@ -171,6 +173,7 @@ impl JavaClass {
             annotations_raw,
             enclosing_method,
             source_file,
+            signature,
         ))
     }
 
@@ -196,6 +199,7 @@ impl JavaClass {
             parent,
             interfaces,
             ClassModifier::Public | ClassModifier::Final | ClassModifier::Abstract,
+            None,
             None,
             None,
             None,
@@ -246,6 +250,7 @@ impl JavaClass {
                     method.annotation_default_raw,
                     method.annotations_raw,
                     method.runtime_visible_annotations,
+                    method.signature,
                     method_by_signature.len() as i32, // God, forgive me, this is a hack to get the method index
                 )),
             );
@@ -268,6 +273,7 @@ impl JavaClass {
                     field.modifiers.bits(),
                     class_name.to_string(),
                     field.name.clone(),
+                    field.signature,
                 )),
             );
             if let Some(constant_value) = field.constant_value {
@@ -307,6 +313,7 @@ impl JavaClass {
         annotations_raw: Option<Vec<u8>>,
         enclosing_method: Option<EnclosingMethodInfo>,
         source_file: Option<String>,
+        signature: Option<String>,
     ) -> Self {
         Self {
             methods,
@@ -330,6 +337,7 @@ impl JavaClass {
             annotations_raw,
             enclosing_method,
             source_file,
+            signature,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
         }
@@ -398,6 +406,7 @@ impl JavaClass {
                 flags,
                 class_name.to_string(),
                 name,
+                None,
             )),
         ))
     }
