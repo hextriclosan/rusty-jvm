@@ -1,6 +1,7 @@
 use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
+use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, default_value};
 use getset::{CopyGetters, Getters};
 use jdescriptor::TypeDescriptor;
@@ -20,6 +21,8 @@ pub(crate) struct FieldInfo {
     name: String,
     /// The generic signature of the field, present only when its declared type uses generics.
     signature: Option<String>,
+    /// Raw `RuntimeVisibleAnnotations` bytes, as reflection hands them back to Java unchanged.
+    annotations_raw: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +80,7 @@ impl FieldInfo {
         class_name: String,
         name: String,
         signature: Option<String>,
+        annotations_raw: Option<Vec<u8>>,
     ) -> Self {
         Self {
             type_descriptor,
@@ -85,6 +89,7 @@ impl FieldInfo {
             class_name,
             name,
             signature,
+            annotations_raw,
         }
     }
 
@@ -125,7 +130,11 @@ impl FieldInfo {
             .map(StringPoolHelper::get_string)
             .transpose()?
             .unwrap_or(0);
-        let annotations = 0; // todo https://github.com/hextriclosan/rusty-jvm/issues/386
+        let annotations = self
+            .annotations_raw
+            .as_ref()
+            .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
+            .unwrap_or(0);
 
         let args = &[
             declaring_class_ref.into(),

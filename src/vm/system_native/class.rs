@@ -273,16 +273,10 @@ pub(crate) fn get_enclosing_method0(class_ref: i32) -> Result<i32> {
 /// `java.lang.Class.getRawAnnotations()[B`
 pub(crate) fn get_raw_annotations(class_ref: i32) -> Result<i32> {
     let klass = klass(class_ref)?;
-    let annotations_raw = klass.annotations_raw().to_owned();
-    let annotations_ref = annotations_raw
-        .map(|annotations_raw| {
-            let vec = annotations_raw
-                .iter()
-                .map(|x| *x as i32)
-                .collect::<Vec<_>>();
-
-            HEAP.create_array_with_values("[B", &vec)
-        })
+    let annotations_ref = klass
+        .annotations_raw()
+        .as_ref()
+        .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
         .unwrap_or(0);
 
     Ok(annotations_ref)

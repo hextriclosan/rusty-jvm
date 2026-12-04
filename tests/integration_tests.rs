@@ -3580,6 +3580,7 @@ Modifiers: public
 Type: int
 Generic Parameter Type: int
 Is Synthetic: false
+Annotations: 
 
 Information about field: publicStaticField
 ------------------------------------------------
@@ -3590,6 +3591,7 @@ Modifiers: public static
 Type: class java.lang.Object
 Generic Parameter Type: java.lang.Object
 Is Synthetic: false
+Annotations: 
 
 Information about field: protectedField
 ------------------------------------------------
@@ -3600,6 +3602,7 @@ Modifiers: protected
 Type: class java.lang.String
 Generic Parameter Type: java.lang.String
 Is Synthetic: false
+Annotations: 
 
 Information about field: privateField
 ------------------------------------------------
@@ -3610,6 +3613,8 @@ Modifiers: private
 Type: double
 Generic Parameter Type: double
 Is Synthetic: false
+Annotations: 
+ - @java.lang.Deprecated(forRemoval=false, since="")
 
 Information about field: packagePrivateFinalField
 ------------------------------------------------
@@ -3620,6 +3625,7 @@ Modifiers: final
 Type: class [I
 Generic Parameter Type: int[]
 Is Synthetic: false
+Annotations: 
 
 Information about field: staticFinalField
 ------------------------------------------------
@@ -3630,6 +3636,7 @@ Modifiers: static final
 Type: class java.lang.String
 Generic Parameter Type: java.lang.String
 Is Synthetic: false
+Annotations: 
 
 Information about field: staticNonFinalField
 ------------------------------------------------
@@ -3640,6 +3647,7 @@ Modifiers: static
 Type: interface java.util.Map
 Generic Parameter Type: java.util.Map<java.lang.String, java.lang.Integer>
 Is Synthetic: false
+Annotations: 
 
 Information about field: transientField
 ------------------------------------------------
@@ -3650,6 +3658,7 @@ Modifiers: transient
 Type: class java.lang.String
 Generic Parameter Type: java.lang.String
 Is Synthetic: false
+Annotations: 
 
 Public only fields:
 Information about field: publicField
@@ -3661,6 +3670,7 @@ Modifiers: public
 Type: int
 Generic Parameter Type: int
 Is Synthetic: false
+Annotations: 
 
 Information about field: publicStaticField
 ------------------------------------------------
@@ -3671,6 +3681,7 @@ Modifiers: public static
 Type: class java.lang.Object
 Generic Parameter Type: java.lang.Object
 Is Synthetic: false
+Annotations: 
 
 Class: samples.reflection.trivial.declaredfields.Examinee$MyInner
 All declared fields:
@@ -3683,6 +3694,7 @@ Modifiers:
 Type: int
 Generic Parameter Type: int
 Is Synthetic: false
+Annotations: 
 
 Information about field: this$0
 ------------------------------------------------
@@ -3693,6 +3705,7 @@ Modifiers: final
 Type: class samples.reflection.trivial.declaredfields.Examinee
 Generic Parameter Type: samples.reflection.trivial.declaredfields.Examinee
 Is Synthetic: true
+Annotations: 
 
 Public only fields:
 "#,
