@@ -1,3 +1,25 @@
+# 0.2.0
+## What's Changed
+* `FieldModel::constant_value` holds the value of a static field's `ConstantValue` attribute as
+  the new `ConstantValue` enum (`Integer`, `Float`, `Long`, `Double`, `String`). The constant has
+  to be of the kind JVMS Table 4.7.2-A pairs with the field's type, or resolving the class is an
+  error; on an instance field the attribute is ignored, as JVMS §4.7.2 requires.
+* `ClassModel::signature`, `MethodModel::signature` and `FieldModel::signature` hold the generic
+  signature from the `Signature` attribute, and `Attributes::get_signature` resolves one. The
+  string is kept as recorded, neither parsed nor checked, since JVMS §4.7.9.1 leaves that to the
+  class library; a signature index that does not resolve is an error.
+* `FieldModel::annotations_raw` holds the raw `RuntimeVisibleAnnotations` bytes of a field, as
+  `ClassModel` and `MethodModel` already do for a class and a method.
+* Updated `jclassfile` to 0.7.0, whose parser applies format checking (JVMS §4.8). Breaking:
+  `parse` now rejects a malformed class file with `ErrorKind::ClassFile` where it used to succeed
+  and leave the defect to surface, if at all, as another `ErrorKind` while the class was resolved.
+  The parser's message stays reachable through `Error::source`.
+* Breaking: `ClassModel`, `MethodModel` and `FieldModel` have new public fields, so code that
+  builds one of them, or destructures it without `..`, has to name the new fields.
+* The errors for a method descriptor that does not resolve or does not parse now call it a
+  descriptor, where they said "signature".
+
+
 # 0.1.1
 ## What's Changed
 * `Attributes::get_nest_host`, `get_nest_members` and `get_permitted_subclasses` resolve the
