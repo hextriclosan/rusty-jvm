@@ -26,7 +26,7 @@ pub(crate) struct JavaMethod {
     exceptions: Vec<String>,
     access_flags: i32,
     name: String,
-    _annotation_default_raw: Option<Vec<u8>>,
+    annotation_default_raw: Option<Vec<u8>>,
     annotations_raw: Option<Vec<u8>>,
     runtime_visible_annotations: HashSet<String>,
     /// The generic signature of the method, present only when its declaration uses generics.
@@ -64,7 +64,7 @@ impl JavaMethod {
         exceptions: Vec<String>,
         access_flags: i32,
         name: &str,
-        _annotation_default_raw: Option<Vec<u8>>,
+        annotation_default_raw: Option<Vec<u8>>,
         annotations_raw: Option<Vec<u8>>,
         runtime_visible_annotations: HashSet<String>,
         signature: Option<String>,
@@ -80,7 +80,7 @@ impl JavaMethod {
             exceptions,
             access_flags,
             name: name.to_string(),
-            _annotation_default_raw,
+            annotation_default_raw,
             annotations_raw,
             runtime_visible_annotations,
             signature,
@@ -197,19 +197,16 @@ impl JavaMethod {
 
         let annotations = self
             .annotations_raw
-            .clone()
-            .map(|annotations_raw| {
-                let vec = annotations_raw
-                    .iter()
-                    .map(|x| *x as i32)
-                    .collect::<Vec<_>>();
-                let annotations = HEAP.create_array_with_values("[B", &vec);
-                annotations
-            })
+            .as_ref()
+            .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
             .unwrap_or(0);
 
         let parameter_annotations = 0; // todo: implement me
-        let annotation_default = 0; // todo: implement me
+        let annotation_default = self
+            .annotation_default_raw
+            .as_ref()
+            .map(|annotation_default_raw| HEAP.create_byte_array(annotation_default_raw))
+            .unwrap_or(0);
 
         let args = &[
             declaring_class_ref.into(),
@@ -275,15 +272,8 @@ impl JavaMethod {
 
         let annotations = self
             .annotations_raw
-            .clone()
-            .map(|annotations_raw| {
-                let vec = annotations_raw
-                    .iter()
-                    .map(|x| *x as i32)
-                    .collect::<Vec<_>>();
-                let annotations = HEAP.create_array_with_values("[B", &vec);
-                annotations
-            })
+            .as_ref()
+            .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
             .unwrap_or(0);
 
         let parameter_annotations = 0; // todo: implement me

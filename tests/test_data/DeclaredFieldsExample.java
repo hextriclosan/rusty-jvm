@@ -38,10 +38,10 @@ public class DeclaredFieldsExample {
         System.out.println("Generic Parameter Type: " + genericType.getTypeName());
 
         System.out.println("Is Synthetic: " + field.isSynthetic());
-//             System.out.println("Annotations: "); // https://github.com/hextriclosan/rusty-jvm/issues/386
-//             for (Object annotation : field.getAnnotations()) {
-//                 System.out.println(" - " + String.valueOf(annotation));
-//             }
+        System.out.println("Annotations: ");
+        for (Object annotation : field.getAnnotations()) {
+            System.out.println(" - " + String.valueOf(annotation));
+        }
 
         System.out.println();
     }

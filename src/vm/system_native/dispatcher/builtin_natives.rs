@@ -591,9 +591,17 @@ builtin_natives! {
     "jdk/internal/reflect/ConstantPool": instance fn getUTF8At0(cp: object, index: int) -> string => sn::constant_pool::get_utf8_at0_with_oop; // JDK 25
     "jdk/internal/reflect/ConstantPool": instance fn getSize0(cp: object) -> int => sn::constant_pool::get_size0_with_oop; // JDK 25
     "jdk/internal/reflect/ConstantPool": instance fn getTagAt0(cp: object, index: int) -> byte => sn::constant_pool::get_tag_at0_with_oop; // JDK 25
+    "jdk/internal/reflect/ConstantPool": instance fn getIntAt0(cp: object, index: int) -> int => sn::constant_pool::get_int_at0_with_oop; // JDK 25
+    "jdk/internal/reflect/ConstantPool": instance fn getLongAt0(cp: object, index: int) -> long => sn::constant_pool::get_long_at0_with_oop; // JDK 25
+    "jdk/internal/reflect/ConstantPool": instance fn getFloatAt0(cp: object, index: int) -> float => sn::constant_pool::get_float_at0_with_oop; // JDK 25
+    "jdk/internal/reflect/ConstantPool": instance fn getDoubleAt0(cp: object, index: int) -> double => sn::constant_pool::get_double_at0_with_oop; // JDK 25
     "jdk/internal/reflect/ConstantPool": instance fn getUTF8At0(index: int) -> string => sn::constant_pool::get_utf8_at0; // JDK 26+
     "jdk/internal/reflect/ConstantPool": instance fn getSize0() -> int => sn::constant_pool::get_size0; // JDK 26+
     "jdk/internal/reflect/ConstantPool": instance fn getTagAt0(index: int) -> byte => sn::constant_pool::get_tag_at0; // JDK 26+
+    "jdk/internal/reflect/ConstantPool": instance fn getIntAt0(index: int) -> int => sn::constant_pool::get_int_at0; // JDK 26+
+    "jdk/internal/reflect/ConstantPool": instance fn getLongAt0(index: int) -> long => sn::constant_pool::get_long_at0; // JDK 26+
+    "jdk/internal/reflect/ConstantPool": instance fn getFloatAt0(index: int) -> float => sn::constant_pool::get_float_at0; // JDK 26+
+    "jdk/internal/reflect/ConstantPool": instance fn getDoubleAt0(index: int) -> double => sn::constant_pool::get_double_at0; // JDK 26+
 
     "jdk/internal/reflect/DirectConstructorHandleAccessor$NativeAccessor": static fn newInstance0(c: constructor, args: object_array) -> object => sn::method_handle_natives::native_accessor::new_instance0;
     "jdk/internal/reflect/DirectMethodHandleAccessor$NativeAccessor": static fn invoke0(m: method, obj: object, args: object_array) -> object => sn::method_handle_natives::native_accessor::invoke0;
@@ -784,6 +792,10 @@ const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("jdk/internal/reflect/ConstantPool", "getUTF8At0"),
     ("jdk/internal/reflect/ConstantPool", "getSize0"),
     ("jdk/internal/reflect/ConstantPool", "getTagAt0"),
+    ("jdk/internal/reflect/ConstantPool", "getIntAt0"),
+    ("jdk/internal/reflect/ConstantPool", "getLongAt0"),
+    ("jdk/internal/reflect/ConstantPool", "getFloatAt0"),
+    ("jdk/internal/reflect/ConstantPool", "getDoubleAt0"),
     ("jdk/internal/reflect/Reflection", "getClassAccessFlags"),
     ("sun/nio/fs/UnixNativeDispatcher", "fstatat0"),
     ("sun/nio/fs/WindowsNativeDispatcher", "initIDs"),

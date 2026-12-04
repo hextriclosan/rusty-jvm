@@ -228,6 +228,12 @@ impl Heap {
             .insert_auto(Arr(Array::new_with_values(type_name, array)))
     }
 
+    /// Creates a `byte[]` holding `bytes`.
+    pub(crate) fn create_byte_array(&self, bytes: &[u8]) -> i32 {
+        let values = bytes.iter().map(|byte| *byte as i32).collect::<Vec<_>>();
+        self.create_array_with_values("[B", &values)
+    }
+
     pub(crate) fn get_entire_array(&self, array_ref: i32) -> Result<Array> {
         if array_ref == 0 {
             return Err(Error::new_execution(

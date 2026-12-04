@@ -3,7 +3,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
 use crate::vm::method_area::java_class::JavaClass;
-use jclassmodel::constant_pool::ConstantPoolLookup;
+use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup};
 use std::sync::Arc;
 
 /// JDK 25 passes the constant pool holder to every `ConstantPool.*0` native explicitly, while JDK 26+
@@ -61,6 +61,63 @@ pub(crate) fn get_tag_at0_with_oop(_this: i32, oop_ref: i32, index: i32) -> Resu
         })?;
 
     Ok(tag.as_u8() as i8)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getIntAt0(I)I` (JDK 26+)
+pub(crate) fn get_int_at0(this: i32, index: i32) -> Result<i32> {
+    get_int_at0_with_oop(this, constant_pool_oop(this)?, index)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getLongAt0(I)J` (JDK 26+)
+pub(crate) fn get_long_at0(this: i32, index: i32) -> Result<i64> {
+    get_long_at0_with_oop(this, constant_pool_oop(this)?, index)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getFloatAt0(I)F` (JDK 26+)
+pub(crate) fn get_float_at0(this: i32, index: i32) -> Result<f32> {
+    get_float_at0_with_oop(this, constant_pool_oop(this)?, index)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getDoubleAt0(I)D` (JDK 26+)
+pub(crate) fn get_double_at0(this: i32, index: i32) -> Result<f64> {
+    get_double_at0_with_oop(this, constant_pool_oop(this)?, index)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getIntAt0(Ljava/lang/Object;I)I` (JDK 25)
+pub(crate) fn get_int_at0_with_oop(_this: i32, oop_ref: i32, index: i32) -> Result<i32> {
+    constant_at(oop_ref, index, "int", ConstantPool::get_integer)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getLongAt0(Ljava/lang/Object;I)J` (JDK 25)
+pub(crate) fn get_long_at0_with_oop(_this: i32, oop_ref: i32, index: i32) -> Result<i64> {
+    constant_at(oop_ref, index, "long", ConstantPool::get_long)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getFloatAt0(Ljava/lang/Object;I)F` (JDK 25)
+pub(crate) fn get_float_at0_with_oop(_this: i32, oop_ref: i32, index: i32) -> Result<f32> {
+    constant_at(oop_ref, index, "float", ConstantPool::get_float)
+}
+
+/// `jdk.internal.reflect.ConstantPool.getDoubleAt0(Ljava/lang/Object;I)D` (JDK 25)
+pub(crate) fn get_double_at0_with_oop(_this: i32, oop_ref: i32, index: i32) -> Result<f64> {
+    constant_at(oop_ref, index, "double", ConstantPool::get_double)
+}
+
+/// The numeric constant at `index` of the pool `oop_ref` holds, read by `get`, which answers
+/// `None` unless the entry is the `kind` of constant it reads.
+fn constant_at<T>(
+    oop_ref: i32,
+    index: i32,
+    kind: &str,
+    get: impl Fn(&ConstantPool, u16) -> Option<T>,
+) -> Result<T> {
+    let klass = extract_java_class(oop_ref)?;
+    get(klass.constant_pool(), index as u16).ok_or_else(|| {
+        Error::new_constant_pool(&format!(
+            "error getting {kind} by cpool index={index} in {}",
+            klass.this_class_name()
+        ))
+    })
 }
 
 fn constant_pool_oop(this: i32) -> Result<i32> {

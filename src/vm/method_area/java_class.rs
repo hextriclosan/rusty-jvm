@@ -274,6 +274,7 @@ impl JavaClass {
                     class_name.to_string(),
                     field.name.clone(),
                     field.signature,
+                    field.annotations_raw,
                 )),
             );
             if let Some(constant_value) = field.constant_value {
@@ -406,6 +407,7 @@ impl JavaClass {
                 flags,
                 class_name.to_string(),
                 name,
+                None,
                 None,
             )),
         ))
