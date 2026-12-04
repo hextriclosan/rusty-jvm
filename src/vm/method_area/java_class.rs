@@ -139,6 +139,8 @@ impl JavaClass {
             annotations_raw,
             enclosing_method,
             source_file,
+            // The generic signature is not used by the runtime yet either.
+            signature: _,
             constant_pool,
             attributes,
         } = model;
