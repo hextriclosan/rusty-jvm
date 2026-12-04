@@ -40,6 +40,7 @@ flowchart TD
     DONE_ALREADY([return Ok - already done])
     DONE_RECURSIVE([return Ok - re-entrant call,\nlog trace and continue])
     SET_INIT["Set InnerState → Initializing"]
+    SET_CONSTANTS["Set static fields that have\na ConstantValue attribute"]
     HAS_PARENT{has superclass?}
     INIT_PARENT["StaticInit::initialize_java_class(parent)\n(recursive - full flow)"]
     HAS_CLINIT{"&lt;clinit&gt;:()V\nexists?"}
@@ -52,7 +53,7 @@ flowchart TD
     CHECK -- Initialized --> DONE_ALREADY
     CHECK -- Initializing --> DONE_RECURSIVE
     CHECK -- NotInitialized --> SET_INIT
-    SET_INIT --> HAS_PARENT
+    SET_INIT --> SET_CONSTANTS --> HAS_PARENT
     HAS_PARENT -- yes --> INIT_PARENT --> HAS_CLINIT
     HAS_PARENT -- no --> HAS_CLINIT
     HAS_CLINIT -- yes --> EXEC --> SET_DONE
@@ -72,6 +73,12 @@ flowchart TD
   re-acquire the lock.  If `<clinit>` of class `A` references class `A` again
   (directly or transitively), the inner call sees `Initializing` and returns
   immediately, matching the permissive re-entrancy rule in [JVMS §5.5][jvms-5.5] step 3.
+
+* **Constants before code** - a static field with a `ConstantValue` attribute is
+  set to that value as soon as the class is marked `Initializing`: before the
+  superclass is initialized and before `<clinit>` runs, as [JVMS §5.5][jvms-5.5]
+  step 6 requires.  `javac` compiles no store into `<clinit>` for such a field,
+  so this is the only place it gets its value.
 
 * **Parent-first ordering** - the superclass chain is initialized depth-first
   before the subclass's own `<clinit>` runs, honoring [JVMS §5.5][jvms-5.5] step 7.

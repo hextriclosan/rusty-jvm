@@ -404,6 +404,30 @@ fn should_support_class_static_initialization_within_one_class() {
 }
 
 #[test]
+fn should_set_static_fields_from_their_constant_value_attribute() {
+    assert_success(
+        "samples.fields.staticinitialization.constants.StaticConstantFieldsExample",
+        r#"BOOLEAN = true
+BYTE = -128
+CHAR = 65535
+SHORT = -32768
+INT = -2147483648
+LONG = -9223372036854775808
+FLOAT = 3.4028235E38
+DOUBLE = 4.9E-324
+STRING = "constant"
+EMPTY_STRING = ""
+NOT_A_CONSTANT = 42
+Same instance as the literal: true
+InterfaceConstants.LIMIT = 100
+InterfaceConstants.NAME = "interface constant"
+Seen by its own initializer = 42
+Seen by the superclass initializer = 7
+"#,
+    );
+}
+
+#[test]
 fn should_support_extreme_stack_operations() {
     assert_success(
         "samples.arithmetics.extremestack.ints.ExtremeStackInt",
