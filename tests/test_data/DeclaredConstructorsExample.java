@@ -57,8 +57,8 @@ public class DeclaredConstructorsExample {
         //System.out.println(constructor.getAnnotatedReceiverType()); //Native method java/lang/reflect/Executable:getTypeAnnotationBytes0:()[B not found
         //System.out.println(constructor.getAnnotatedReturnType()); //Native method java/lang/reflect/Executable:getTypeAnnotationBytes0:()[B not found
         System.out.println("  Declaring class: " + constructor.getDeclaringClass());
-        //printArray(constructor.getGenericParameterTypes());
-        //printArray(constructor.getGenericExceptionTypes());
+        printArray(constructor.getGenericParameterTypes());
+        printArray(constructor.getGenericExceptionTypes());
         System.out.println("  Name: " + constructor.getName());
         System.out.println("  Parameter count: " + constructor.getParameterCount());
     }

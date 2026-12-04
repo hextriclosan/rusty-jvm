@@ -18,6 +18,8 @@ pub(crate) struct FieldInfo {
     reflection_ref: OnceCell<i32>,
     class_name: String,
     name: String,
+    /// The generic signature of the field, present only when its declared type uses generics.
+    signature: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +76,7 @@ impl FieldInfo {
         flags: u16,
         class_name: String,
         name: String,
+        signature: Option<String>,
     ) -> Self {
         Self {
             type_descriptor,
@@ -81,6 +84,7 @@ impl FieldInfo {
             reflection_ref: OnceCell::new(),
             class_name,
             name,
+            signature,
         }
     }
 
@@ -115,7 +119,12 @@ impl FieldInfo {
         let modifiers = self.flags as i32;
         let trusted_final = 0; // we don't support this yet
         let slot = 0; // we don't support this yet
-        let signature_ref = 0; // todo https://github.com/hextriclosan/rusty-jvm/issues/386
+        let signature_ref = self
+            .signature
+            .as_deref()
+            .map(StringPoolHelper::get_string)
+            .transpose()?
+            .unwrap_or(0);
         let annotations = 0; // todo https://github.com/hextriclosan/rusty-jvm/issues/386
 
         let args = &[

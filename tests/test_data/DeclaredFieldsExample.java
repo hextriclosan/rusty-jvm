@@ -27,15 +27,15 @@ public class DeclaredFieldsExample {
         System.out.println("Information about field: " + field.getName());
         System.out.println("------------------------------------------------");
         System.out.println("String representation: " + field);
-//             System.out.println("Generic String representation: " + field.toGenericString()); // https://github.com/hextriclosan/rusty-jvm/issues/386
+        System.out.println("Generic String representation: " + field.toGenericString());
         System.out.println("Class: " + field.getDeclaringClass());
         System.out.println("Modifiers: " + Modifier.toString(field.getModifiers()));
 
         Class<?> type = field.getType();
         System.out.println("Type: " + type);
 
-//             Type genericType = field.getGenericType();
-//             System.out.println("Generic Parameter Type: " + genericType.getTypeName()); // https://github.com/hextriclosan/rusty-jvm/issues/386
+        Type genericType = field.getGenericType();
+        System.out.println("Generic Parameter Type: " + genericType.getTypeName());
 
         System.out.println("Is Synthetic: " + field.isSynthetic());
 //             System.out.println("Annotations: "); // https://github.com/hextriclosan/rusty-jvm/issues/386

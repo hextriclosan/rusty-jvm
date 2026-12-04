@@ -29,6 +29,8 @@ pub(crate) struct JavaMethod {
     _annotation_default_raw: Option<Vec<u8>>,
     annotations_raw: Option<Vec<u8>>,
     runtime_visible_annotations: HashSet<String>,
+    /// The generic signature of the method, present only when its declaration uses generics.
+    signature: Option<String>,
     slot: i32,
     /// Which of this method's argument chunks are references — see [`JavaMethod::arg_ref_chunks`].
     arg_ref_chunks: OnceCell<Vec<bool>>,
@@ -65,6 +67,7 @@ impl JavaMethod {
         _annotation_default_raw: Option<Vec<u8>>,
         annotations_raw: Option<Vec<u8>>,
         runtime_visible_annotations: HashSet<String>,
+        signature: Option<String>,
         slot: i32,
     ) -> Self {
         Self {
@@ -80,6 +83,7 @@ impl JavaMethod {
             _annotation_default_raw,
             annotations_raw,
             runtime_visible_annotations,
+            signature,
             slot,
             arg_ref_chunks: OnceCell::new(),
         }
@@ -162,9 +166,7 @@ impl JavaMethod {
     fn construct_method(&self) -> Result<i32> {
         let declaring_class_ref = clazz_ref(self.class_name())?;
 
-        let mut name_signature_split = self.name_signature.split(':'); //fixme: crete separate field with name of get it from here
-        let name = name_signature_split.next().unwrap();
-        let name_ref = StringPoolHelper::get_string(name)?;
+        let name_ref = StringPoolHelper::get_string(&self.name)?;
 
         let parameter_type_clazz_refs = self
             .method_descriptor
@@ -191,7 +193,7 @@ impl JavaMethod {
 
         let slot = self.slot;
 
-        let signature_ref = StringPoolHelper::get_string(name_signature_split.next().unwrap())?;
+        let signature_ref = self.generic_signature_ref()?;
 
         let annotations = self
             .annotations_raw
@@ -247,8 +249,6 @@ impl JavaMethod {
     fn construct_constructor(&self) -> Result<i32> {
         let declaring_class_ref = clazz_ref(self.class_name())?;
 
-        let mut name_signature_split = self.name_signature.split(':'); //fixme: crete separate field with name of get it from here
-
         let parameter_type_clazz_refs = self
             .method_descriptor
             .parameter_types()
@@ -271,7 +271,7 @@ impl JavaMethod {
 
         let slot = self.slot;
 
-        let signature_ref = StringPoolHelper::get_string(name_signature_split.next().unwrap())?;
+        let signature_ref = self.generic_signature_ref()?;
 
         let annotations = self
             .annotations_raw
@@ -307,6 +307,16 @@ impl JavaMethod {
         )?;
 
         Ok(method_ref)
+    }
+
+    /// The `signature` argument of a reflective `Method` or `Constructor`: the generic signature
+    /// of the method, or `null` when its declaration uses no generics. The descriptor must not
+    /// stand in for it, or reflection would take every method for a generic one.
+    fn generic_signature_ref(&self) -> Result<i32> {
+        match &self.signature {
+            Some(signature) => StringPoolHelper::get_string(signature),
+            None => Ok(0),
+        }
     }
 
     pub fn name(&self) -> &str {
