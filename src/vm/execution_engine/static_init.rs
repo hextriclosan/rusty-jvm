@@ -8,8 +8,10 @@ use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::{InnerState, JavaClass};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
-use crate::vm::stack::stack_value::StackValueKind;
+use crate::vm::stack::stack_value::{StackValue, StackValueKind};
 use crate::vm::system_native::string::get_utf8_string_by_ref;
+use jclassmodel::ConstantValue;
+use jdescriptor::TypeDescriptor;
 use std::sync::atomic::AtomicU32;
 use tracing::trace;
 
@@ -79,9 +81,12 @@ impl StaticInit {
         Err(Self::initialization_failure(java_class, failure)?)
     }
 
-    /// JVMS §5.5, steps 7 and 9: the superclass first, whose failure is this class's failure with
-    /// the very same exception, then this class's own `<clinit>`.
+    /// JVMS §5.5, steps 6, 7 and 9: the constant fields of this class first, then the superclass,
+    /// whose failure is this class's failure with the very same exception, then this class's own
+    /// `<clinit>`.
     fn initialize_superclass_and_run_initializer(java_class: &JavaClass) -> Result<()> {
+        Self::set_constant_fields(java_class)?;
+
         if let Some(parent_name) = java_class.parent() {
             let klass = CLASSES.get(parent_name)?;
             Self::initialization_impl(&klass)?;
@@ -105,6 +110,54 @@ impl StaticInit {
             java_class.this_class_name()
         );
         Ok(())
+    }
+
+    /// JVMS §5.5, step 6: each static field with a `ConstantValue` attribute is set to that value,
+    /// in the order the fields appear in the class file, before anything of the class runs.
+    /// `javac` compiles no store into `<clinit>` for such a field, so nothing else would set it.
+    fn set_constant_fields(java_class: &JavaClass) -> Result<()> {
+        for (field_name, constant_value) in java_class.static_constants() {
+            let (Some(field), Some(field_info)) = (
+                java_class.static_field(field_name),
+                java_class.field_info(field_name),
+            ) else {
+                return Err(Error::new_execution(&format!(
+                    "No static field {}.{field_name} to set to its constant value",
+                    java_class.this_class_name()
+                )));
+            };
+            let raw_value =
+                Self::raw_constant_value(constant_value, field_info.type_descriptor())?;
+            field.set_raw_value(raw_value)?;
+        }
+        Ok(())
+    }
+
+    /// The raw value a static field of type `descriptor` holds for `constant_value`.
+    ///
+    /// The class file has one kind of constant for `int` and everything narrower, so an `int`
+    /// constant is narrowed to the width of a `boolean`, `byte`, `char` or `short` field the way
+    /// HotSpot narrows it. A `String` constant is interned, like one loaded by `ldc`.
+    fn raw_constant_value(
+        constant_value: &ConstantValue,
+        descriptor: &TypeDescriptor,
+    ) -> Result<Vec<i32>> {
+        Ok(match constant_value {
+            ConstantValue::Integer(value) => {
+                let value = match descriptor {
+                    TypeDescriptor::Boolean => value & 1,
+                    TypeDescriptor::Byte => *value as i8 as i32,
+                    TypeDescriptor::Char => *value as u16 as i32,
+                    TypeDescriptor::Short => *value as i16 as i32,
+                    _ => *value,
+                };
+                vec![value]
+            }
+            ConstantValue::Float(value) => value.to_vec(),
+            ConstantValue::Long(value) => value.to_vec(),
+            ConstantValue::Double(value) => value.to_vec(),
+            ConstantValue::String(value) => vec![StringPoolHelper::get_string(value)?],
+        })
     }
 
     /// JVMS §5.5, steps 10 and 11: an exception out of `<clinit>` is passed on as it is when it is

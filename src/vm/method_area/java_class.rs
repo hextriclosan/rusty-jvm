@@ -10,7 +10,7 @@ use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
 use jclassmodel::constant_pool::ConstantPool;
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
-use jclassmodel::{ClassModel, EnclosingMethodInfo, FieldModel, MethodModel};
+use jclassmodel::{ClassModel, ConstantValue, EnclosingMethodInfo, FieldModel, MethodModel};
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
@@ -28,11 +28,13 @@ const FIELD_OFFSET_SCALE: i64 = 4;
 
 type FullyQualifiedFieldName = String; // format: com/example/models/Person.name
 
-/// A class's fields, split the three ways [`JavaClass`] stores them: metadata for every field,
-/// values for the static ones, and the template instances are created from.
+/// A class's fields, split the ways [`JavaClass`] stores them: metadata for every field, values
+/// for the static ones with the constants some of them start from, and the template instances
+/// are created from.
 struct BuiltFields {
     info: IndexMap<String, Arc<FieldInfo>>,
     static_values: IndexMap<String, Arc<FieldValue>>,
+    static_constants: Vec<(String, ConstantValue)>,
     instance_template: IndexMap<String, FieldValue>,
 }
 
@@ -41,6 +43,10 @@ pub(crate) struct JavaClass {
     methods: IndexMap<String, Arc<JavaMethod>>,
     fields_info: IndexMap<String, Arc<FieldInfo>>,
     static_fields: IndexMap<String, Arc<FieldValue>>,
+    /// The static fields that carry a `ConstantValue` attribute, in class file order, with the
+    /// value each of them is set to when the class is initialized (JVMS §5.5, step 6).
+    #[get = "pub"]
+    static_constants: Vec<(String, ConstantValue)>,
     instance_fields_template: IndexMap<String, FieldValue>,
     #[get = "pub"]
     constant_pool: ConstantPool,
@@ -151,6 +157,7 @@ impl JavaClass {
             Self::build_methods(methods, &name),
             built_fields.info,
             built_fields.static_values,
+            built_fields.static_constants,
             built_fields.instance_template,
             constant_pool,
             attributes,
@@ -180,6 +187,7 @@ impl JavaClass {
             IndexMap::new(),
             IndexMap::new(),
             IndexMap::new(),
+            Vec::new(),
             IndexMap::new(),
             ConstantPool::empty(),
             Attributes::empty(),
@@ -250,6 +258,7 @@ impl JavaClass {
         let mut info = IndexMap::new();
         let mut instance_template = IndexMap::new();
         let mut static_values = IndexMap::new();
+        let mut static_constants = Vec::new();
         for field in fields {
             let is_static = field.is_static();
             info.insert(
@@ -261,6 +270,9 @@ impl JavaClass {
                     field.name.clone(),
                 )),
             );
+            if let Some(constant_value) = field.constant_value {
+                static_constants.push((field.name.clone(), constant_value));
+            }
             if is_static {
                 static_values.insert(field.name, Arc::new(FieldValue::new(field.descriptor)?));
             } else {
@@ -271,6 +283,7 @@ impl JavaClass {
         Ok(BuiltFields {
             info,
             static_values,
+            static_constants,
             instance_template,
         })
     }
@@ -280,6 +293,7 @@ impl JavaClass {
         methods: IndexMap<String, Arc<JavaMethod>>,
         fields_info: IndexMap<String, Arc<FieldInfo>>,
         static_fields: IndexMap<String, Arc<FieldValue>>,
+        static_constants: Vec<(String, ConstantValue)>,
         instance_fields_template: IndexMap<String, FieldValue>,
         constant_pool: ConstantPool,
         attributes: Attributes,
@@ -298,6 +312,7 @@ impl JavaClass {
             methods,
             fields_info,
             static_fields,
+            static_constants,
             instance_fields_template,
             constant_pool,
             attributes,
