@@ -550,19 +550,6 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jclassfile"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d11892e50e004128bf3347ab96c785c849d6504629d267bfa1264d889c676d5"
-dependencies = [
- "bitflags 2.13.2",
- "cesu8",
- "derive-new",
- "getset",
- "num-traits",
-]
-
-[[package]]
-name = "jclassfile"
 version = "0.7.0"
 dependencies = [
  "bitflags 2.13.2",
@@ -589,19 +576,6 @@ dependencies = [
 
 [[package]]
 name = "jclassmodel"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49af6dbf78cf2cf95b54f49a334ceeda66ac72c8aed6fc2ec5dfe869d88037e4"
-dependencies = [
- "bitflags 2.13.2",
- "derive-new",
- "getset",
- "jclassfile 0.6.1",
- "jdescriptor 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
-]
-
-[[package]]
-name = "jclassmodel"
 version = "0.2.0"
 dependencies = [
  "bitflags 2.13.2",
@@ -610,6 +584,19 @@ dependencies = [
  "jclassfile 0.7.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "jdescriptor 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "mockall",
+]
+
+[[package]]
+name = "jclassmodel"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2663dc75260b2ee1b03fbd00dbd6a3a187aec82bff03ab99b597f2c00e54eacc"
+dependencies = [
+ "bitflags 2.13.2",
+ "derive-new",
+ "getset",
+ "jclassfile 0.7.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "jdescriptor 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -1470,7 +1457,7 @@ dependencies = [
  "iana-time-zone",
  "indexmap",
  "itertools",
- "jclassmodel 0.1.1",
+ "jclassmodel 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "jdescriptor 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "jimage-rs 0.0.5 (registry+https://github.com/rust-lang/crates.io-index)",
  "jni-sys",
