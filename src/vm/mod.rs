@@ -208,6 +208,8 @@ fn init() -> Result<()> {
         Executor::create_primordial_thread(&[main_tg_ref.into(), main_name_ref.into()])?;
 
     StaticInit::initialize("java/lang/reflect/Method")?;
+    // as HotSpot does: it initializes Reference, whose initializer installs the JavaLangRefAccess
+    // that initPhase1 needs, and nothing else is sure to initialize Reference before then
     StaticInit::initialize("java/lang/ref/Finalizer")?;
     Executor::invoke_static_method("java/lang/System", "initPhase1:()V", &[])?;
     let init_phase2_result = Executor::invoke_static_method(
