@@ -1,57 +1,61 @@
-package samples.jni;
+package samples.jni.reflectedfields;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 
+class Parent {
+    public int first;
+    public long wide;
+    private Object reference;
+    public int[] array;
+    public static int shared;
+}
+
+class Child extends Parent {
+    // these hide the fields of Parent
+    public int first;
+    public static int shared;
+}
+
+class Uninitialized {
+    // not a constant variable, so it is set when the class is initialized
+    static int value = Integer.parseInt("5");
+}
+
 public class JniReflectedFieldsDemo {
-    static { System.loadLibrary("jni_test_lib"); }
-
-    private static native Field roundTrip(Field field, Class<?> target, boolean isStatic);
-    private static native boolean sameId(Field field, Class<?> target, String name, String signature, boolean isStatic);
-    private static native int update(Field field, Object receiver, Class<?> target, int value, boolean isStatic);
-
-    static class Parent {
-        public int first;
-        public long wide;
-        private Object reference;
-        public int[] array;
-        public static int shared;
+    static {
+        System.loadLibrary("jni_test_lib");
     }
 
-    static class Child extends Parent {
-        public int first;
-        public static int shared;
-    }
+    private static native Field roundTrip(Field reflected, Class<?> target, boolean isStatic);
+
+    private static native boolean sameIdAsLookup(Field reflected, Class<?> lookupClass, String name, String signature, boolean isStatic);
+
+    private static native int setInt(Field reflected, Object receiver, Class<?> target, int value, boolean isStatic);
 
     public static void main(String[] args) throws Exception {
-        Child receiver = new Child();
         for (Class<?> declaring : new Class<?>[] {Parent.class, Child.class}) {
             for (Field field : declaring.getDeclaredFields()) {
                 boolean isStatic = Modifier.isStatic(field.getModifiers());
-                Field result = roundTrip(field, Child.class, isStatic);
-                if (!field.equals(result)) {
-                    throw new AssertionError("round trip: " + field);
-                }
-                if (!sameId(field, declaring, field.getName(), field.getType().descriptorString(), isStatic)) {
-                    throw new AssertionError("field ID: " + field);
-                }
+                String name = declaring.getSimpleName() + "." + field.getName();
+                // a field of Parent comes back as declared there when it is asked of Child
+                System.out.println(name + "=" + field.equals(roundTrip(field, Child.class, isStatic)));
+                System.out.println(name + " id=" + sameIdAsLookup(field, declaring, field.getName(), field.getType().descriptorString(), isStatic));
             }
         }
         Field inherited = Parent.class.getDeclaredField("wide");
-        if (!sameId(inherited, Child.class, "wide", "J", false)) {
-            throw new AssertionError("inherited ID");
-        }
-        Field parentFirst = Parent.class.getDeclaredField("first");
-        Field childFirst = Child.class.getDeclaredField("first");
-        Field parentStatic = Parent.class.getDeclaredField("shared");
-        Field childStatic = Child.class.getDeclaredField("shared");
-        update(parentFirst, receiver, Parent.class, 11, false);
-        update(childFirst, receiver, Child.class, 22, false);
-        update(parentStatic, null, Parent.class, 33, true);
-        update(childStatic, null, Child.class, 44, true);
-        if (((Parent) receiver).first != 11 || receiver.first != 22 || Parent.shared != 33 || Child.shared != 44) {
-            throw new AssertionError("field access");
-        }
-        System.out.println("reflected-fields-ok");
+        System.out.println("inherited id=" + sameIdAsLookup(inherited, Child.class, "wide", "J", false));
+
+        Child receiver = new Child();
+        System.out.println("set Parent.first=" + setInt(Parent.class.getDeclaredField("first"), receiver, Parent.class, 11, false));
+        System.out.println("set Child.first=" + setInt(Child.class.getDeclaredField("first"), receiver, Child.class, 22, false));
+        System.out.println("set Parent.shared=" + setInt(Parent.class.getDeclaredField("shared"), null, Parent.class, 33, true));
+        System.out.println("set Child.shared=" + setInt(Child.class.getDeclaredField("shared"), null, Child.class, 44, true));
+        System.out.println("fields=" + ((Parent) receiver).first + " " + receiver.first + " " + Parent.shared + " " + Child.shared);
+
+        // asking for the ID initializes the class, so its initializer doesn't undo the store
+        Field uninitialized = Uninitialized.class.getDeclaredField("value");
+        System.out.println("set Uninitialized.value=" + setInt(uninitialized, null, Uninitialized.class, 7, true));
+        System.out.println("Uninitialized.value=" + Uninitialized.value);
     }
 }

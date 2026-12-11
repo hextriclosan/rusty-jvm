@@ -1,8 +1,9 @@
 #![allow(dead_code)]
-use assert_cmd::{cargo_bin_cmd, Command};
+use assert_cmd::{cargo_bin, cargo_bin_cmd, Command};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::{env, fs, iter};
 use tempfile::TempDir;
 
@@ -24,6 +25,11 @@ pub(crate) static TEST_PATH: Lazy<PathBuf> = Lazy::new(|| {
 /// JVM arguments that make the default locale en_US, for programs that format numbers or show
 /// names of the default locale, which otherwise follow the host locale.
 pub const US_LOCALE: [&str; 2] = ["-Duser.language=en", "-Duser.country=US"];
+
+/// JVM arguments that make the standard output and error streams UTF-8, for programs that print
+/// characters outside ASCII, which otherwise come out in the encoding of the host locale or code
+/// page.
+pub const UTF8_OUTPUT: [&str; 2] = ["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"];
 
 pub fn is_bigendian() -> bool {
     cfg!(target_endian = "big")
@@ -79,6 +85,20 @@ pub fn get_os_name() -> &'static str {
 
 pub fn assert_success(entry: &str, expected_stdout: &str) {
     assert_success_with_args(entry, &vec![], expected_stdout)
+}
+
+/// [`assert_success`] for a program that prints characters outside ASCII.
+pub fn assert_success_with_utf8_output(entry: &str, expected_stdout: &str) {
+    assert_with_all_args(
+        &UTF8_OUTPUT,
+        entry,
+        &[],
+        expected_stdout,
+        "",
+        ExecutionResult::Success,
+        0,
+        HashMap::default(),
+    )
 }
 
 pub fn assert_success_with_stderr(entry: &str, expected_stdout: &str, expected_stderr: &str) {
@@ -171,8 +191,8 @@ pub fn assert_with_all_args(
     assert_eq!(actual_exit_code, expected_exit_code);
 }
 
-/// Output of the reference `java` of `JAVA_HOME` running `entry`, with normalized line endings.
-pub struct ReferenceOutput {
+/// Output of a JVM running `entry`, with normalized line endings.
+pub struct JvmOutput {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
@@ -181,7 +201,7 @@ pub struct ReferenceOutput {
 /// Runs `entry` on the reference `java` of `JAVA_HOME`, from the same directory as the VM under test.
 /// `jvm_args` go to the reference JVM only, e.g. `--add-exports`, whose module encapsulation the VM
 /// under test doesn't enforce.
-pub fn run_reference_jvm(jvm_args: &[&str], entry: &str) -> ReferenceOutput {
+pub fn run_reference_jvm(jvm_args: &[&str], entry: &str) -> JvmOutput {
     run_reference_jvm_with_envs(jvm_args, entry, &HashMap::default())
 }
 
@@ -190,7 +210,7 @@ pub fn run_reference_jvm_with_envs(
     jvm_args: &[&str],
     entry: &str,
     envs: &HashMap<String, String>,
-) -> ReferenceOutput {
+) -> JvmOutput {
     run_reference_jvm_with_all_args(jvm_args, entry, &[], envs)
 }
 
@@ -200,15 +220,38 @@ pub fn run_reference_jvm_with_all_args(
     entry: &str,
     program_args: &[&str],
     envs: &HashMap<String, String>,
-) -> ReferenceOutput {
+) -> JvmOutput {
+    run_jvm(
+        &reference_java(),
+        jvm_args,
+        entry,
+        program_args,
+        envs,
+        Stdio::piped(),
+    )
+}
+
+fn reference_java() -> PathBuf {
     let java_home = env::var("JAVA_HOME").expect("JAVA_HOME is not set");
     let mut java = PathBuf::from(java_home).join("bin").join("java");
     if cfg!(windows) {
         java.set_extension("exe");
     }
-    let output = std::process::Command::new(&java)
+    java
+}
+
+/// Runs `entry` on the JVM at `java`, from the directory of the test classes. Nothing is written
+/// to its standard input.
+fn run_jvm(
+    java: &Path,
+    jvm_args: &[&str],
+    entry: &str,
+    program_args: &[&str],
+    envs: &HashMap<String, String>,
+    stdin: Stdio,
+) -> JvmOutput {
+    let output = std::process::Command::new(java)
         .current_dir(TEST_PATH.as_path())
-        .args(["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"])
         // options the VM under test doesn't read, which would also make the launcher print
         // "Picked up ..." notices to stderr
         .env_remove("JAVA_TOOL_OPTIONS")
@@ -218,20 +261,21 @@ pub fn run_reference_jvm_with_all_args(
         .args(jvm_args)
         .arg(entry)
         .args(program_args)
+        .stdin(stdin)
         .output()
-        .expect("Failed to run the reference JVM");
+        .unwrap_or_else(|e| panic!("Failed to run {}: {e}", java.display()));
     let to_string = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .expect("Failed to convert output to string")
             .replace("\r\n", "\n")
     };
-    ReferenceOutput {
+    JvmOutput {
         stdout: to_string(output.stdout),
         stderr: to_string(output.stderr),
         exit_code: output
             .status
             .code()
-            .expect("Reference JVM exit code is None: it may have been terminated by a signal"),
+            .expect("JVM exit code is None: it may have been terminated by a signal"),
     }
 }
 
@@ -270,6 +314,20 @@ pub fn assert_same_as_reference_jvm_with_envs(
         reference.exit_code,
         envs,
     );
+}
+
+/// [`assert_same_as_reference_jvm_with_envs`] with the standard input of both JVMs, which is a pipe
+/// otherwise.
+pub fn assert_same_as_reference_jvm_with_stdin(
+    entry: &str,
+    envs: &HashMap<String, String>,
+    stdin: fn() -> Stdio,
+) {
+    let reference = run_jvm(&reference_java(), &[], entry, &[], envs, stdin());
+    let actual = run_jvm(cargo_bin!("rusty-jvm"), &[], entry, &[], envs, stdin());
+    assert_eq!(actual.stdout, reference.stdout);
+    assert_eq!(actual.stderr, reference.stderr);
+    assert_eq!(actual.exit_code, reference.exit_code);
 }
 
 /// [`assert_same_as_reference_jvm`] for a program that changes files. Its only argument is a new
@@ -367,14 +425,9 @@ pub fn assert_file_with_args(
 
 fn get_command(arguments: &[&str], envs: HashMap<String, String>) -> Command {
     let mut cmd = cargo_bin_cmd!("rusty-jvm");
-    cmd.current_dir(TEST_PATH.as_path()).envs(&envs);
-    if !matches!(
-        arguments.first(),
-        Some(&"-h" | &"--help" | &"-V" | &"--version")
-    ) {
-        cmd.args(["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"]);
-    }
-    cmd.args(arguments);
+    cmd.current_dir(TEST_PATH.as_path())
+        .args(arguments)
+        .envs(&envs);
     cmd
 }
 
