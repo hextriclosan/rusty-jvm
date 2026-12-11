@@ -1,10 +1,11 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
 use crate::vm::jni::utils::{decode_method_id, encode_method_id, set_pending_internal_error};
 use crate::vm::jni::{object_fields_impl, static_fields_impl};
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
-use jclassmodel::modifiers::FieldModifier;
 use jni_sys::{jboolean, jclass, jfieldID, jmethodID, jobject, JNIEnv};
 use std::ptr::null_mut;
 
@@ -26,10 +27,13 @@ fn from_reflected_field_impl(reflected: i32) -> Result<jfieldID> {
     let name_ref = HEAP.get_object_field_value(reflected, "java/lang/reflect/Field", "name")?[0];
     let name = get_utf8_string_by_ref(name_ref)?;
     let class = klass(class_ref)?;
+    // like HotSpot, and like GetFieldID and GetStaticFieldID: a field set by this ID is not then
+    // set again by the initializer of its class
+    StaticInit::initialize_java_class(&class)?;
     let field = class.field_info(&name).ok_or_else(|| {
         Error::new_execution("Reflected field is missing from its declaring class")
     })?;
-    if field.flags() & FieldModifier::Static.bits() != 0 {
+    if field.is_static() {
         Ok(static_fields_impl::encode_field_id(
             class_ref,
             class.get_static_field_offset(&name)?,
@@ -58,7 +62,7 @@ pub(super) extern "system" fn to_reflected_field(
         klass(target as i32).and_then(|class| {
             let (owner, name) =
                 class.get_field_name_by_offset(object_fields_impl::decode_field_id(field_id))?;
-            let owner = crate::vm::method_area::loaded_classes::CLASSES.get(&owner)?;
+            let owner = CLASSES.get(&owner)?;
             owner
                 .field_info(&name)
                 .ok_or_else(|| {
