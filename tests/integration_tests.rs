@@ -5,7 +5,7 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use utils::assert_success;
 
 #[ctor::ctor(unsafe)]
@@ -183,7 +183,7 @@ fn should_convert_long_to_double_and_back() {
 
 #[test]
 fn should_convert_to_string_and_back_slowtest() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.javacore.strings.trivial.ToStringAndBack",
         r#"true
 127
@@ -604,7 +604,7 @@ fn should_support_strings_concat_inline() {
 
 #[test]
 fn should_support_advanced_strings_concat() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.javacore.strings.concat.advanced.StringConcatTest",
         r#"Compile-time constant folding: Hello, World!
 Concatenation with primitives: Value: 42, Pi: 3.14, Flag: true, Letter: ☺
@@ -946,7 +946,7 @@ fn should_support_trivial_unsafe_things() {
     let char_bytes = get_ne_bytes_as_string(&('ї' as u16).to_ne_bytes());
     let int_bytes = get_ne_bytes_as_string(&1611079230i32.to_ne_bytes());
     let long_bytes = get_ne_bytes_as_string(&6919532605457772126i64.to_ne_bytes());
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.jdkinternal.unsafe.trivial.UnsafeUsage",
         &format!(
             r#"isBigEndian: {big_endian}
@@ -2340,6 +2340,33 @@ fn should_return_system_properties() {
 fn should_match_host_jnu_encoding() {
     // sun.jnu.encoding depends on the host's locale / code page
     utils::assert_same_as_reference_jvm(&[], "samples.system.encoding.SunJnuEncoding", Success);
+}
+
+#[rstest]
+#[case::inherited(&[], Stdio::piped)]
+#[case::null_stdin(&[], Stdio::null)]
+#[case::unset(&[("LC_ALL", ""), ("LC_CTYPE", ""), ("LANG", "")], Stdio::piped)]
+#[case::c(&[("LC_ALL", "C")], Stdio::piped)]
+#[case::c_utf8(&[("LC_ALL", "C.UTF-8")], Stdio::piped)]
+#[case::us(&[("LC_ALL", "en_US.UTF-8")], Stdio::piped)]
+#[case::latin1(&[("LC_ALL", "en_US.ISO8859-1")], Stdio::piped)]
+fn should_match_host_encoding_properties(
+    #[case] locale_envs: &[(&str, &str)],
+    #[case] stdin: fn() -> Stdio,
+) {
+    // native.encoding is of the host's locale, as these variables have it on Linux and macOS (a
+    // locale that isn't installed falls back to C), or of its code page on Windows. A standard
+    // stream that isn't a console has that encoding too, which the standard output and error of
+    // a test never are, while the null device counts as a console on Windows.
+    let envs = locale_envs
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    utils::assert_same_as_reference_jvm_with_stdin(
+        "samples.system.encoding.EncodingProperties",
+        &envs,
+        stdin,
+    );
 }
 
 #[test]
@@ -4024,7 +4051,7 @@ Level 9, Compressed size: 76, Compression ratio: 0.21714285714285714%, Decompres
 
 #[test]
 fn should_invoke_constructor_via_reflection() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.reflection.directconstructorhandleaccessor.DirectConstructorHandleAccessorExample",
         r#"Target{byteField=-128, booleanField=true, shortField=-32768, charField=ї, intField=2000000000, floatField=3.14, longField=-9223372036854775808, doubleField=3.141592653589793, stringField='seven', objectField=[1, 2, 3], mapField={8=eight}}
 Target{byteField=127, booleanField=true, shortField=32767, charField=є, intField=2147483647, floatField=1.337, longField=9223372036854775807, doubleField=3.141592653589793, stringField='seventy', objectField=[10, 20, 30], mapField={80=eighty}}
@@ -4060,7 +4087,7 @@ instanceLong -> 8589934607
 
 #[test]
 fn should_invoke_method_via_reflection() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.reflection.directmethodhandleaccessor.DirectMethodHandleAccessorExample",
         "TargetInstance - secretMethod invoked with: byte=-128, boolean=true, short=-32768, char=ї, int=2000000000, float=3.14, long=-9223372036854775808, double=3.141592653589793, string=seven, object=[1, 2, 3], map={8=eight}\n",
     );
@@ -4215,7 +4242,7 @@ fn should_return_info_about_modules() {
 
 #[test]
 fn should_support_locales() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.locale.localemonthsexample.LocaleMonthsExample",
         "[січня, лютого, березня, квітня, травня, червня, липня, серпня, вересня, жовтня, листопада, грудня, ]\n",
     );
@@ -4261,7 +4288,7 @@ stringValue = Water boils at 100 °C
 "#;
     // printf formats the doubles in the default locale
     utils::assert_with_all_args(
-        &utils::US_LOCALE,
+        &[utils::US_LOCALE, utils::UTF8_OUTPUT].concat(),
         "samples.io.randomaccessfilevsmmapexample.RandomAccessFileVsMMapExample",
         &[&file.path().display().to_string()],
         expected_out,
@@ -4274,7 +4301,7 @@ stringValue = Water boils at 100 °C
 
 #[test]
 fn should_support_arrays_to_string() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.arrays.tostringexample.ArrayToStringExample",
         r#"[-128, -1, 0, 1, 127]
 [true, false, true, true, false]
@@ -4295,7 +4322,7 @@ fn should_support_arrays_to_string() {
 fn should_support_locales_advanced_slowtest() {
     // display names are in the language of the default locale
     utils::assert_with_all_args(
-        &utils::US_LOCALE,
+        &[utils::US_LOCALE, utils::UTF8_OUTPUT].concat(),
         "samples.locale.showlocale.ShowLocale",
         &[],
         r#"--- Locale: ja_JP ---
@@ -4442,7 +4469,7 @@ fn should_exit_with_given_code_impl(
 
 #[test]
 fn should_handle_non_valid_cesu8() {
-    assert_success(
+    utils::assert_success_with_utf8_output(
         "samples.javacore.strings.nonvalidcesu8.NonValidCESU8",
         "value: a??💔?b\n",
     );
@@ -4501,6 +4528,8 @@ fn should_load_native_library_and_call_native_method_slowtest() {
             // printf formats the doubles in the default locale
             utils::US_LOCALE[0],
             utils::US_LOCALE[1],
+            utils::UTF8_OUTPUT[0],
+            utils::UTF8_OUTPUT[1],
             // "--enable-native-access=ALL-UNNAMED", /* suppress warning */ todo implement and uncomment
         ],
         "samples.javacore.loadlibrary.example.LoadLibraryExample",
@@ -5621,6 +5650,76 @@ out of bounds before type check -> java.lang.ArrayIndexOutOfBoundsException: Ind
 "#,
         r#"WARNING: A restricted method in java.lang.System has been called
 WARNING: java.lang.System::loadLibrary has been called by samples.javacore.loadlibrary.arrayops.JniObjectArrayStoreDemo in an unnamed module
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+"#,
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_call_methods_with_variadic_jni_functions() {
+    let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
+    utils::assert_with_all_args(
+        &[&lib_dir_path],
+        "samples.jni.variadic.JniVariadicDemo",
+        &[],
+        // the same as the reference JVM prints
+        "variadic calls: passed\n\
+        boolean argument 0: false false\n\
+        boolean argument 1: true true\n\
+        boolean argument 2: true true\n\
+        boolean argument 255: true true\n\
+        boolean argument 256: false false\n\
+        boolean argument 257: true true\n\
+        boolean argument -256: false false\n",
+        r#"WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by samples.jni.variadic.JniVariadicDemo in an unnamed module
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+"#,
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_round_trip_reflected_fields_through_jni_ids() {
+    let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
+    utils::assert_with_all_args(
+        &[&lib_dir_path],
+        "samples.jni.reflectedfields.JniReflectedFieldsDemo",
+        &[],
+        // the same as the reference JVM prints
+        "Parent.first=true\n\
+        Parent.first id=true\n\
+        Parent.wide=true\n\
+        Parent.wide id=true\n\
+        Parent.reference=true\n\
+        Parent.reference id=true\n\
+        Parent.array=true\n\
+        Parent.array id=true\n\
+        Parent.shared=true\n\
+        Parent.shared id=true\n\
+        Child.first=true\n\
+        Child.first id=true\n\
+        Child.shared=true\n\
+        Child.shared id=true\n\
+        inherited id=true\n\
+        set Parent.first=11\n\
+        set Child.first=22\n\
+        set Parent.shared=33\n\
+        set Child.shared=44\n\
+        fields=11 22 33 44\n\
+        set Uninitialized.value=7\n\
+        Uninitialized.value=7\n",
+        r#"WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by samples.jni.reflectedfields.JniReflectedFieldsDemo in an unnamed module
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
 WARNING: Restricted methods will be blocked in a future release unless native access is enabled
 
