@@ -4,6 +4,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, default_value};
 use getset::{CopyGetters, Getters};
+use jclassmodel::modifiers::FieldModifier;
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
@@ -91,6 +92,10 @@ impl FieldInfo {
             signature,
             annotations_raw,
         }
+    }
+
+    pub fn is_static(&self) -> bool {
+        FieldModifier::from_bits_truncate(self.flags).contains(FieldModifier::Static)
     }
 
     pub fn reflection_ref(&self) -> Result<i32> {
