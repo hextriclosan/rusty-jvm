@@ -71,7 +71,35 @@ use crate::vm::jni::string_operations_impl::{
     get_string_utf_region, new_string, new_string_utf8, release_string_chars,
     release_string_critical, release_string_utf_chars,
 };
-use crate::vm::jni::variadic::*;
+use crate::vm::jni::variadic::{
+    rusty_jvm_CallBooleanMethod, rusty_jvm_CallBooleanMethodV, rusty_jvm_CallByteMethod,
+    rusty_jvm_CallByteMethodV, rusty_jvm_CallCharMethod, rusty_jvm_CallCharMethodV,
+    rusty_jvm_CallDoubleMethod, rusty_jvm_CallDoubleMethodV, rusty_jvm_CallFloatMethod,
+    rusty_jvm_CallFloatMethodV, rusty_jvm_CallIntMethod, rusty_jvm_CallIntMethodV,
+    rusty_jvm_CallLongMethod, rusty_jvm_CallLongMethodV, rusty_jvm_CallNonvirtualBooleanMethod,
+    rusty_jvm_CallNonvirtualBooleanMethodV, rusty_jvm_CallNonvirtualByteMethod,
+    rusty_jvm_CallNonvirtualByteMethodV, rusty_jvm_CallNonvirtualCharMethod,
+    rusty_jvm_CallNonvirtualCharMethodV, rusty_jvm_CallNonvirtualDoubleMethod,
+    rusty_jvm_CallNonvirtualDoubleMethodV, rusty_jvm_CallNonvirtualFloatMethod,
+    rusty_jvm_CallNonvirtualFloatMethodV, rusty_jvm_CallNonvirtualIntMethod,
+    rusty_jvm_CallNonvirtualIntMethodV, rusty_jvm_CallNonvirtualLongMethod,
+    rusty_jvm_CallNonvirtualLongMethodV, rusty_jvm_CallNonvirtualObjectMethod,
+    rusty_jvm_CallNonvirtualObjectMethodV, rusty_jvm_CallNonvirtualShortMethod,
+    rusty_jvm_CallNonvirtualShortMethodV, rusty_jvm_CallNonvirtualVoidMethod,
+    rusty_jvm_CallNonvirtualVoidMethodV, rusty_jvm_CallObjectMethod, rusty_jvm_CallObjectMethodV,
+    rusty_jvm_CallShortMethod, rusty_jvm_CallShortMethodV, rusty_jvm_CallStaticBooleanMethod,
+    rusty_jvm_CallStaticBooleanMethodV, rusty_jvm_CallStaticByteMethod,
+    rusty_jvm_CallStaticByteMethodV, rusty_jvm_CallStaticCharMethod,
+    rusty_jvm_CallStaticCharMethodV, rusty_jvm_CallStaticDoubleMethod,
+    rusty_jvm_CallStaticDoubleMethodV, rusty_jvm_CallStaticFloatMethod,
+    rusty_jvm_CallStaticFloatMethodV, rusty_jvm_CallStaticIntMethod,
+    rusty_jvm_CallStaticIntMethodV, rusty_jvm_CallStaticLongMethod,
+    rusty_jvm_CallStaticLongMethodV, rusty_jvm_CallStaticObjectMethod,
+    rusty_jvm_CallStaticObjectMethodV, rusty_jvm_CallStaticShortMethod,
+    rusty_jvm_CallStaticShortMethodV, rusty_jvm_CallStaticVoidMethod,
+    rusty_jvm_CallStaticVoidMethodV, rusty_jvm_CallVoidMethod, rusty_jvm_CallVoidMethodV,
+    rusty_jvm_NewObject, rusty_jvm_NewObjectV,
+};
 use crate::vm::jni::version_information_impl::get_version;
 use jni_sys::{jint, jobject, jweak, JNIEnv, JNIInvokeInterface_, JNINativeInterface_, JavaVM};
 use std::ffi::c_void;

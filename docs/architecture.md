@@ -226,6 +226,13 @@ sequenceDiagram
     end
 ```
 
+The `JNIEnv` callbacks are Rust functions, except for the variadic ones (`NewObject`,
+`Call<Type>Method`, … and their `va_list` forms ending in `V`). Those enter through a
+small C bridge, `src/vm/jni/variadic.c`, as reading a `va_list` takes C. From there
+`src/vm/jni/variadic.rs` resolves the method, has the bridge read one argument for
+each parameter of its descriptor, and calls the Rust function of the `jvalue` array
+form ending in `A`.
+
 ---
 
 ## 7. Threading and Concurrency
