@@ -1,6 +1,7 @@
 use anyhow::Context;
 use fs_extra::dir::{copy, CopyOptions};
 use std::fs::create_dir_all;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
@@ -42,9 +43,42 @@ fn main() -> anyhow::Result<()> {
         .join("java_classes_for_tests");
     create_dir_all(&dest_dir)?;
 
+    // the script also reruns for the inputs of the C bridge, which don't change the test classes,
+    // so these are compiled again only when what they are compiled from has changed
+    let fingerprint = test_classes_fingerprint()?;
+    let fingerprint_path = dest_dir.join(".fingerprint");
+    if fs::read_to_string(&fingerprint_path).is_ok_and(|previous| previous == fingerprint) {
+        return Ok(());
+    }
+
     copy_generated_files(&dest_dir)?;
 
-    compile(&dest_dir)
+    compile(&dest_dir)?;
+    fs::write(fingerprint_path, fingerprint)?;
+    Ok(())
+}
+
+/// A digest of what the test classes are compiled from: `JAVA_HOME`, and the path, size and
+/// modification time of every file under `tests/test_data`.
+fn test_classes_fingerprint() -> anyhow::Result<String> {
+    let mut hasher = DefaultHasher::new();
+    env::var_os("JAVA_HOME").hash(&mut hasher);
+    let mut directories = vec![PathBuf::from("tests").join("test_data")];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            if metadata.is_dir() {
+                directories.push(entry.path());
+            } else {
+                files.push((entry.path(), metadata.len(), metadata.modified()?));
+            }
+        }
+    }
+    files.sort();
+    files.hash(&mut hasher);
+    Ok(format!("{:016x}", hasher.finish()))
 }
 
 fn copy_generated_files(dest_dir: &Path) -> anyhow::Result<()> {
