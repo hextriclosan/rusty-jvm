@@ -1,9 +1,13 @@
 mod utils;
 
-use crate::utils::{assert_success_with_args, REPO_PATH, TEST_PATH};
+use crate::utils::{
+    assert_success_with_args, assert_with_all_args, ExecutionResult, REPO_PATH, TEST_PATH,
+    UTF8_OUTPUT,
+};
 use derive_new::new;
 use once_cell::sync::Lazy;
 use path_absolutize::Absolutize;
+use std::collections::HashMap;
 use std::fs::remove_dir_all;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -43,11 +47,7 @@ fn file_info_when_does_not_exist() {
     );
     let expected_output = resolve_template(&template_values);
 
-    assert_success_with_args(
-        ENTRY_POINT_ARG,
-        &["--info", &FILE_PATH_ARG],
-        &expected_output,
-    );
+    assert_info(&expected_output);
 }
 
 fn create_file_when_does_not_exist() {
@@ -90,10 +90,20 @@ fn file_info_when_exists() {
     );
     let expected_output = resolve_template(&template_values);
 
-    assert_success_with_args(
+    assert_info(&expected_output);
+}
+
+/// The info of the file, which shows its paths, and those may be outside ASCII.
+fn assert_info(expected_output: &str) {
+    assert_with_all_args(
+        &UTF8_OUTPUT,
         ENTRY_POINT_ARG,
         &["--info", &FILE_PATH_ARG],
-        &expected_output,
+        expected_output,
+        "",
+        ExecutionResult::Success,
+        0,
+        HashMap::default(),
     );
 }
 
