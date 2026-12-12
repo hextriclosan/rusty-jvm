@@ -2370,6 +2370,30 @@ fn should_match_host_encoding_properties(
 }
 
 #[test]
+fn should_take_encodings_from_the_command_line_like_hotspot() {
+    // the platform's encodings stay the host's, and stdout.encoding wins over sun.stdout.encoding
+    let args = [
+        "-Dnative.encoding=UTF-16",
+        "-Dsun.jnu.encoding=UTF-16",
+        "-Dstdout.encoding=UTF-8",
+        "-Dsun.stdout.encoding=ISO-8859-1",
+        "-Dsun.stderr.encoding=US-ASCII",
+    ];
+    let entry = "samples.system.encoding.EncodingProperties";
+    let reference = utils::run_reference_jvm(&args, entry);
+    utils::assert_with_all_args(
+        &args,
+        entry,
+        &[],
+        &reference.stdout,
+        &reference.stderr,
+        Success,
+        reference.exit_code,
+        HashMap::default(),
+    );
+}
+
+#[test]
 fn should_match_host_architecture_properties() {
     // os.arch and sun.arch.data.model are the platform's
     utils::assert_same_as_reference_jvm(

@@ -4,7 +4,7 @@ import java.nio.charset.Charset;
 
 public class EncodingProperties {
     public static void main(String[] args) {
-        for (String key : new String[] {"native.encoding", "stdin.encoding", "stdout.encoding", "stderr.encoding"}) {
+        for (String key : new String[] {"native.encoding", "sun.jnu.encoding", "stdin.encoding", "stdout.encoding", "stderr.encoding"}) {
             String encoding = System.getProperty(key);
             // the streams are made with these, so each has to name a charset
             boolean supported = encoding != null && Charset.isSupported(encoding);
