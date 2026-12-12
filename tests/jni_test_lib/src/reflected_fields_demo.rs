@@ -1,4 +1,4 @@
-use jni::sys::{jboolean, jclass, jint, jobject, jstring, JNIEnv};
+use jni::sys::{jboolean, jclass, jfieldID, jint, jobject, jstring, JNIEnv};
 use std::ptr::null_mut;
 
 #[no_mangle]
@@ -16,6 +16,39 @@ pub extern "system" fn Java_samples_jni_reflectedfields_JniReflectedFieldsDemo_r
         }
         ((*(*env)).v24.ToReflectedField)(env, target, field_id, is_static)
     }
+}
+
+/// Like `roundTrip`, but with `isStatic` the byte that C passes, which Rust's `jboolean`, a
+/// `bool`, can't be.
+#[no_mangle]
+pub extern "system" fn Java_samples_jni_reflectedfields_JniReflectedFieldsDemo_roundTripWithFlag(
+    env: *mut JNIEnv,
+    _class: jclass,
+    reflected: jobject,
+    target: jclass,
+    is_static: jint,
+) -> jobject {
+    unsafe {
+        let field_id = ((*(*env)).v24.FromReflectedField)(env, reflected);
+        if ((*(*env)).v24.ExceptionCheck)(env) {
+            return null_mut();
+        }
+        let to_reflected_field = std::mem::transmute::<
+            unsafe extern "system" fn(*mut JNIEnv, jclass, jfieldID, jboolean) -> jobject,
+            unsafe extern "system" fn(*mut JNIEnv, jclass, jfieldID, u8) -> jobject,
+        >((*(*env)).v24.ToReflectedField);
+        to_reflected_field(env, target, field_id, is_static as u8)
+    }
+}
+
+/// Whether `FromReflectedField` yields an ID, leaving any exception it throws pending.
+#[no_mangle]
+pub extern "system" fn Java_samples_jni_reflectedfields_JniReflectedFieldsDemo_hasId(
+    env: *mut JNIEnv,
+    _class: jclass,
+    reflected: jobject,
+) -> jboolean {
+    unsafe { !((*(*env)).v24.FromReflectedField)(env, reflected).is_null() }
 }
 
 /// Checks that `FromReflectedField` yields the same ID as a `GetFieldID`/`GetStaticFieldID` lookup.

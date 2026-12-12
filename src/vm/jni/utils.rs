@@ -1,4 +1,4 @@
-use crate::vm::error::Result;
+use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
@@ -108,6 +108,12 @@ pub(super) fn set_pending_null_pointer_exception(message: &str) {
     set_pending_error("java/lang/NullPointerException", message);
 }
 
+/// For a method called on a null receiver, which HotSpot's `jni_invoke_nonstatic` throws without a
+/// message.
+pub(super) fn set_pending_null_receiver_exception() {
+    set_pending_throwable("java/lang/NullPointerException", None);
+}
+
 pub(super) fn set_pending_negative_array_size_exception(len: jsize) {
     set_pending_error("java/lang/NegativeArraySizeException", &len.to_string());
 }
@@ -161,6 +167,20 @@ pub(super) fn set_pending_array_region_out_of_bounds_exception(
 
 pub(crate) fn set_pending_internal_error(message: &str) {
     set_pending_error("java/lang/InternalError", message);
+}
+
+/// Leaves a Java exception that `error` carries pending as it is, such as the
+/// `ExceptionInInitializerError` of a class that failed to initialize, and any other failure, the
+/// VM's own, as an `InternalError` that `context` describes.
+pub(super) fn set_pending_from_error(error: &Error, context: &str) {
+    match error.throwable_ref() {
+        Some(throwable_ref) => {
+            if let Err(e) = JavaThread::try_set_pending_exception(throwable_ref) {
+                warn!("Dropping an exception in {context}: {e}");
+            }
+        }
+        None => set_pending_internal_error(&format!("{context}: {error}")),
+    }
 }
 
 pub(super) fn set_pending_string_index_out_of_bounds_exception() {
@@ -239,6 +259,18 @@ pub(super) fn decode_method_id(method_id: usize) -> (i32, i64) {
     (declaring_class_ref, method_index)
 }
 
+/// The method `method_id` names, or `None`, with an `InternalError` pending, when it names none.
+pub(super) fn resolve_method_id(method_id: jmethodID) -> Option<Arc<JavaMethod>> {
+    let (class_ref, method_index) = decode_method_id(method_id as usize);
+    match klass(class_ref).and_then(|class| class.get_method_by_index(method_index)) {
+        Ok(method) => Some(method),
+        Err(error) => {
+            set_pending_internal_error(&format!("Invalid jmethodID: {error}"));
+            None
+        }
+    }
+}
+
 pub(super) fn transform_args_to_vec(
     method: &Arc<JavaMethod>,
     args: *const jvalue,
@@ -262,9 +294,13 @@ pub(super) fn transform_args_to_vec(
         .collect::<Vec<_>>()
 }
 
-fn resolve_stack_kind_value(value: jvalue, type_descriptor: &TypeDescriptor) -> StackValueKind {
+pub(super) fn resolve_stack_kind_value(
+    value: jvalue,
+    type_descriptor: &TypeDescriptor,
+) -> StackValueKind {
     match type_descriptor {
-        TypeDescriptor::Boolean => (if unsafe { value.z } { 1 } else { 0 }).into(),
+        // read as the byte it is in C, which may hold any nonzero value for true
+        TypeDescriptor::Boolean => ((unsafe { value.b } != 0) as i32).into(),
         TypeDescriptor::Byte => (unsafe { value.b } as i32).into(),
         TypeDescriptor::Char => (unsafe { value.c } as i32).into(),
         TypeDescriptor::Short => (unsafe { value.s } as i32).into(),

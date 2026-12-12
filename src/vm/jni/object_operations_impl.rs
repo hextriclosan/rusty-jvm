@@ -5,11 +5,14 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::jni::jni_invoke::jni_invoke_scalar;
 use crate::vm::jni::utils::{
-    decode_method_id, set_pending_illegal_access_exception, set_pending_instantiation_exception,
-    set_pending_internal_error, set_pending_null_pointer_exception, transform_args_to_vec,
+    resolve_method_id, set_pending_from_error, set_pending_illegal_access_exception,
+    set_pending_instantiation_exception, set_pending_internal_error,
+    set_pending_null_pointer_exception, transform_args_to_vec,
 };
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::system_native::class::class_is_instance;
 use jclassmodel::modifiers::ClassModifier;
 use jni_sys::{jboolean, jclass, jmethodID, jobject, jobjectRefType, jvalue, JNIEnv};
@@ -90,7 +93,7 @@ pub(super) extern "system" fn alloc_object(_env: *mut JNIEnv, clazz: jclass) -> 
     match alloc_object_impl(clazz as i32) {
         Ok(obj_ref) => obj_ref as jobject,
         Err(error) => {
-            set_pending_internal_error(&format!("Failed to allocate object: {error}"));
+            set_pending_from_error(&error, "Failed to allocate object");
             null_mut()
         }
     }
@@ -120,30 +123,36 @@ fn alloc_object_impl(clazz_ref: i32) -> Result<i32> {
     Ok(HEAP.create_instance(instance))
 }
 
-/// Allocates like [`alloc_object`] and then runs the constructor `method_id` names on the new
-/// object, like HotSpot's `NewObjectA`.
 pub(super) extern "system" fn new_object_a(
     env: *mut JNIEnv,
     clazz: jclass,
     method_id: jmethodID,
     args: *const jvalue,
 ) -> jobject {
+    match resolve_method_id(method_id) {
+        Some(constructor) => new_object(
+            env,
+            clazz,
+            &constructor,
+            &transform_args_to_vec(&constructor, args),
+        ),
+        None => null_mut(),
+    }
+}
+
+/// Allocates like [`alloc_object`] and then runs `constructor` on the new object, like HotSpot's
+/// `NewObjectA`.
+pub(super) fn new_object(
+    env: *mut JNIEnv,
+    clazz: jclass,
+    constructor: &JavaMethod,
+    arguments: &[StackValueKind],
+) -> jobject {
     let obj = alloc_object(env, clazz);
     if obj.is_null() {
         return null_mut();
     }
 
-    let (declaring_class_ref, method_index) = decode_method_id(method_id as usize);
-    let constructor = match klass(declaring_class_ref)
-        .and_then(|class| class.get_method_by_index(method_index))
-    {
-        Ok(constructor) => constructor,
-        Err(error) => {
-            set_pending_internal_error(&format!("Failed to resolve constructor: {error}"));
-            return null_mut();
-        }
-    };
-    let arguments = transform_args_to_vec(&constructor, args);
     let context = format!(
         "{}.{}",
         constructor.class_name(),
@@ -153,7 +162,7 @@ pub(super) extern "system" fn new_object_a(
         constructor.class_name(),
         constructor.name_signature(),
         obj as i32,
-        &arguments,
+        arguments,
     )
     .map(|_| obj as i32);
     jni_invoke_scalar(result, &context)

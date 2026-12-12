@@ -5717,7 +5717,11 @@ fn should_round_trip_reflected_fields_through_jni_ids() {
         set Child.shared=44\n\
         fields=11 22 33 44\n\
         set Uninitialized.value=7\n\
-        Uninitialized.value=7\n",
+        Uninitialized.value=7\n\
+        Throwing.value 1: java.lang.ExceptionInInitializerError: null, caused by java.lang.IllegalStateException: boom\n\
+        Throwing.value 2: java.lang.NoClassDefFoundError: Could not initialize class samples.jni.reflectedfields.Throwing\n\
+        new Field=true, accessible=false\n\
+        isStatic of the modifiers=true\n",
         r#"WARNING: A restricted method in java.lang.System has been called
 WARNING: java.lang.System::loadLibrary has been called by samples.jni.reflectedfields.JniReflectedFieldsDemo in an unnamed module
 WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module

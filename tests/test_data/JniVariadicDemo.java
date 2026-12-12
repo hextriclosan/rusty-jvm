@@ -219,9 +219,19 @@ class Base {
     static boolean isTrue(boolean value) {
         return value;
     }
+
+    // nothing overrides it, so a virtual call of it runs it, whatever the receiver
+    private int secret() {
+        return 1;
+    }
 }
 
 class Child extends Base {
+    // not an override of the private Base.secret
+    int secret() {
+        return 2;
+    }
+
     @Override
     int valueInt(
             boolean z, byte b, char c, short s, int i, long j, float f, double d, Object object,

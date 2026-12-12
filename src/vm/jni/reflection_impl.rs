@@ -2,10 +2,14 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
-use crate::vm::jni::utils::{decode_method_id, encode_method_id, set_pending_internal_error};
+use crate::vm::jni::utils::{
+    encode_method_id, resolve_method_id, set_pending_from_error, set_pending_internal_error,
+};
 use crate::vm::jni::{object_fields_impl, static_fields_impl};
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::system_native::string::get_utf8_string_by_ref;
+use crate::vm::system_native::object_offset::offset_utils::{
+    declared_field_offset_by_refs, DeclaredField,
+};
 use jni_sys::{jboolean, jclass, jfieldID, jmethodID, jobject, JNIEnv};
 use std::ptr::null_mut;
 
@@ -16,7 +20,7 @@ pub(super) extern "system" fn from_reflected_field(
     match from_reflected_field_impl(reflected as i32) {
         Ok(field) => field,
         Err(error) => {
-            set_pending_internal_error(&format!("Failed to convert reflected field: {error}"));
+            set_pending_from_error(&error, "Failed to convert reflected field");
             null_mut()
         }
     }
@@ -25,38 +29,37 @@ pub(super) extern "system" fn from_reflected_field(
 fn from_reflected_field_impl(reflected: i32) -> Result<jfieldID> {
     let class_ref = HEAP.get_object_field_value(reflected, "java/lang/reflect/Field", "clazz")?[0];
     let name_ref = HEAP.get_object_field_value(reflected, "java/lang/reflect/Field", "name")?[0];
-    let name = get_utf8_string_by_ref(name_ref)?;
-    let class = klass(class_ref)?;
     // like HotSpot, and like GetFieldID and GetStaticFieldID: a field set by this ID is not then
     // set again by the initializer of its class
+    let class = klass(class_ref)?;
     StaticInit::initialize_java_class(&class)?;
-    let field = class.field_info(&name).ok_or_else(|| {
-        Error::new_execution("Reflected field is missing from its declaring class")
-    })?;
-    if field.is_static() {
-        Ok(static_fields_impl::encode_field_id(
-            class_ref,
-            class.get_static_field_offset(&name)?,
-        ))
-    } else {
-        Ok(object_fields_impl::encode_field_id(
-            class.get_field_offset(&format!("{}.{name}", class.this_class_name()))?,
-        ))
+    match declared_field_offset_by_refs(class_ref, name_ref)? {
+        DeclaredField::Instance(offset) => Ok(object_fields_impl::encode_field_id(offset)),
+        DeclaredField::Static(offset) => {
+            Ok(static_fields_impl::encode_field_id(class_ref, offset))
+        }
+        DeclaredField::NotFound => Err(Error::new_execution(
+            "Reflected field is missing from its declaring class",
+        )),
     }
 }
 
+/// `is_static` is a byte, not the `bool` that `jni_sys` makes `jboolean`, as C may pass any
+/// nonzero value for true, such as `(jboolean)(modifiers & ACC_STATIC)`.
 pub(super) extern "system" fn to_reflected_field(
     _env: *mut JNIEnv,
     target: jclass,
     field_id: jfieldID,
-    is_static: jboolean,
+    is_static: u8,
 ) -> jobject {
-    let result = if is_static {
+    // like HotSpot's `Reflection::new_field`, a new `Field` every time, as the caller may change it,
+    // e.g. with `setAccessible`
+    let result = if is_static != 0 {
         let (class_ref, offset) = static_fields_impl::decode_field_id(field_id);
         klass(class_ref).and_then(|class| {
             class
                 .get_static_field_info_by_offset(offset)?
-                .reflection_ref()
+                .new_reflection_ref()
         })
     } else {
         klass(target as i32).and_then(|class| {
@@ -68,13 +71,13 @@ pub(super) extern "system" fn to_reflected_field(
                 .ok_or_else(|| {
                     Error::new_execution("JNI field is missing from its declaring class")
                 })?
-                .reflection_ref()
+                .new_reflection_ref()
         })
     };
     match result {
         Ok(reference) => reference as jobject,
         Err(error) => {
-            set_pending_internal_error(&format!("Failed to create reflected field: {error}"));
+            set_pending_from_error(&error, "Failed to create reflected field");
             null_mut()
         }
     }
@@ -107,11 +110,10 @@ pub(super) extern "system" fn to_reflected_method(
     method_id: jmethodID,
     _is_static: jboolean,
 ) -> jobject {
-    let (class_ref, method_index) = decode_method_id(method_id as usize);
-    let result = klass(class_ref)
-        .and_then(|class| class.get_method_by_index(method_index))
-        .and_then(|method| method.reflection_ref());
-    match result {
+    let Some(method) = resolve_method_id(method_id) else {
+        return null_mut();
+    };
+    match method.reflection_ref() {
         Ok(reference) => reference as jobject,
         Err(error) => {
             set_pending_internal_error(&format!("Failed to create reflected method: {error}"));

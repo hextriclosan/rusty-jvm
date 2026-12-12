@@ -22,6 +22,14 @@ class Uninitialized {
     static int value = Integer.parseInt("5");
 }
 
+class Throwing {
+    static int value = fail();
+
+    static int fail() {
+        throw new IllegalStateException("boom");
+    }
+}
+
 public class JniReflectedFieldsDemo {
     static {
         System.loadLibrary("jni_test_lib");
@@ -32,6 +40,11 @@ public class JniReflectedFieldsDemo {
     private static native boolean sameIdAsLookup(Field reflected, Class<?> lookupClass, String name, String signature, boolean isStatic);
 
     private static native int setInt(Field reflected, Object receiver, Class<?> target, int value, boolean isStatic);
+
+    // passes isStatic to ToReflectedField as C may: any nonzero byte for true
+    private static native Field roundTripWithFlag(Field reflected, Class<?> target, int isStatic);
+
+    private static native boolean hasId(Field reflected);
 
     public static void main(String[] args) throws Exception {
         for (Class<?> declaring : new Class<?>[] {Parent.class, Child.class}) {
@@ -57,5 +70,26 @@ public class JniReflectedFieldsDemo {
         Field uninitialized = Uninitialized.class.getDeclaredField("value");
         System.out.println("set Uninitialized.value=" + setInt(uninitialized, null, Uninitialized.class, 7, true));
         System.out.println("Uninitialized.value=" + Uninitialized.value);
+
+        // the exceptions of a class that fails to initialize
+        Field throwing = Throwing.class.getDeclaredField("value");
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                System.out.println("Throwing.value id=" + hasId(throwing));
+            } catch (Throwable thrown) {
+                System.out.println("Throwing.value " + attempt + ": " + thrown.getClass().getName() + ": " + thrown.getMessage()
+                        + (attempt == 1 ? ", caused by " + thrown.getCause() : ""));
+            }
+        }
+
+        // every Field is a new one, which its caller may change
+        Field reference = Parent.class.getDeclaredField("reference");
+        Field first = roundTrip(reference, Parent.class, false);
+        first.setAccessible(true);
+        Field second = roundTrip(reference, Parent.class, false);
+        System.out.println("new Field=" + (first != second && second != reference) + ", accessible=" + second.isAccessible());
+
+        Field shared = Parent.class.getDeclaredField("shared");
+        System.out.println("isStatic of the modifiers=" + shared.equals(roundTripWithFlag(shared, Parent.class, Modifier.STATIC)));
     }
 }
