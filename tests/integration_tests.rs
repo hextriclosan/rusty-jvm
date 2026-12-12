@@ -1536,13 +1536,18 @@ writeByte: java.io.IOException: Stream Closed
 writeBytes: java.io.IOException: Stream Closed
 "#
     );
-    assert_file_with_args(
+    // the path of the temporary directory may be outside ASCII
+    utils::assert_with_all_args(
+        &utils::UTF8_OUTPUT,
         "samples.io.fileoutputstreamthrowexample.FileOutputStreamThrowExample",
         &[&file_path],
-        &file_path,
-        "A",
         &expected_stdout,
-    )
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+    assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "A");
 }
 
 #[test]
@@ -2260,7 +2265,14 @@ AnonymousClass in field initializer enclosing class: samples.reflection.trivial.
 
 #[test]
 fn should_return_system_properties() {
-    let output = get_output("samples.system.getpropertyexample.SystemGetPropertyExample");
+    // paths of the host, such as user.dir and java.home, may be outside ASCII
+    let output = get_output_with_raw_args(
+        &[
+            &utils::UTF8_OUTPUT[..],
+            &["samples.system.getpropertyexample.SystemGetPropertyExample"],
+        ]
+        .concat(),
+    );
     let json: Value = serde_json::from_str(&output).expect("Output is not valid JSON");
 
     // Check exact values
@@ -2480,6 +2492,9 @@ fn should_return_overridden_system_properties() {
         "-Dother.property=other_value",
         "-Dos.version=42.42.42",
         "-Djava.home=some_dir",
+        // paths of the host, such as user.dir, may be outside ASCII
+        utils::UTF8_OUTPUT[0],
+        utils::UTF8_OUTPUT[1],
         "samples.system.getpropertyexample.SystemGetPropertyExample",
     ];
     let output = get_output_with_raw_args(&args);
@@ -4210,10 +4225,16 @@ readBytes: java.io.IOException: Stream Closed
 readAllBytes: java.io.IOException: Stream Closed
 "#
     );
-    assert_success_with_args(
+    // the path of the temporary directory may be outside ASCII
+    utils::assert_with_all_args(
+        &utils::UTF8_OUTPUT,
         "samples.io.fileinputstreamthrowexample.FileInputStreamThrowExample",
         &[&file_path],
         &expected_stdout,
+        "",
+        Success,
+        0,
+        HashMap::default(),
     )
 }
 
