@@ -96,7 +96,7 @@ pub(crate) fn invoke(
                     "invoking native {class_name}.{full_signature}: {e}"
                 ))
             })?;
-            stack_frames.new_frame(java_method.new_native_stack_frame(args));
+            stack_frames.new_frame(java_method.new_native_stack_frame(args))?;
             enter_method_monitor(last_frame_mut(stack_frames)?, &java_method)?;
             let result = invoke_native(&full_native_signature, method_args, is_static);
             // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
@@ -172,7 +172,7 @@ pub(crate) fn invoke(
             }
         }
 
-        stack_frames.new_frame(next_frame);
+        stack_frames.new_frame(next_frame)?;
         enter_method_monitor(last_frame_mut(stack_frames)?, &java_method)?;
     }
     Ok(())

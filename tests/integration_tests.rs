@@ -3262,6 +3262,129 @@ still running
     );
 }
 
+#[rstest]
+#[case::method_handle_reflection(&[])]
+// Each reflective call a native, which runs the method on an interpreter loop of its own, nested
+// in the last one: the recursion fills the OS stack, and the VM has to throw before that is full.
+#[case::native_reflection(&["-Djdk.reflect.useNativeAccessorOnly=true"])]
+fn should_throw_stack_overflow_error_for_runaway_recursion(#[case] jvm_options: &[&str]) {
+    // JVMS §2.5.2: a thread that runs out of stack gets a StackOverflowError, here once its frames,
+    // charged as HotSpot's interpreter lays them out, fill the stack size `-Xss` or its `Thread`
+    // constructor sets. Catchable, with the stack usable again afterwards; a thread that lets it
+    // escape dies of it. Calls through method handles and reflection get it too, and so does the
+    // initializer of a class first used with the stack full, which leaves the class erroneous.
+    // Output matches the reference JVM.
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.javacore.stackoverflow.StackOverflowExample",
+        &[],
+        r#"caught java.lang.StackOverflowError, deeper than 1000: true, message: null
+fibonacci after the overflow: 6765
+worker died of java.lang.StackOverflowError, deeper than 1000: true
+depth on a thread asking for a 256 MB stack: 100000
+method handle recursion: caught java.lang.StackOverflowError, deeper than 1000: true
+reflective recursion: ended in java.lang.StackOverflowError, deeper than 50: true
+initializing Lazy with the stack full: java.lang.StackOverflowError
+using it later: Could not initialize class samples.javacore.stackoverflow.StackOverflowExample$Lazy
+still running
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+/// How deep `StackSizeExample` gets with `args`: through frames with no locals, and with forty.
+fn depths_at_overflow(args: &[&str]) -> (i64, i64) {
+    let output = get_output_with_raw_args(args);
+    let (plain, with_locals) = output
+        .trim()
+        .split_once(' ')
+        .unwrap_or_else(|| panic!("two depths, not {output:?}"));
+    (plain.parse().unwrap(), with_locals.parse().unwrap())
+}
+
+const STACK_SIZE_EXAMPLE: &str = "samples.javacore.stackoverflow.StackSizeExample";
+
+#[test]
+fn should_size_the_thread_stack_by_xss() {
+    // `-Xss` sets the stack every thread's frames fill, in bytes. A recursion gets as deep as what
+    // startup leaves of it, over the size of its frame: so three quarters of a megabyte more
+    // takes it three quarters as much deeper as a megabyte more does, and frames with forty more
+    // slots get it a fraction as deep.
+    let (quarter, _) = depths_at_overflow(&["-Xss256k", STACK_SIZE_EXAMPLE]);
+    let (default, default_with_locals) = depths_at_overflow(&[STACK_SIZE_EXAMPLE]);
+    let (double, _) = depths_at_overflow(&["-Xss2m", STACK_SIZE_EXAMPLE]);
+    assert!(
+        (4 * (default - quarter) - 3 * (double - default)).abs() <= 8,
+        "{quarter} {default} {double}"
+    );
+    assert!(
+        default > 3 * default_with_locals,
+        "{default} {default_with_locals}"
+    );
+
+    // As on HotSpot: zero for the default, which is a megabyte; in hexadecimal as well.
+    for option in ["-Xss0", "-Xss0x100000"] {
+        assert_eq!(
+            depths_at_overflow(&[option, STACK_SIZE_EXAMPLE]),
+            (default, default_with_locals),
+            "{option}"
+        );
+    }
+}
+
+#[test]
+fn should_size_a_thread_stack_as_its_constructor_asks() {
+    // A thread that asks for a stack size gets it, as on HotSpot: the same frames take a
+    // recursion on it the same number of frames deeper for every byte more.
+    let on_thread = |jvm_options: &[&str], stack_size: &str| {
+        let args: Vec<&str> = jvm_options
+            .iter()
+            .copied()
+            .chain([STACK_SIZE_EXAMPLE, stack_size])
+            .collect();
+        depths_at_overflow(&args)
+    };
+    let (half, _) = on_thread(&[], "524288");
+    let one = on_thread(&[], "1048576");
+    let two = on_thread(&[], "2097152");
+    assert!(
+        (2 * (one.0 - half) - (two.0 - one.0)).abs() <= 4,
+        "{half} {one:?} {two:?}"
+    );
+
+    // One that asks for none gets `-Xss`'s; one that asks for too little, the smallest there is.
+    assert_eq!(on_thread(&[], "0"), one);
+    assert_eq!(on_thread(&["-Xss2m"], "0"), two);
+    assert_eq!(on_thread(&[], "1"), on_thread(&[], "139264"));
+}
+
+#[rstest]
+#[case::not_a_size("-Xss1x", "Invalid thread stack size: -Xss1x")]
+#[case::too_big(
+    "-Xss2g",
+    "Invalid thread stack size: -Xss2g\nThe specified size exceeds the maximum representable size."
+)]
+#[case::too_small(
+    "-Xss64k",
+    "The Java thread stack size specified is too small. Specify at least 136k"
+)]
+fn should_reject_an_invalid_thread_stack_size(#[case] option: &str, #[case] message: &str) {
+    // HotSpot's messages, though its smallest size depends on the platform: 136k is 64-bit Linux's.
+    utils::assert_with_all_args(
+        &[option],
+        STACK_SIZE_EXAMPLE,
+        &[],
+        "",
+        &format!("VM execution failed: Execution Error: {message}\n"),
+        utils::ExecutionResult::Failure,
+        1,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_support_file_dispatcher_for_various_os() {
     let (file_path, _guard) = tmp_file("file_dispatcher_example.txt");
@@ -3363,6 +3486,22 @@ fn should_start_trace_at_call_site_when_fill_in_stack_trace_called_explicitly() 
     assert_success(
         "samples.exceptions.proper.handling.of.fillinstacktrace.FillInStackTraceExplicit",
         "[samples.exceptions.proper.handling.of.fillinstacktrace.FillInStackTraceExplicit.refill(FillInStackTraceExplicit.java:13), samples.exceptions.proper.handling.of.fillinstacktrace.FillInStackTraceExplicit.main(FillInStackTraceExplicit.java:8)]\n",
+    );
+}
+
+#[test]
+fn should_start_a_stack_trace_past_the_frames_that_fill_it_in() {
+    // As HotSpot walks the stack down from the top, skipping `fillInStackTrace` (an override as
+    // well) and the throwable's own constructors, and keeping everything below: a method of the
+    // throwable's class that made it, or the constructor of another throwable. Output matches the
+    // reference JVM.
+    assert_success(
+        "samples.exceptions.proper.handling.of.fillinstacktrace.StackTraceStartExample",
+        r#"made by a method of its own class: create:11, then main:54
+with fillInStackTrace overridden: refilling:42, then main:55
+through chained constructors: chained:46, then main:56
+made by another's constructor: <init>:32, then inner:50
+"#,
     );
 }
 

@@ -3,8 +3,9 @@ use crate::vm::exception::pending_helpers::{
     set_pending_interrupted_exception, set_pending_null_pointer_exception,
 };
 use crate::vm::execution_engine::executor::Executor;
+use crate::vm::execution_engine::thread_stack;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::i64_to_vec;
+use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_area::with_method_area;
@@ -181,6 +182,7 @@ pub(crate) fn start0(this: i32) -> Result<()> {
         Executor::invoke_non_static_method("java/lang/Thread", "isDaemon:()Z", this, &[])?
             .first()
             .is_some_and(|&v| v != 0);
+    let stack_size = thread_stack::thread_stack_size(requested_stack_size(this)?);
 
     set_eetop(this, threads::next_eetop())?;
     // Mark RUNNABLE synchronously, before spawning, so getState() is correct the moment start()
@@ -188,16 +190,14 @@ pub(crate) fn start0(this: i32) -> Result<()> {
     threads::set_thread_status(this, threads::thread_status::RUNNABLE);
 
     let thread_ref = this;
-    let handle = std::thread::Builder::new()
-        .spawn(move || run_thread(thread_ref))
-        .map_err(|e| {
-            // Roll back the "started" markers so a thread that never launched is left back in NEW:
-            // eetop cleared so isAlive() is false, and threadStatus reset so getState() reads NEW and
-            // Thread.start() can be retried (it rejects threadStatus != 0).
-            let _ = set_eetop(this, 0);
-            threads::set_thread_status(this, threads::thread_status::NEW);
-            Error::new_execution(&format!("failed to spawn OS thread: {e}"))
-        })?;
+    let handle = thread_stack::spawn(stack_size, move || run_thread(thread_ref)).map_err(|e| {
+        // Roll back the "started" markers so a thread that never launched is left back in NEW:
+        // eetop cleared so isAlive() is false, and threadStatus reset so getState() reads NEW and
+        // Thread.start() can be retried (it rejects threadStatus != 0).
+        let _ = set_eetop(this, 0);
+        threads::set_thread_status(this, threads::thread_status::NEW);
+        Error::new_execution(&format!("failed to spawn OS thread: {e}"))
+    })?;
 
     // Register the parker eagerly, from the parent, before the child can be unparked (race-free).
     threads::register_parker(this, handle.thread().clone());
@@ -254,6 +254,15 @@ fn invoke_run(this: i32) -> Result<Vec<i32>> {
             ))
         })?;
     Executor::invoke_non_static_method(run_method.class_name(), "run:()V", this, &[])
+}
+
+/// The stack size the `Thread` constructor was given, `Thread$FieldHolder.stackSize`: zero, or
+/// less, when it was given none.
+fn requested_stack_size(this: i32) -> Result<i64> {
+    let holder_ref = HEAP.get_object_field_value(this, "java/lang/Thread", "holder")?[0];
+    let stack_size =
+        HEAP.get_object_field_value(holder_ref, "java/lang/Thread$FieldHolder", "stackSize")?;
+    Ok(vec_to_i64(&stack_size))
 }
 
 /// Writes `Thread.eetop` (a `long`), whose non-zero-ness is what `Thread.isAlive()` reports.

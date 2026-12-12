@@ -1,11 +1,15 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::common::throw_exception_with_ref;
+use crate::vm::execution_engine::common::last_frame_mut;
+use crate::vm::execution_engine::invoker::enter_method_monitor;
+use crate::vm::execution_engine::thread_stack;
 use crate::vm::execution_engine::{
     ops_comparison_processor, ops_constant_processor, ops_control_processor,
     ops_conversion_processor, ops_extended_processor, ops_load_processor, ops_math_processor,
     ops_reference_processor, ops_stack_processor, ops_store_processor,
 };
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
 use tracing::{span, trace, Level};
@@ -17,16 +21,34 @@ const SAFEPOINT_POLL_INTERVAL: u32 = 4096;
 pub(crate) struct Engine {}
 
 impl Engine {
-    pub(crate) fn execute(initial_stack_frame: StackFrame, reason: &str) -> Result<Vec<i32>> {
+    /// Runs `java_method` from `initial_stack_frame`, which holds its arguments, in a new segment
+    /// of the current thread's stack, on top of the segments of the runs this one is nested in.
+    pub(crate) fn execute(
+        java_method: &JavaMethod,
+        initial_stack_frame: StackFrame,
+        reason: &str,
+    ) -> Result<Vec<i32>> {
         trace!("@@@ Entering execute: {reason}");
 
-        let mut stack_frames = StackFrames::new(vec![initial_stack_frame]);
+        // Starting this run is a call like any other, checked for room on both of the thread's
+        // stacks: the OS stack its loop runs on, and the Java stack its frame goes on. Without
+        // room, there is no frame here yet to throw the `StackOverflowError` in, so it goes back
+        // to whatever made the call, for the frames there to handle.
+        if thread_stack::native_stack_exhausted() {
+            return Err(thread_stack::stack_overflow_error());
+        }
+        let mut stack_frames = StackFrames::new_segment();
+        if stack_frames.new_frame(initial_stack_frame).is_err() {
+            return Err(thread_stack::stack_overflow_error());
+        }
         // Register this segment on the thread's stack chain for the whole interpreter loop so
         // stack-walking natives can traverse it (and older segments) without a parameter. The
         // guard pops it on return/unwind, keeping the chain correct across native re-entries.
         let _stack_frames_guard = JavaThread::register_stack_frames(&mut stack_frames);
 
-        let result = Self::interpret(&mut stack_frames);
+        let result = last_frame_mut(&mut stack_frames)
+            .and_then(|frame| enter_method_monitor(frame, java_method))
+            .and_then(|()| Self::interpret(&mut stack_frames));
         if result.is_err() {
             // An error discards this segment, frames and all, instead of unwinding it: an uncaught
             // exception coming out of a nested segment (a failing class initializer, say) or an
@@ -107,6 +129,14 @@ impl Engine {
                 // turn at handling it; past the last of them, it goes on to the segment below the
                 // same way. An empty stack means this segment has just unwound for it itself.
                 // Anything but a Java exception is the VM's own failure and ends the run.
+                //
+                // A call this segment had no stack left for comes back the same way, and is raised
+                // only here, where no borrow of the frames is left to the code that raising it runs.
+                let error = if error.is_stack_overflow() {
+                    thread_stack::stack_overflow_error()
+                } else {
+                    error
+                };
                 let Some(throwable_ref) = error.throwable_ref() else {
                     return Err(error);
                 };

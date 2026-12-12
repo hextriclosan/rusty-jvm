@@ -58,6 +58,15 @@ pub(crate) struct JavaThread {
     ///
     /// Scopes nest and unwind in LIFO order via [`TempRootsGuard`], so this is a stack, not a set.
     temp_roots: RefCell<Vec<Slot>>,
+    /// The size of this thread's Java stack, or zero for `-Xss`'s. See
+    /// `execution_engine::thread_stack`.
+    stack_size: Cell<usize>,
+    /// How far down this thread's OS stack an interpreter run may start, or zero where that stack
+    /// is not known. See `execution_engine::thread_stack`.
+    native_stack_limit: Cell<usize>,
+    /// Whether a `StackOverflowError` is being raised on this thread: the frames and runs that
+    /// takes are let past the limits, or raising it would overflow in turn, forever.
+    raising_stack_overflow: Cell<bool>,
 }
 
 thread_local! {
@@ -69,7 +78,23 @@ thread_local! {
         stack_frames: RefCell::new(Vec::new()),
         safepoint: Safepoint::new(),
         temp_roots: RefCell::new(Vec::new()),
+        stack_size: Cell::new(0),
+        native_stack_limit: Cell::new(0),
+        raising_stack_overflow: Cell::new(false),
     };
+}
+
+/// Suspends the stack limits of the current thread for as long as it lives: returned by
+/// [`JavaThread::raise_stack_overflow`] to whoever raises the `StackOverflowError`.
+pub(crate) struct RaisingStackOverflow {
+    was_raising: bool,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for RaisingStackOverflow {
+    fn drop(&mut self) {
+        JAVA_THREAD.with(|t| t.raising_stack_overflow.set(self.was_raising));
+    }
 }
 
 /// RAII guard returned by [`JavaThread::hold_temp_roots`]; drops its scope's references on drop,
@@ -139,6 +164,51 @@ impl JavaThread {
         // Thread-local statics have a stable address for the lifetime of the thread, so the
         // pointer we return remains valid for as long as any JNI code on this thread can use it.
         JAVA_THREAD.with(|t| (&raw const t.env) as *mut JNIEnv)
+    }
+
+    /// Gives the current thread a Java stack of `size` bytes, on an OS stack that interpreter runs
+    /// may start on down to `native_stack_limit`.
+    pub(crate) fn set_stack(size: usize, native_stack_limit: usize) {
+        JAVA_THREAD.with(|t| {
+            t.stack_size.set(size);
+            t.native_stack_limit.set(native_stack_limit);
+        });
+    }
+
+    /// The size of the current thread's Java stack, or zero for `-Xss`'s.
+    pub(crate) fn stack_size() -> usize {
+        JAVA_THREAD.with(|t| t.stack_size.get())
+    }
+
+    /// How far down the current thread's OS stack an interpreter run may start, or zero.
+    pub(crate) fn native_stack_limit() -> usize {
+        JAVA_THREAD.with(|t| t.native_stack_limit.get())
+    }
+
+    /// What the frames on the current thread's Java stack take of it, over all its segments: the
+    /// account the newest of them keeps.
+    pub(crate) fn stack_used() -> usize {
+        JAVA_THREAD.with(|t| {
+            t.stack_frames.borrow().last().map_or(0, |&segment| {
+                // SAFETY: as for `with_frames`; only the account is read, while its interpreter
+                // is paused in the call that is starting a new segment.
+                unsafe { (*segment).stack_used() }
+            })
+        })
+    }
+
+    /// Whether a `StackOverflowError` is being raised on the current thread.
+    pub(crate) fn raising_stack_overflow() -> bool {
+        JAVA_THREAD.with(|t| t.raising_stack_overflow.get())
+    }
+
+    /// Marks a `StackOverflowError` as being raised on the current thread, for as long as the
+    /// returned guard lives.
+    pub(crate) fn raise_stack_overflow() -> RaisingStackOverflow {
+        RaisingStackOverflow {
+            was_raising: JAVA_THREAD.with(|t| t.raising_stack_overflow.replace(true)),
+            _not_send: PhantomData,
+        }
     }
 
     /// Takes the currently-pending exception (if any) for the calling thread, leaving `None` in its place.
