@@ -69,20 +69,17 @@ pub static OVERRIDDEN_PLATFORM_PROPERTIES: OnceCell<IndexMap<String, Option<Stri
     OnceCell::new();
 pub static OVERRIDDEN_VM_PROPERTIES: OnceCell<IndexMap<String, String>> = OnceCell::new();
 
+/// Like HotSpot, every `-D` property goes with the VM properties, and the platform properties stay
+/// what the host gives: `SystemProps` lets the former win for most keys, but not for the
+/// encodings the platform defines, such as `native.encoding`, and it prefers `-Dstdout.encoding`
+/// to `-Dsun.stdout.encoding` only when the former is among the VM properties.
 pub fn init_system_properties(system_properties: IndexMap<String, String>) -> Result<()> {
-    let mut overridden_platform_props: IndexMap<String, Option<String>> =
-        DEFAULT_PLATFORM_PROPERTIES
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.map(str::to_string)))
-            .collect();
+    let overridden_platform_props: IndexMap<String, Option<String>> = DEFAULT_PLATFORM_PROPERTIES
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.map(str::to_string)))
+        .collect();
     let mut overridden_vm_props = deep_clone(&DEFAULT_VM_PROPERTIES);
-
-    let (platform, vm): (IndexMap<String, String>, IndexMap<String, String>) = system_properties
-        .into_iter()
-        .partition(|(key, _value)| overridden_platform_props.contains_key(key));
-
-    overridden_platform_props.extend(platform.into_iter().map(|(key, value)| (key, Some(value))));
-    overridden_vm_props.extend(vm);
+    overridden_vm_props.extend(system_properties);
 
     OVERRIDDEN_PLATFORM_PROPERTIES
         .set(overridden_platform_props)
@@ -133,7 +130,7 @@ mod tests {
         let vm_properties = OVERRIDDEN_VM_PROPERTIES.get().unwrap();
         assert_eq!(
             platform_properties.get("os.name"),
-            Some(&Some("new_os_name".to_string()))
+            Some(&Some(os_name().to_string()))
         );
         assert_eq!(platform_properties.len(), 40);
 
@@ -151,6 +148,7 @@ mod tests {
                     .to_string()
                 ),
                 ("java.class.path".to_string(), ".".to_string()),
+                ("os.name".to_string(), "new_os_name".to_string()),
                 ("other.property".to_string(), "other_value".to_string())
             ])
         );

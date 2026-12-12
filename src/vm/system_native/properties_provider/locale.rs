@@ -14,10 +14,13 @@ pub(crate) struct HostLocale {
     pub(crate) variant: Option<String>,
 }
 
-/// The locale for formatting values and the one for the user interface.
+/// The locale for formatting values and the one for the user interface, and on Unix the encoding
+/// of the former.
 struct HostLocales {
     format: HostLocale,
     display: HostLocale,
+    #[cfg(unix)]
+    encoding: String,
 }
 
 static HOST_LOCALES: LazyLock<HostLocales> = LazyLock::new(host_locales);
@@ -32,15 +35,25 @@ pub(crate) fn display_locale() -> &'static HostLocale {
     &HOST_LOCALES.display
 }
 
+/// The encoding of the locale for formatting values, `native.encoding` in `SystemProps`.
+#[cfg(unix)]
+pub(crate) fn native_encoding() -> &'static str {
+    &HOST_LOCALES.encoding
+}
+
 #[cfg(unix)]
 fn host_locales() -> HostLocales {
     use nix::libc::{setlocale, LC_ALL, LC_CTYPE, LC_MESSAGES};
 
+    // like OpenJDK, ignore a failed activation: the still-active locale (e.g. "C") gives the codeset
     unsafe { setlocale(LC_ALL, c"".as_ptr()) };
     match parse_locale(category_locale(LC_CTYPE)) {
-        Some(format) => HostLocales {
+        Some((format, name_encoding)) => HostLocales {
             format,
-            display: parse_locale(category_locale(LC_MESSAGES)).unwrap_or_default(),
+            display: parse_locale(category_locale(LC_MESSAGES))
+                .map(|(display, _)| display)
+                .unwrap_or_default(),
+            encoding: encoding(&name_encoding),
         },
         None => HostLocales {
             format: HostLocale::default(),
@@ -48,7 +61,41 @@ fn host_locales() -> HostLocales {
                 language: Some("en".to_string()),
                 ..HostLocale::default()
             },
+            encoding: "ISO8859-1".to_string(),
         },
+    }
+}
+
+/// Like HotSpot's `ParseLocale`: the encoding of the active locale, whose name has the encoding
+/// `name_encoding`. That is `nl_langinfo(CODESET)`, except for a name with `ISO8859-15`, which
+/// HotSpot keeps, as `nl_langinfo` "gives wrong answers on Euro locales": glibc says `ISO-8859-15`.
+#[cfg(unix)]
+fn encoding(name_encoding: &str) -> String {
+    let encoding = if name_encoding == "ISO8859-15" {
+        name_encoding.to_string()
+    } else {
+        let codeset = unsafe { nix::libc::nl_langinfo(nix::libc::CODESET) };
+        if codeset.is_null() {
+            return "ISO8859-1".to_string();
+        }
+        unsafe { std::ffi::CStr::from_ptr(codeset) }
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    match encoding.as_str() {
+        "" => "ISO8859-1".to_string(),
+        "646" => "ISO646-US".to_string(),
+        "EUC-JP" if cfg!(target_os = "linux") => "EUC-JP-LINUX".to_string(),
+        "US-ASCII"
+            if cfg!(target_os = "macos")
+                && ["LANG", "LC_ALL", "LC_CTYPE"]
+                    .iter()
+                    .all(|key| std::env::var_os(key).map_or(true, |value| value.is_empty())) =>
+        {
+            "UTF-8".to_string()
+        }
+        _ => encoding,
     }
 }
 
@@ -120,10 +167,10 @@ fn convert_to_posix_locale(id: &str) -> String {
 }
 
 /// Like HotSpot's `ParseLocale`: the parts of a POSIX locale name, `language_country.encoding@modifier`,
-/// mapped to Java's. `None` if there is no locale name, except on Linux, where that, `C` and
-/// `POSIX` stand for `en_US`.
+/// mapped to Java's, and its encoding as it is. `None` if there is no locale name, except on Linux,
+/// where that, `C` and `POSIX` stand for `en_US`.
 #[cfg(unix)]
-fn parse_locale(name: Option<String>) -> Option<HostLocale> {
+fn parse_locale(name: Option<String>) -> Option<(HostLocale, String)> {
     #[cfg(target_os = "linux")]
     let name = match name.as_deref() {
         None | Some("C") | Some("POSIX") => "en_US".to_string(),
@@ -150,7 +197,10 @@ fn parse_locale(name: Option<String>) -> Option<HostLocale> {
         Some((_, after)) => after,
         None => encoding_modifier,
     };
-    let modifier = after_encoding.split_once('@').map(|(_, modifier)| modifier);
+    let (encoding, modifier) = match after_encoding.split_once('@') {
+        Some((encoding, modifier)) => (encoding, Some(modifier)),
+        None => (after_encoding, None),
+    };
 
     let language = lookup(LANGUAGE_NAMES, LANGUAGE_NAMES_PLATFORM, language).unwrap_or(language);
     let country = country
@@ -159,12 +209,13 @@ fn parse_locale(name: Option<String>) -> Option<HostLocale> {
         modifier.and_then(|modifier| lookup(SCRIPT_NAMES, SCRIPT_NAMES_PLATFORM, modifier));
     let variant =
         modifier.and_then(|modifier| lookup(VARIANT_NAMES, VARIANT_NAMES_PLATFORM, modifier));
-    Some(HostLocale {
+    let locale = HostLocale {
         language: Some(language.to_string()),
         script: script.map(str::to_string),
         country: country.map(str::to_string),
         variant: variant.map(str::to_string),
-    })
+    };
+    Some((locale, encoding.to_string()))
 }
 
 /// Splits a locale name before its encoding (`.`), or else before its modifier (`@`).
@@ -500,7 +551,31 @@ mod tests {
 
     #[cfg(unix)]
     fn parsed(name: Option<&str>) -> Option<HostLocale> {
-        parse_locale(name.map(str::to_string))
+        parse_locale(name.map(str::to_string)).map(|(locale, _)| locale)
+    }
+
+    #[cfg(unix)]
+    fn parsed_encoding(name: &str) -> Option<String> {
+        parse_locale(Some(name.to_string())).map(|(_, encoding)| encoding)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_read_encodings_of_locale_names_like_hotspot() {
+        assert_eq!(parsed_encoding("en_US.UTF-8").as_deref(), Some("UTF-8"));
+        assert_eq!(
+            parsed_encoding("de_DE.ISO8859-15@euro").as_deref(),
+            Some("ISO8859-15")
+        );
+        assert_eq!(parsed_encoding("de_DE@euro").as_deref(), Some(""));
+        assert_eq!(parsed_encoding("de_DE").as_deref(), Some(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_keep_iso8859_15_of_locale_names_like_hotspot() {
+        // whatever the active locale's codeset is
+        assert_eq!(encoding("ISO8859-15"), "ISO8859-15");
     }
 
     #[cfg(unix)]

@@ -3,8 +3,6 @@ use crate::vm::JAVA_HOME;
 use os_info::Type;
 use os_info::Version::Semantic;
 use std::env;
-#[cfg(unix)]
-use std::ffi::CStr;
 use std::string::ToString;
 use std::sync::LazyLock;
 
@@ -79,8 +77,9 @@ fn windows_encoding(code_page: u32) -> String {
         0 | 65001 => "UTF-8".to_string(),
         950 if windows_has_hkscs() => "MS950_HKSCS_XP".to_string(),
         936 if windows_has_gb18030() => "GB18030".to_string(),
-        936 => "GBK".to_string(),
-        874 | 932 | 949 | 950 | 1361 => format!("MS{code_page}"),
+        // JDK 27 names it like the other code pages here (JDK-8230421)
+        936 if jdk_feature_version().is_some_and(|version| version < 27) => "GBK".to_string(),
+        874 | 932 | 936 | 949 | 950 | 1361 => format!("MS{code_page}"),
         54936 => "GB18030".to_string(),
         _ => format!("Cp{code_page}"),
     }
@@ -124,57 +123,37 @@ fn windows_has_gb18030() -> bool {
 }
 
 #[cfg(windows)]
-static SUN_JNU_ENCODING: LazyLock<String> =
+static WINDOWS_ENCODING: LazyLock<String> =
     LazyLock::new(|| windows_encoding(unsafe { winapi::um::winnls::GetACP() }));
 
-#[cfg(target_os = "macos")]
-static SUN_JNU_ENCODING: LazyLock<String> = LazyLock::new(|| "UTF-8".to_string());
-
-#[cfg(unix)]
-static NATIVE_ENCODING: LazyLock<String> = LazyLock::new(|| unsafe {
-    // like OpenJDK, ignore a failed activation: the still-active locale (e.g. "C") gives the codeset
-    nix::libc::setlocale(nix::libc::LC_ALL, c"".as_ptr());
-
-    let encoding = nix::libc::nl_langinfo(nix::libc::CODESET);
-    if encoding.is_null() {
-        return "ISO8859-1".to_string();
-    }
-
-    match CStr::from_ptr(encoding).to_string_lossy().as_ref() {
-        "" => "ISO8859-1".to_string(),
-        "646" => "ISO646-US".to_string(),
-        "EUC-JP" if cfg!(target_os = "linux") => "EUC-JP-LINUX".to_string(),
-        "US-ASCII"
-            if cfg!(target_os = "macos")
-                && ["LANG", "LC_ALL", "LC_CTYPE"]
-                    .iter()
-                    .all(|key| env::var_os(key).map_or(true, |value| value.is_empty())) =>
-        {
-            "UTF-8".to_string()
-        }
-        encoding => encoding.to_string(),
-    }
-});
+/// The feature version of the JDK under `JAVA_HOME`, from the `JAVA_VERSION` of its `release` file:
+/// 27 for `JAVA_VERSION="27.0.1"`.
+#[cfg(windows)]
+fn jdk_feature_version() -> Option<u32> {
+    let release = std::fs::read_to_string(JAVA_HOME.get()?.join("release")).ok()?;
+    let version = release
+        .lines()
+        .find_map(|line| line.strip_prefix("JAVA_VERSION="))?
+        .trim_matches('"');
+    version.split(['.', '-', '+']).next()?.parse().ok()
+}
 
 pub(crate) fn sun_jnu_encoding() -> &'static str {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
+    if cfg!(target_os = "macos") {
+        "UTF-8"
+    } else {
         native_encoding()
-    }
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        &SUN_JNU_ENCODING
     }
 }
 
 pub(crate) fn native_encoding() -> &'static str {
     #[cfg(windows)]
     {
-        sun_jnu_encoding()
+        &WINDOWS_ENCODING
     }
     #[cfg(unix)]
     {
-        &NATIVE_ENCODING
+        super::locale::native_encoding()
     }
 }
 
@@ -192,9 +171,14 @@ pub(crate) fn stderr_encoding() -> Option<&'static str> {
 
 #[cfg(unix)]
 static STREAM_ENCODINGS: LazyLock<[Option<String>; 3]> = LazyLock::new(|| {
-    [0, 1, 2].map(|descriptor| {
-        (unsafe { nix::libc::isatty(descriptor) } == 1).then(|| native_encoding().to_string())
-    })
+    use std::io::IsTerminal;
+
+    [
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+        std::io::stderr().is_terminal(),
+    ]
+    .map(|terminal| terminal.then(|| native_encoding().to_string()))
 });
 
 #[cfg(windows)]
