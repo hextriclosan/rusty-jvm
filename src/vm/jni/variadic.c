@@ -61,13 +61,16 @@ void rusty_jvm_next_argument(void *arguments, char tag, jvalue *output) {
     }
 }
 
+// A result narrower than jint comes widened into `i`, which HotSpot's JavaValue also reads every
+// one of them out of, so a method that returns a short gives CallIntMethod the same value as
+// CallShortMethod.
 #define DEFINE_CALL(Name, Type, Member, Parameters, Receiver, Target, Kind) \
 Type JNICALL rusty_jvm_##Name##V Parameters { \
     va_list copy; \
     va_copy(copy, arguments); \
     jvalue result = rusty_jvm_invoke_variadic(env, Receiver, Target, method, &copy, Kind); \
     va_end(copy); \
-    return result.Member; \
+    return (Type)result.Member; \
 }
 
 #define DEFINE_VIRTUAL(Name, Type, Member) \
@@ -107,21 +110,21 @@ DEFINE_VIRTUAL(Object, jobject, l)
 DEFINE_NONVIRTUAL(Object, jobject, l)
 DEFINE_STATIC(Object, jobject, l)
 
-DEFINE_VIRTUAL(Boolean, jboolean, z)
-DEFINE_NONVIRTUAL(Boolean, jboolean, z)
-DEFINE_STATIC(Boolean, jboolean, z)
+DEFINE_VIRTUAL(Boolean, jboolean, i)
+DEFINE_NONVIRTUAL(Boolean, jboolean, i)
+DEFINE_STATIC(Boolean, jboolean, i)
 
-DEFINE_VIRTUAL(Byte, jbyte, b)
-DEFINE_NONVIRTUAL(Byte, jbyte, b)
-DEFINE_STATIC(Byte, jbyte, b)
+DEFINE_VIRTUAL(Byte, jbyte, i)
+DEFINE_NONVIRTUAL(Byte, jbyte, i)
+DEFINE_STATIC(Byte, jbyte, i)
 
-DEFINE_VIRTUAL(Char, jchar, c)
-DEFINE_NONVIRTUAL(Char, jchar, c)
-DEFINE_STATIC(Char, jchar, c)
+DEFINE_VIRTUAL(Char, jchar, i)
+DEFINE_NONVIRTUAL(Char, jchar, i)
+DEFINE_STATIC(Char, jchar, i)
 
-DEFINE_VIRTUAL(Short, jshort, s)
-DEFINE_NONVIRTUAL(Short, jshort, s)
-DEFINE_STATIC(Short, jshort, s)
+DEFINE_VIRTUAL(Short, jshort, i)
+DEFINE_NONVIRTUAL(Short, jshort, i)
+DEFINE_STATIC(Short, jshort, i)
 
 DEFINE_VIRTUAL(Int, jint, i)
 DEFINE_NONVIRTUAL(Int, jint, i)
@@ -178,13 +181,8 @@ void rusty_jvm_CallStaticVoidMethod(JNIEnv *env, jclass target, jmethodID method
     va_end(arguments);
 }
 
-jobject JNICALL rusty_jvm_NewObjectV(JNIEnv *env, jclass target, jmethodID method, va_list arguments) {
-    va_list copy;
-    va_copy(copy, arguments);
-    jvalue result = rusty_jvm_invoke_variadic(env, NULL, target, method, &copy, CONSTRUCTOR);
-    va_end(copy);
-    return result.l;
-}
+DEFINE_CALL(NewObject, jobject, l,
+    (JNIEnv *env, jclass target, jmethodID method, va_list arguments), NULL, target, CONSTRUCTOR)
 jobject rusty_jvm_NewObject(JNIEnv *env, jclass target, jmethodID method, ...) {
     va_list arguments;
     va_start(arguments, method);

@@ -34,7 +34,7 @@ cargo build --workspace
 
 The JNI variadic entry points use a small C bridge for the platform's `va_list`,
 argument promotions, and `va_copy`. Method lookup and execution remain in Rust and
-reuse the JNI array-based entry points. This avoids requiring Rust 1.99 for its
+are shared with the JNI array-based entry points. This avoids requiring Rust 1.99 for its
 stabilized C-variadic API. The bridge declares the few JNI types it uses itself, so
 it needs no JDK headers; only the tests take the ones under `JAVA_HOME`.
 

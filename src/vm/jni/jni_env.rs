@@ -101,7 +101,10 @@ use crate::vm::jni::variadic::{
     rusty_jvm_NewObject, rusty_jvm_NewObjectV,
 };
 use crate::vm::jni::version_information_impl::get_version;
-use jni_sys::{jint, jobject, jweak, JNIEnv, JNIInvokeInterface_, JNINativeInterface_, JavaVM};
+use jni_sys::{
+    jboolean, jclass, jfieldID, jint, jobject, jweak, JNIEnv, JNIInvokeInterface_,
+    JNINativeInterface_, JavaVM,
+};
 use std::ffi::c_void;
 
 /// Returns a pointer to the global JNI function table.
@@ -185,7 +188,13 @@ static VTABLE: Wrapper = {
     ni.v24.ToReflectedMethod = to_reflected_method;
     ni.v24.GetSuperclass = get_superclass;
     ni.v24.IsAssignableFrom = is_assignable_from;
-    ni.v24.ToReflectedField = to_reflected_field;
+    // it takes `isStatic` as the byte it is in C
+    ni.v24.ToReflectedField = unsafe {
+        std::mem::transmute::<
+            extern "system" fn(*mut JNIEnv, jclass, jfieldID, u8) -> jobject,
+            unsafe extern "system" fn(*mut JNIEnv, jclass, jfieldID, jboolean) -> jobject,
+        >(to_reflected_field)
+    };
     ni.v24.Throw = throw;
     ni.v24.ThrowNew = throw_new;
     ni.v24.ExceptionOccurred = exception_occurred;

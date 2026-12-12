@@ -4,7 +4,6 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, default_value};
 use getset::{CopyGetters, Getters};
-use jclassmodel::modifiers::FieldModifier;
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use serde::Serialize;
@@ -94,10 +93,7 @@ impl FieldInfo {
         }
     }
 
-    pub fn is_static(&self) -> bool {
-        FieldModifier::from_bits_truncate(self.flags).contains(FieldModifier::Static)
-    }
-
+    /// The root `Field` of this field, which `Class` hands out copies of.
     pub fn reflection_ref(&self) -> Result<i32> {
         self.reflection_ref
             .get_or_try_init(|| self.init_reflection_ref())
@@ -105,6 +101,12 @@ impl FieldInfo {
     }
 
     fn init_reflection_ref(&self) -> Result<i32> {
+        self.construct_field()
+    }
+
+    /// A new `Field` of this field, which nothing else holds, like the one HotSpot's
+    /// `Reflection::new_field` makes for `ToReflectedField`.
+    pub fn new_reflection_ref(&self) -> Result<i32> {
         self.construct_field()
     }
 

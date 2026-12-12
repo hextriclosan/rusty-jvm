@@ -127,6 +127,18 @@ static jboolean call_twice_with_one_list(JNIEnv *env, jobject receiver, jmethodI
         CHECK(result == 0, name ": result"); \
     } while (0)
 
+// Makes a call, which is to throw NullPointerException and to return zero.
+#define CHECK_THROWS_NULL_POINTER(Type, call, name) \
+    do { \
+        Type result = call; \
+        jthrowable thrown = (*env)->ExceptionOccurred(env); \
+        CHECK(thrown, name ": no exception"); \
+        (*env)->ExceptionClear(env); \
+        jclass npe = (*env)->FindClass(env, "java/lang/NullPointerException"); \
+        CHECK(npe && (*env)->IsInstanceOf(env, thrown, npe), name ": not NullPointerException"); \
+        CHECK(result == 0, name ": result"); \
+    } while (0)
+
 // Calls `value<Name>` and `static<Name>` with each of the six functions of their return type.
 // A virtual call runs the method of Child, the class of the receiver, which may override it.
 #define CHECK_CALLS(Name, Type, Return, virtual_matches, matches) \
@@ -233,6 +245,58 @@ jboolean variadic_demo_verify(JNIEnv *env, jobject receiver, jclass base) {
                  "NewObject of a constructor that throws");
     CHECK_THROWS(jobject, new_object_list(env, base, constructor, -1),
                  "NewObjectV of a constructor that throws");
+
+    // nothing overrides a private method, so a virtual call runs it, not Child.secret
+    method = (*env)->GetMethodID(env, base, "secret", "()I");
+    CHECK(method, "method ID of secret");
+    CHECK_CALL(jint, (*env)->CallIntMethod(env, receiver, method), result == 1,
+               "CallIntMethod of a private method");
+    CHECK_CALL(jint, call_Int_list(env, receiver, method), result == 1,
+               "CallIntMethodV of a private method");
+
+    // a nonvirtual call runs the method of the ID, one Child inherits too, whatever the class
+    jclass child = (*env)->GetObjectClass(env, receiver);
+    CHECK(child, "class of the receiver");
+    method = (*env)->GetMethodID(env, child, "valueByte", SIGNATURE "B");
+    CHECK(method, "method ID of valueByte of Child");
+    CHECK_CALL(jbyte, (*env)->CallNonvirtualByteMethod(env, receiver, child, method, ARGUMENTS),
+               result == -101, "CallNonvirtualByteMethod of an inherited method");
+    CHECK_CALL(jbyte, nonvirtual_Byte_list(env, receiver, child, method, ARGUMENTS),
+               result == -101, "CallNonvirtualByteMethodV of an inherited method");
+    method = (*env)->GetMethodID(env, base, "zero", "()I");
+    CHECK(method, "method ID of zero");
+    CHECK_CALL(jint, (*env)->CallNonvirtualIntMethod(env, receiver, child, method), result == 9,
+               "CallNonvirtualIntMethod with the class of an override");
+    CHECK_CALL(jint, nonvirtual_Int_list(env, receiver, child, method), result == 9,
+               "CallNonvirtualIntMethodV with the class of an override");
+
+    CHECK_THROWS_NULL_POINTER(jint, (*env)->CallIntMethod(env, NULL, method),
+                              "CallIntMethod on null");
+    CHECK_THROWS_NULL_POINTER(jint, call_Int_list(env, NULL, method), "CallIntMethodV on null");
+    CHECK_THROWS_NULL_POINTER(jint, (*env)->CallNonvirtualIntMethod(env, NULL, base, method),
+                              "CallNonvirtualIntMethod on null");
+    CHECK_THROWS_NULL_POINTER(jint, nonvirtual_Int_list(env, NULL, base, method),
+                              "CallNonvirtualIntMethodV on null");
+
+    // a result narrower than an int comes widened, as a Java int, to CallIntMethod
+    method = (*env)->GetMethodID(env, base, "valueShort", SIGNATURE "S");
+    CHECK(method, "method ID of valueShort");
+    CHECK_CALL(jint, (*env)->CallIntMethod(env, receiver, method, ARGUMENTS), result == -23456,
+               "CallIntMethod of a short method");
+    CHECK_CALL(jint, call_Int_list(env, receiver, method, ARGUMENTS), result == -23456,
+               "CallIntMethodV of a short method");
+    method = (*env)->GetMethodID(env, base, "valueByte", SIGNATURE "B");
+    CHECK(method, "method ID of valueByte");
+    CHECK_CALL(jint, (*env)->CallIntMethod(env, receiver, method, ARGUMENTS), result == -101,
+               "CallIntMethod of a byte method");
+    method = (*env)->GetMethodID(env, base, "valueChar", SIGNATURE "C");
+    CHECK(method, "method ID of valueChar");
+    CHECK_CALL(jint, (*env)->CallIntMethod(env, receiver, method, ARGUMENTS), result == 0xabcd,
+               "CallIntMethod of a char method");
+    method = (*env)->GetMethodID(env, base, "valueBoolean", SIGNATURE "Z");
+    CHECK(method, "method ID of valueBoolean");
+    CHECK_CALL(jint, (*env)->CallIntMethod(env, receiver, method, ARGUMENTS), result == 1,
+               "CallIntMethod of a boolean method");
 
     return JNI_TRUE;
 }

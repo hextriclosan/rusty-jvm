@@ -230,8 +230,9 @@ The `JNIEnv` callbacks are Rust functions, except for the variadic ones (`NewObj
 `Call<Type>Method`, … and their `va_list` forms ending in `V`). Those enter through a
 small C bridge, `src/vm/jni/variadic.c`, as reading a `va_list` takes C. From there
 `src/vm/jni/variadic.rs` resolves the method, has the bridge read one argument for
-each parameter of its descriptor, and calls the Rust function of the `jvalue` array
-form ending in `A`.
+each parameter of its descriptor, and makes the call as the `jvalue` array forms
+ending in `A` do. It returns a result narrower than `jint` widened into the `jvalue`'s
+`i`, like HotSpot's `JavaValue`, which the bridge narrows to the type of the function.
 
 ---
 

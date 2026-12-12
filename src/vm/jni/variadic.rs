@@ -1,35 +1,29 @@
-use crate::vm::helper::klass;
-use crate::vm::jni::utils::{decode_method_id, set_pending_internal_error};
+use crate::vm::jni::jni_value::JNIValue;
+use crate::vm::jni::utils::{
+    resolve_method_id, resolve_stack_kind_value, set_pending_internal_error,
+};
 use crate::vm::jni::{
     instance_methods_impl as instance, object_operations_impl, static_methods_impl as static_,
 };
+use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::stack::stack_value::StackValueKind;
 use jdescriptor::TypeDescriptor;
 use jni_sys::{
     jboolean, jbyte, jchar, jclass, jdouble, jfloat, jint, jlong, jmethodID, jobject, jshort,
     jvalue, va_list, JNIEnv,
 };
+use num_enum::TryFromPrimitive;
 use std::ffi::{c_char, c_void};
+use std::sync::Arc;
 
 /// How to invoke a method. `InvocationKind` in `variadic.c` has the same values.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, TryFromPrimitive)]
+#[repr(i32)]
 enum InvocationKind {
     Virtual = 0,
     Nonvirtual = 1,
     Static = 2,
     Constructor = 3,
-}
-
-impl InvocationKind {
-    fn from_raw(raw: jint) -> Option<Self> {
-        [
-            Self::Virtual,
-            Self::Nonvirtual,
-            Self::Static,
-            Self::Constructor,
-        ]
-        .into_iter()
-        .find(|kind| *kind as jint == raw)
-    }
 }
 
 extern "C" {
@@ -45,20 +39,15 @@ unsafe extern "C" fn rusty_jvm_invoke_variadic(
     arguments: *mut c_void,
     kind: jint,
 ) -> jvalue {
-    let Some(kind) = InvocationKind::from_raw(kind) else {
+    let Ok(kind) = InvocationKind::try_from(kind) else {
         set_pending_internal_error("Unknown JNI invocation kind");
         return jvalue { j: 0 };
     };
-    let (class_ref, index) = decode_method_id(method_id as usize);
-    let method = match klass(class_ref).and_then(|class| class.get_method_by_index(index)) {
-        Ok(method) => method,
-        Err(error) => {
-            set_pending_internal_error(&format!("Failed to resolve variadic JNI method: {error}"));
-            return jvalue { j: 0 };
-        }
+    let Some(method) = resolve_method_id(method_id) else {
+        return jvalue { j: 0 };
     };
     let descriptor = method.get_method_descriptor();
-    let values: Vec<jvalue> = descriptor
+    let values: Vec<StackValueKind> = descriptor
         .parameter_types()
         .iter()
         .map(|parameter| {
@@ -76,105 +65,60 @@ unsafe extern "C" fn rusty_jvm_invoke_variadic(
             };
             let mut value = jvalue { j: 0 };
             rusty_jvm_next_argument(arguments, tag as c_char, &mut value);
-            value
+            resolve_stack_kind_value(value, parameter)
         })
         .collect();
-    if matches!(kind, InvocationKind::Constructor) {
-        return jvalue {
-            l: object_operations_impl::new_object_a(env, target, method_id, values.as_ptr()),
-        };
-    }
-    macro_rules! invoke {
-        ($member:ident, $virtual:ident, $nonvirtual:ident, $static:ident) => {
-            jvalue {
-                $member: match kind {
-                    InvocationKind::Virtual => {
-                        instance::$virtual(env, receiver, method_id, values.as_ptr())
-                    }
-                    InvocationKind::Nonvirtual => {
-                        instance::$nonvirtual(env, receiver, target, method_id, values.as_ptr())
-                    }
-                    InvocationKind::Static => {
-                        static_::$static(env, target, method_id, values.as_ptr())
-                    }
-                    InvocationKind::Constructor => unreachable!(),
-                },
-            }
-        };
-    }
+    let call = Call {
+        env,
+        kind,
+        receiver,
+        target,
+        method: &method,
+        arguments: &values,
+    };
     match descriptor.return_type() {
-        TypeDescriptor::Boolean => invoke!(
-            z,
-            call_boolean_method_a,
-            call_non_virtual_boolean_method_a,
-            call_static_boolean_method_a
-        ),
-        TypeDescriptor::Byte => invoke!(
-            b,
-            call_byte_method_a,
-            call_non_virtual_byte_method_a,
-            call_static_byte_method_a
-        ),
-        TypeDescriptor::Char => invoke!(
-            c,
-            call_char_method_a,
-            call_non_virtual_char_method_a,
-            call_static_char_method_a
-        ),
-        TypeDescriptor::Short => invoke!(
-            s,
-            call_short_method_a,
-            call_non_virtual_short_method_a,
-            call_static_short_method_a
-        ),
-        TypeDescriptor::Integer => invoke!(
-            i,
-            call_int_method_a,
-            call_non_virtual_int_method_a,
-            call_static_int_method_a
-        ),
-        TypeDescriptor::Long => invoke!(
-            j,
-            call_long_method_a,
-            call_non_virtual_long_method_a,
-            call_static_long_method_a
-        ),
-        TypeDescriptor::Float => invoke!(
-            f,
-            call_float_method_a,
-            call_non_virtual_float_method_a,
-            call_static_float_method_a
-        ),
-        TypeDescriptor::Double => invoke!(
-            d,
-            call_double_method_a,
-            call_non_virtual_double_method_a,
-            call_static_double_method_a
-        ),
-        TypeDescriptor::Object(_) | TypeDescriptor::Array(_, _) => invoke!(
-            l,
-            call_object_method_a,
-            call_non_virtual_object_method_a,
-            call_static_object_method_a
-        ),
-        TypeDescriptor::Void => {
-            match kind {
-                InvocationKind::Virtual => {
-                    instance::call_void_method_a(env, receiver, method_id, values.as_ptr())
-                }
-                InvocationKind::Nonvirtual => instance::call_non_virtual_void_method_a(
-                    env,
-                    receiver,
-                    target,
-                    method_id,
-                    values.as_ptr(),
-                ),
-                InvocationKind::Static => {
-                    static_::call_static_void_method_a(env, target, method_id, values.as_ptr())
-                }
-                InvocationKind::Constructor => unreachable!(),
+        TypeDescriptor::Boolean => call.invoke::<jboolean>(),
+        TypeDescriptor::Byte => call.invoke::<jbyte>(),
+        TypeDescriptor::Char => call.invoke::<jchar>(),
+        TypeDescriptor::Short => call.invoke::<jshort>(),
+        TypeDescriptor::Integer => call.invoke::<jint>(),
+        TypeDescriptor::Long => call.invoke::<jlong>(),
+        TypeDescriptor::Float => call.invoke::<jfloat>(),
+        TypeDescriptor::Double => call.invoke::<jdouble>(),
+        TypeDescriptor::Object(_) | TypeDescriptor::Array(_, _) => call.invoke::<jobject>(),
+        TypeDescriptor::Void => call.invoke::<()>(),
+    }
+}
+
+/// A variadic call, with its method resolved and its arguments read.
+struct Call<'a> {
+    env: *mut JNIEnv,
+    kind: InvocationKind,
+    receiver: jobject,
+    target: jclass,
+    method: &'a Arc<JavaMethod>,
+    arguments: &'a [StackValueKind],
+}
+
+impl Call<'_> {
+    /// Makes the call, for a method that returns a `T`.
+    fn invoke<T: JNIValue>(&self) -> jvalue {
+        let (method, arguments) = (self.method, self.arguments);
+        match self.kind {
+            InvocationKind::Virtual => {
+                instance::call_method::<T>(self.receiver, method, arguments).to_jvalue()
             }
-            jvalue { j: 0 }
+            InvocationKind::Nonvirtual => {
+                instance::call_non_virtual_method::<T>(self.receiver, method, arguments)
+                    .to_jvalue()
+            }
+            InvocationKind::Static => {
+                static_::call_static_method::<T>(method, arguments).to_jvalue()
+            }
+            InvocationKind::Constructor => {
+                object_operations_impl::new_object(self.env, self.target, method, arguments)
+                    .to_jvalue()
+            }
         }
     }
 }

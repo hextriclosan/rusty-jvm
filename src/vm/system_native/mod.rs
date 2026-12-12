@@ -26,7 +26,7 @@ mod native_thread;
 mod network_interface;
 mod null_pointer_exception;
 pub(crate) mod object;
-mod object_offset;
+pub(crate) mod object_offset;
 pub(crate) mod perf;
 mod phantom_reference;
 mod platform_file;

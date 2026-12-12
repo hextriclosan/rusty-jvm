@@ -348,6 +348,14 @@ impl JavaMethod {
             .contains(MethodModifier::Static)
     }
 
+    /// Whether a virtual call of this method can select only the method itself, as nothing can
+    /// override it: it is private, final or a constructor.
+    pub fn is_never_overridden(&self) -> bool {
+        MethodModifier::from_bits_truncate(self.access_flags as u16)
+            .intersects(MethodModifier::Private | MethodModifier::Final)
+            || self.name == "<init>"
+    }
+
     /// Whether the method is declared `synchronized`, and so holds its receiver's monitor, or its
     /// class's for a static method, for as long as it runs (JVMS §2.11.10).
     pub fn is_synchronized(&self) -> bool {

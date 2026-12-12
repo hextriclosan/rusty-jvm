@@ -1,17 +1,20 @@
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::klass;
 use crate::vm::jni::jni_invoke::jni_invoke;
 use crate::vm::jni::jni_value::JNIValue;
 use crate::vm::jni::utils::{
-    decode_method_id, get_instance_method_id_impl, transform_args_to_vec,
+    get_instance_method_id_impl, resolve_method_id, set_pending_internal_error,
+    set_pending_null_receiver_exception, transform_args_to_vec,
 };
+use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::lookup;
+use crate::vm::stack::stack_value::StackValueKind;
 use jni_sys::{
     jboolean, jbyte, jchar, jclass, jdouble, jfloat, jint, jlong, jmethodID, jobject, jshort,
     jvalue, JNIEnv,
 };
 use std::ffi::c_char;
+use std::sync::Arc;
 
 pub(super) extern "system" fn get_method_id(
     _env: *mut JNIEnv,
@@ -25,12 +28,15 @@ pub(super) extern "system" fn get_method_id(
 macro_rules! call_method_a_impl {
     ($name:ident, $jni_ty:ty) => {
         pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
+            _env: *mut JNIEnv,
             this: jobject,
             method_id: jmethodID,
             args: *const jvalue,
         ) -> $jni_ty {
-            call_method_a::<$jni_ty>(env, this, method_id, args)
+            match resolve_method_id(method_id) {
+                Some(method) => call_method(this, &method, &transform_args_to_vec(&method, args)),
+                None => Default::default(),
+            }
         }
     };
 }
@@ -44,59 +50,61 @@ call_method_a_impl!(call_long_method_a, jlong);
 call_method_a_impl!(call_float_method_a, jfloat);
 call_method_a_impl!(call_double_method_a, jdouble);
 call_method_a_impl!(call_void_method_a, ());
-fn call_method_a<T: JNIValue>(
-    _env: *mut JNIEnv,
+
+/// Calls `method` on `this` like HotSpot's `jni_invoke_nonstatic` does for `Call<Type>Method`: the
+/// implementation in the class of `this` runs, unless nothing can override `method`, which then
+/// runs itself, as a private method has to.
+pub(super) fn call_method<T: JNIValue>(
     this: jobject,
-    method_id: jmethodID,
-    args: *const jvalue,
+    method: &Arc<JavaMethod>,
+    arguments: &[StackValueKind],
 ) -> T {
-    let (declaring_class_ref, method_index) = decode_method_id(method_id as usize);
-
-    let declaring_klass =
-        klass(declaring_class_ref).expect("Failed to get declaring class from jmethodID");
-    let method = declaring_klass
-        .get_method_by_index(method_index)
-        .expect("Failed to get method from declaring class by index");
-
-    let name_signature = method.name_signature().to_owned();
-    let args_values = transform_args_to_vec(&method, args);
+    if this.is_null() {
+        set_pending_null_receiver_exception();
+        return T::default();
+    }
+    if method.is_never_overridden() {
+        return invoke(this, method, arguments);
+    }
 
     // Perform virtual dispatch: find the concrete implementation in the actual instance's
     // class hierarchy (handles interface methods, abstract methods, and overridden methods).
-    let this_ref = this as i32;
     let instance_name = HEAP
-        .get_instance_name(this_ref)
+        .get_instance_name(this as i32)
         .expect("Failed to get instance name from reference");
-    let implementation = lookup::lookup_instance_method(&instance_name, &name_signature)
-        .unwrap_or_else(|e| {
-            panic!("Failed to find implementation of {name_signature} for {instance_name}: {e}")
-        })
-        .unwrap_or_else(|| {
-            panic!("Failed to find implementation of {name_signature} for {instance_name}")
-        });
-
-    let implementation_klass_name = implementation.class_name().to_owned();
-
-    let context = format!("{implementation_klass_name}.{name_signature}");
-    let result = Executor::invoke_non_static_method(
-        &implementation_klass_name,
-        &name_signature,
-        this_ref,
-        &args_values,
-    );
-    jni_invoke(result, &context)
+    let name_signature = method.name_signature();
+    match lookup::lookup_instance_method(&instance_name, name_signature) {
+        Ok(Some(implementation)) => invoke(this, &implementation, arguments),
+        Ok(None) => {
+            set_pending_internal_error(&format!(
+                "Failed to find implementation of {name_signature} for {instance_name}"
+            ));
+            T::default()
+        }
+        Err(error) => {
+            set_pending_internal_error(&format!(
+                "Failed to find implementation of {name_signature} for {instance_name}: {error}"
+            ));
+            T::default()
+        }
+    }
 }
 
 macro_rules! call_non_virtual_method_a_impl {
     ($name:ident, $jni_ty:ty) => {
         pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
+            _env: *mut JNIEnv,
             this: jobject,
-            target: jclass,
+            _target: jclass,
             method_id: jmethodID,
             args: *const jvalue,
         ) -> $jni_ty {
-            call_non_virtual_method_a::<$jni_ty>(env, this, target, method_id, args)
+            match resolve_method_id(method_id) {
+                Some(method) => {
+                    call_non_virtual_method(this, &method, &transform_args_to_vec(&method, args))
+                }
+                None => Default::default(),
+            }
         }
     };
 }
@@ -110,34 +118,29 @@ call_non_virtual_method_a_impl!(call_non_virtual_long_method_a, jlong);
 call_non_virtual_method_a_impl!(call_non_virtual_float_method_a, jfloat);
 call_non_virtual_method_a_impl!(call_non_virtual_double_method_a, jdouble);
 call_non_virtual_method_a_impl!(call_non_virtual_void_method_a, ());
-fn call_non_virtual_method_a<T: JNIValue>(
-    _env: *mut JNIEnv,
+
+/// Calls `method` itself on `this` like HotSpot's `jni_invoke_nonstatic` does for
+/// `CallNonvirtual<Type>Method`, which ignores the class it is given, as the method ID already
+/// names the method, inherited or not.
+pub(super) fn call_non_virtual_method<T: JNIValue>(
     this: jobject,
-    target: jclass,
-    method_id: jmethodID,
-    args: *const jvalue,
+    method: &Arc<JavaMethod>,
+    arguments: &[StackValueKind],
 ) -> T {
-    let (declaring_class_ref, method_index) = decode_method_id(method_id as usize);
+    if this.is_null() {
+        set_pending_null_receiver_exception();
+        return T::default();
+    }
+    invoke(this, method, arguments)
+}
 
-    let target_klass_name = klass(target as i32)
-        .expect("Failed to get target class")
-        .this_class_name()
-        .to_owned();
-
-    let declaring_klass =
-        klass(declaring_class_ref).expect("Failed to get declaring class from jmethodID");
-    let method = declaring_klass
-        .get_method_by_index(method_index)
-        .expect("Failed to get method from declaring class by index");
-    let name_signature = method.name_signature().to_owned();
-    let args_values = transform_args_to_vec(&method, args);
-
-    let context = format!("{target_klass_name}.{name_signature}");
+fn invoke<T: JNIValue>(this: jobject, method: &JavaMethod, arguments: &[StackValueKind]) -> T {
+    let context = format!("{}.{}", method.class_name(), method.name_signature());
     let result = Executor::invoke_non_static_method(
-        &target_klass_name,
-        &name_signature,
+        method.class_name(),
+        method.name_signature(),
         this as i32,
-        &args_values,
+        arguments,
     );
     jni_invoke(result, &context)
 }
