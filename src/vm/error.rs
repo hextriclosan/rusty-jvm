@@ -1,5 +1,6 @@
 use crate::vm::error::ErrorKind::{
-    ClassFile, ConstantPool, Execution, Io, JniExceptionAlreadyPending, Native, UncaughtException,
+    ClassFile, ConstantPool, Execution, Io, JniExceptionAlreadyPending, Native, StackOverflow,
+    UncaughtException,
 };
 use iana_time_zone::GetTimezoneError;
 use jdescriptor::DescriptorError;
@@ -44,6 +45,10 @@ impl Error {
         Self::new(UncaughtException(throwable_ref))
     }
 
+    pub(crate) fn stack_overflow() -> Error {
+        Self::new(StackOverflow)
+    }
+
     pub fn kind(&self) -> &ErrorKind {
         &self.0
     }
@@ -55,6 +60,12 @@ impl Error {
     /// Returns `true` if the error represents an unhandled Java exception.
     pub fn is_uncaught_exception(&self) -> bool {
         matches!(*self.0, UncaughtException(_))
+    }
+
+    /// Returns `true` if the error is a call the thread had no stack left for, which is yet to be
+    /// raised as a `StackOverflowError`.
+    pub fn is_stack_overflow(&self) -> bool {
+        matches!(*self.0, StackOverflow)
     }
 
     /// If this error represents an uncaught Java exception, return the throwable heap reference.
@@ -81,6 +92,7 @@ impl Display for Error {
                 f,
                 "JNI already has a pending exception (existing throwable_ref={throwable_ref}"
             ),
+            StackOverflow => write!(f, "Stack Overflow: no stack left for the frame of a call"),
 
             ErrorKind::__Nonexhaustive => unreachable!(),
         }
@@ -223,6 +235,9 @@ pub enum ErrorKind {
     Native(String),
     UncaughtException(i32),
     JniExceptionAlreadyPending(i32),
+    /// A call the thread had no stack left for, before its `StackOverflowError` is made: that
+    /// takes Java code, which cannot run where the frame was refused.
+    StackOverflow,
 
     #[doc(hidden)]
     __Nonexhaustive,

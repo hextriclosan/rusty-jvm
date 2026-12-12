@@ -4,6 +4,7 @@ use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::stack::stack_frame::StackFrame;
 use derive_new::new;
 use getset::CopyGetters;
 use std::collections::BTreeMap;
@@ -51,19 +52,18 @@ impl StackFramesUtil {
     /// frame after them that a security stack walk doesn't skip.
     pub fn get_caller_class_name() -> Result<CallerClass> {
         // Copied out first: checking the frames' methods may load classes, which must not happen
-        // while the stack is borrowed. The walk usually stops within a few frames.
-        let frames = JavaThread::with_frames(|frames| {
-            frames
-                .map(|frame| {
-                    (
-                        frame.current_class_name().to_string(),
-                        frame.method_name().to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })?;
-
-        for (n, (class_name, method_name)) in frames.iter().enumerate() {
+        // while the stack is borrowed. The walk usually stops within a few frames of a stack that
+        // may be thousands deep, a reflective recursion's, so the frames are copied out only as
+        // far as it goes, a batch at a time, each twice the last.
+        let mut frames = Vec::new();
+        for n in 0.. {
+            if n == frames.len() {
+                frames = Self::newest_frames((2 * n).max(8))?;
+                if n == frames.len() {
+                    break;
+                }
+            }
+            let (class_name, method_name) = &frames[n];
             let method = CLASSES.get(class_name)?.get_method(method_name)?;
             match n {
                 0 if method_name != GET_CALLER_CLASS || class_name != REFLECTION => {
@@ -87,6 +87,22 @@ impl StackFramesUtil {
             }
         }
         Ok(CallerClass::NotFound)
+    }
+
+    /// The class and method names of the newest `count` frames of the current thread, newest
+    /// first.
+    fn newest_frames(count: usize) -> Result<Vec<(String, String)>> {
+        JavaThread::with_frames(|frames| {
+            frames
+                .take(count)
+                .map(|frame| {
+                    (
+                        frame.current_class_name().to_string(),
+                        frame.method_name().to_string(),
+                    )
+                })
+                .collect()
+        })
     }
 
     fn is_caller_sensitive(class_name: &str, method: &JavaMethod) -> Result<bool> {
@@ -117,48 +133,32 @@ impl StackFramesUtil {
         Ok(loader_ref == 0 || HEAP.get_instance_name(loader_ref)? == PLATFORM_CLASS_LOADER)
     }
 
+    /// The stack trace of the throwable of class `throwable_name` being filled in on the current
+    /// thread: its newest `max_stack_size` frames, newest first, as HotSpot's
+    /// `java_lang_Throwable::fill_in_stack_trace` walks them, from the top and only as far as it
+    /// takes. That skips the `fillInStackTrace` frames on top, of `Throwable` or of an override,
+    /// then the constructors of the throwable below them, its own and its superclasses', so that
+    /// the trace starts where it was thrown or had its stack trace filled in.
     pub fn collect_stack_trace(
         throwable_name: &str,
         max_stack_size: usize,
     ) -> Result<Vec<StackElement>> {
-        let mut stack_trace = JavaThread::with_frames(|frames| {
-            // `with_frames` yields frames newest → oldest.
-            let newest_to_oldest: Vec<_> = frames.collect();
+        // Looked up before the stack is borrowed, which must not see classes loaded.
+        let throwable_classes = Self::class_and_superclasses(throwable_name)?;
+        let is_throwables = |frame: &StackFrame, method: &str| {
+            frame.method_name().split(':').next() == Some(method)
+                && throwable_classes
+                    .iter()
+                    .any(|class| class == frame.current_class_name())
+        };
 
-            // Drop the `fillInStackTrace` machinery sitting at the top of the stack: the synthetic
-            // native `fillInStackTrace(int)` frame plus the `Throwable.fillInStackTrace()` wrapper
-            // that called it. They are always the newest frames while this native runs, and the JVM
-            // never records them — the trace must start at the throw / `fillInStackTrace()` call
-            // site. This matters when `fillInStackTrace()` is invoked directly on an already
-            // constructed throwable: there is then no `<init>` frame for the `throwable_name` skip
-            // below to stop at, so without this the synthetic frames would leak in as the top
-            // elements. In the normal construction path these same frames sit above the `<init>`
-            // frames and are already excluded by the `throwable_name` skip, so this is a no-op there.
-            // `method_name()` carries the `name:descriptor` form, so match on the bare name.
-            let after_fill = newest_to_oldest
-                .iter()
-                .position(|frame| {
-                    let name = frame.method_name().split(':').next();
-                    !(frame.current_class_name() == "java/lang/Throwable"
-                        && name == Some("fillInStackTrace"))
-                })
-                .unwrap_or(newest_to_oldest.len());
-
-            // Reverse to oldest → newest so the throwable-skip stops at the throwable's own
-            // constructor, excluding it together with its superclass `<init>` frames sitting above.
-            let eligible: Vec<_> = newest_to_oldest[after_fill..]
-                .iter()
-                .rev()
-                .take_while(|frame| frame.current_class_name() != throwable_name)
-                .collect();
-
-            // When the stack is deeper than `max_stack_size`, the JVM keeps the *newest* frames
-            // (the throw site and its nearest callers) and truncates the oldest, so take the tail
-            // of this oldest → newest slice. Resolving elements only for the retained frames avoids
-            // wasted lookups — and error propagation — for frames that would be dropped.
-            let start = eligible.len().saturating_sub(max_stack_size);
-            let mut stack_trace = Vec::with_capacity(eligible.len() - start);
-            for frame in &eligible[start..] {
+        JavaThread::with_frames(|frames| {
+            let mut stack_trace = Vec::new();
+            for frame in frames
+                .skip_while(|frame| is_throwables(frame, "fillInStackTrace"))
+                .skip_while(|frame| is_throwables(frame, "<init>"))
+                .take(max_stack_size)
+            {
                 let klass = CLASSES.get(frame.current_class_name())?;
                 let method_name = frame.method_name();
                 let method = klass.get_method(method_name)?;
@@ -181,10 +181,16 @@ impl StackFramesUtil {
             }
 
             Ok::<_, Error>(stack_trace)
-        })??;
+        })?
+    }
 
-        stack_trace.reverse();
-        Ok(stack_trace)
+    /// `class_name` and the names of its superclasses.
+    fn class_and_superclasses(class_name: &str) -> Result<Vec<String>> {
+        let mut classes = vec![class_name.to_string()];
+        while let Some(parent) = CLASSES.get(&classes[classes.len() - 1])?.parent() {
+            classes.push(parent.clone());
+        }
+        Ok(classes)
     }
 
     /// Collects the calling thread's full stack, newest frame first (index 0 = the currently

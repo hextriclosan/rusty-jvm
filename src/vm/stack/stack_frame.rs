@@ -86,12 +86,43 @@ impl ExceptionTable {
     }
 }
 
-#[derive(Debug, new)]
+/// One segment of a thread's Java stack: the frames an interpreter run pushes, on top of those of
+/// the runs it was started from.
+#[derive(Debug)]
 pub struct StackFrames {
     frames: Vec<StackFrame>,
+    /// What the frames of the thread's Java stack take of it: this segment's, and those of the
+    /// segments below, as they were when it started. See `execution_engine::thread_stack`.
+    stack_used: usize,
+    /// What they may take of it before a call raises `StackOverflowError`.
+    stack_limit: usize,
 }
 
 impl StackFrames {
+    /// A new, empty segment of the current thread's Java stack.
+    pub fn new_segment() -> Self {
+        StackFrames {
+            frames: Vec::new(),
+            stack_used: JavaThread::stack_used(),
+            stack_limit: thread_stack::stack_limit(),
+        }
+    }
+
+    /// `frames`, a segment of no thread's stack and with no limit to it.
+    #[cfg(test)]
+    pub fn new(frames: Vec<StackFrame>) -> Self {
+        StackFrames {
+            stack_used: frames.iter().map(StackFrame::stack_bytes).sum(),
+            stack_limit: usize::MAX,
+            frames,
+        }
+    }
+
+    /// What the frames of the thread's Java stack take of it, this segment's and those below.
+    pub fn stack_used(&self) -> usize {
+        self.stack_used
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, StackFrame> {
         self.frames.iter()
     }
@@ -109,9 +140,19 @@ impl StackFrames {
     }
 
     /// Pushes a new stack frame onto the stack frames, charging it to the thread's Java stack.
-    pub fn new_frame(&mut self, frame: StackFrame) {
-        JavaThread::frame_pushed(frame.stack_bytes());
+    /// With no room left there for it (JVMS §2.5.2), it pushes nothing and fails with
+    /// [`ErrorKind::StackOverflow`], for the call to raise `StackOverflowError` where the frame
+    /// would have gone.
+    ///
+    /// [`ErrorKind::StackOverflow`]: crate::vm::error::ErrorKind::StackOverflow
+    pub fn new_frame(&mut self, frame: StackFrame) -> Result<()> {
+        let stack_used = self.stack_used + frame.stack_bytes();
+        if stack_used > self.stack_limit {
+            return Err(Error::stack_overflow());
+        }
+        self.stack_used = stack_used;
         self.frames.push(frame);
+        Ok(())
     }
 
     /// Pops the top stack frame from the stack frames and returns it.
@@ -149,7 +190,7 @@ impl StackFrames {
     fn pop(&mut self) -> Option<StackFrame> {
         let popped_frame = self.frames.pop();
         if let Some(frame) = &popped_frame {
-            JavaThread::frame_popped(frame.stack_bytes());
+            self.stack_used -= frame.stack_bytes();
         }
         if let Some(obj_ref) = popped_frame.as_ref().and_then(StackFrame::held_monitor) {
             if !monitor::exit_if_owned(obj_ref) {
@@ -663,7 +704,7 @@ mod held_monitor_tests {
     #[test]
     fn should_release_every_monitor_of_a_discarded_segment() {
         let mut stack_frames = frames_holding_the_monitor();
-        stack_frames.new_frame(StackFrame::for_test(0, 1));
+        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
         stack_frames.release_held_monitors();
         assert!(!monitor::holds_lock(LOCKED_OBJECT));
         assert!(stack_frames.is_empty());
@@ -672,7 +713,7 @@ mod held_monitor_tests {
     #[test]
     fn should_leave_other_frames_monitors_alone() {
         let mut stack_frames = frames_holding_the_monitor();
-        stack_frames.new_frame(StackFrame::for_test(0, 1));
+        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
         stack_frames.exit_frame();
         assert!(monitor::holds_lock(LOCKED_OBJECT));
         stack_frames.exit_frame();
@@ -694,28 +735,51 @@ mod held_monitor_tests {
 #[cfg(test)]
 mod stack_bytes_tests {
     use super::*;
+    use crate::vm::error::ErrorKind;
 
-    /// Every way of pushing and popping keeps the thread's account of its stack, each frame
-    /// charged for its own size.
+    /// Every way of pushing and popping keeps the segment's account of the thread's stack, each
+    /// frame charged for its own size.
     #[test]
     fn should_charge_and_refund_every_frame() {
-        let before = JavaThread::stack_used();
         let small = StackFrame::for_test(0, 1).stack_bytes();
         let large = StackFrame::for_test(8, 4).stack_bytes();
         assert!(large > small);
         let mut stack_frames = StackFrames::new(vec![]);
-        stack_frames.new_frame(StackFrame::for_test(8, 4));
-        stack_frames.new_frame(StackFrame::for_test(0, 1));
-        stack_frames.new_frame(StackFrame::for_test(0, 1));
-        assert_eq!(JavaThread::stack_used(), before + large + 2 * small);
+        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
+        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
+        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
+        assert_eq!(stack_frames.stack_used(), large + 2 * small);
         stack_frames.exit_frame();
-        assert_eq!(JavaThread::stack_used(), before + large + small);
+        assert_eq!(stack_frames.stack_used(), large + small);
         stack_frames.propagate_exception();
-        assert_eq!(JavaThread::stack_used(), before + large);
+        assert_eq!(stack_frames.stack_used(), large);
         stack_frames.release_held_monitors();
-        assert_eq!(JavaThread::stack_used(), before);
+        assert_eq!(stack_frames.stack_used(), 0);
         stack_frames.exit_frame(); // nothing left to pop
-        assert_eq!(JavaThread::stack_used(), before);
+        assert_eq!(stack_frames.stack_used(), 0);
+    }
+
+    /// A frame past the limit is refused, and nothing of it is pushed or charged; a frame that
+    /// still fits, as a smaller one may, goes on.
+    #[test]
+    fn should_refuse_a_frame_past_the_limit() {
+        let small = StackFrame::for_test(0, 1).stack_bytes();
+        let large = StackFrame::for_test(8, 4).stack_bytes();
+        let mut stack_frames = StackFrames {
+            frames: Vec::new(),
+            stack_used: 1000,
+            stack_limit: 1000 + large + small - 1,
+        };
+        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
+        let error = stack_frames
+            .new_frame(StackFrame::for_test(8, 4))
+            .unwrap_err();
+        assert!(matches!(error.kind(), ErrorKind::StackOverflow));
+        assert_eq!(stack_frames.iter().count(), 1);
+        assert_eq!(stack_frames.stack_used(), 1000 + large);
+        assert!(stack_frames.new_frame(StackFrame::for_test(0, 1)).is_err());
+        stack_frames.exit_frame();
+        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
     }
 }
 
