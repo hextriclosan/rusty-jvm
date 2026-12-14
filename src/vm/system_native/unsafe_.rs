@@ -398,7 +398,6 @@ pub(crate) fn get_long_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<
     get_long(this, obj_ref, offset)
 }
 
-// todo: thread-safety - not atomic
 /// `jdk.internal.misc.Unsafe.compareAndSetLong(Ljava/lang/Object;JJJ)Z`
 pub(crate) fn compare_and_set_long(
     this: i32,
@@ -523,6 +522,12 @@ pub(crate) fn put_int_volatile(_this: i32, obj_ref: i32, offset: i64, x: i32) ->
 /// `jdk.internal.misc.Unsafe.putLong(Ljava/lang/Object;JJ)V`
 pub(crate) fn put_long(_this: i32, obj_ref: i32, offset: i64, x: i64) -> Result<()> {
     put_value(obj_ref, offset, PutValue::I64(x))
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putLongVolatile(Ljava/lang/Object;JJ)V`
+pub(crate) fn put_long_volatile(this: i32, obj_ref: i32, offset: i64, x: i64) -> Result<()> {
+    put_long(this, obj_ref, offset, x)
 }
 
 fn put_value(obj_ref: i32, offset: i64, value: PutValue) -> Result<()> {

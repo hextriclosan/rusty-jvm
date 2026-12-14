@@ -573,6 +573,7 @@ builtin_natives! {
     "jdk/internal/misc/Unsafe": instance fn putInt(obj: object, offset: long, x: int) -> void => sn::unsafe_::put_int;
     "jdk/internal/misc/Unsafe": instance fn putIntVolatile(obj: object, offset: long, x: int) -> void => sn::unsafe_::put_int_volatile;
     "jdk/internal/misc/Unsafe": instance fn putLong(obj: object, offset: long, x: long) -> void => sn::unsafe_::put_long;
+    "jdk/internal/misc/Unsafe": instance fn putLongVolatile(obj: object, offset: long, x: long) -> void => sn::unsafe_::put_long_volatile;
     "jdk/internal/misc/Unsafe": instance fn ensureClassInitialized0(clazz: class) -> void => sn::unsafe_::ensure_class_initialized0;
     "jdk/internal/misc/Unsafe": instance fn shouldBeInitialized0(clazz: class) -> boolean => sn::unsafe_::should_be_initialized0;
     "jdk/internal/misc/Unsafe": instance fn copyMemory0(src: object, srcOffset: long, dest: object, destOffset: long, bytes: long) -> void => sn::unsafe_::copy_memory0;

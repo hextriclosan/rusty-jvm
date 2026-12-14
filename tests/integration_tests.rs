@@ -2664,6 +2664,10 @@ fn should_work_with_method_handle() {
 (SampleClass)int - MethodHandle(SampleClass)int: 42
 ------- findStaticGetter / findStaticSetter (staticValue) -------
 ()int - MethodHandle()int: 500
+------- findVarHandle (SampleClass.value) -------
+(SampleClass)int - null: 99
+------- findStaticVarHandle (staticValue) -------
+()int - null: 1000
 ------- arrayElementVarHandle (int[] array elements) -------
 (SampleClass)int - null: 200
 Modified array: [100, 200, 300, 40, 50]
@@ -4144,8 +4148,7 @@ ref updateAndGet = c!
 #[test]
 fn should_support_var_handle_compare_and_exchange() {
     // Directly drives VarHandle compareAndSet / compareAndExchange / weakCompareAndSet on int and
-    // reference instance fields (the field-instance CAS branches, incl. the witness-returning
-    // compareAndExchange). Boolean fields are excluded on purpose: this VM's slot-index field
+    // reference instance fields, incl. the witness-returning compareAndExchange. Boolean fields are excluded on purpose: this VM's slot-index field
     // offsets are incompatible with the JDK's word-masked compareAndSetByte path.
     assert_success(
         "samples.concurrency.varhandle.VarHandleCasExamples",
@@ -4164,6 +4167,89 @@ ref compareAndExchange witness = b
 ref compareAndExchange fail witness = c
 ref weakCompareAndSet = true
 ref value = d
+"#,
+    );
+}
+
+#[test]
+fn should_support_atomic_arrays() {
+    assert_success(
+        "samples.concurrency.atomicarrays.AtomicArraysExample",
+        r#"long set/get: 123456789abcdef0
+long lazySet: -1311768467463790320
+long plain: 7
+long opaque: 8
+long acquire/release: 9
+long compareAndSet hit: true
+long compareAndSet miss: false
+long compareAndExchange hit: 123456789abcdef1
+long compareAndExchange miss: 123456789abcdef2
+long compareAndExchangeAcquire: 123456789abcdef2
+long compareAndExchangeRelease: 123456789abcdef3
+long weakCompareAndSet*: 123456789abcdef8
+long getAndSet: 123456789abcdef8
+long getAndAdd: 100
+long addAndGet: 64
+long getAndIncrement: 100
+long incrementAndGet: 102
+long getAndDecrement: 102
+long decrementAndGet: 100
+long getAndUpdate: 100
+long updateAndGet: 2576980377600
+long getAndAccumulate: 2576980377600
+long accumulateAndGet: 2576980377605
+long toString: [2576980377605, -1311768467463790320, 9]
+int set/get: 5
+int compareAndSet: true
+int compareAndExchange: 10
+int getAndAdd: 11
+int incrementAndGet: 14
+int updateAndGet: -1
+int toString: [14, -1]
+reference set/get: first
+reference compareAndSet other object: false
+reference compareAndSet same object: true
+reference compareAndExchange: second
+reference getAndSet: third
+reference updateAndGet: null!
+reference toString: [fourth, null!]
+long get: java.lang.ArrayIndexOutOfBoundsException: Index 3 out of bounds for length 3
+long compareAndSet: java.lang.ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 3
+long getAndAdd: java.lang.ArrayIndexOutOfBoundsException: Index 7 out of bounds for length 3
+contended increments: 2000
+contended high-half additions: 2000
+"#,
+    );
+}
+
+#[test]
+fn should_support_var_handle_access_modes() {
+    assert_success(
+        "samples.concurrency.varhandle.accessmodes.VarHandleAccessModesExample",
+        r#"element getVolatile: 1099511627776
+element compareAndSet: true
+element getAndBitwiseAnd: -1
+element getAndBitwiseOr: 281470681743360
+element getAndBitwiseXor: 281470681743375
+element after statements: 6 9
+field get: 34359738368
+field compareAndSet: true
+field getAndAdd: 103079215104
+field getAcquire: 103079215103
+static get: -7
+static getAndAdd: -7
+static compareAndExchange: 3
+static field now: 4
+lazy handle created
+Lazy initialized
+lazy getAndAdd: 11
+lazy get: 12
+final get: 42
+final getVolatile: 42
+final supports set: false
+final set: java.lang.UnsupportedOperationException: set
+final compareAndSet: java.lang.UnsupportedOperationException: compareAndSet
+final field now: 42
 "#,
     );
 }

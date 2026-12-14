@@ -33,8 +33,8 @@ public class MethodHandleExample {
         demonstrateFindConstructorWithArgs(lookup);
         demonstrateFindGetterSetter(lookup);
         demonstrateFindStaticGetterSetter(lookup);
-        //demonstrateFindVarHandle(lookup); // Execution Error: var_handle_set - Unsupported VarHandle type: java/lang/invoke/VarHandleInts$FieldInstanceReadWrite
-        //demonstrateFindStaticVarHandle(lookup); // Execution Error: var_handle_set - Unsupported VarHandle type: java/lang/invoke/VarHandleInts$FieldStaticReadWrite
+        demonstrateFindVarHandle(lookup);
+        demonstrateFindStaticVarHandle(lookup);
         demonstrateArrayElementVarHandle(lookup);
         demonstrateBindTo(lookup);
     }

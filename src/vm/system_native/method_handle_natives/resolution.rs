@@ -21,7 +21,7 @@ pub fn resolve(
     match reference_kind {
         REF_invokeVirtual | REF_invokeStatic | REF_invokeSpecial | REF_newInvokeSpecial
         | REF_invokeInterface => resolve_method(&mut member_name),
-        REF_getField | REF_putField => Ok(member_name_ref),
+        REF_getField | REF_putField => resolve_instance_field(&mut member_name),
         REF_getStatic | REF_putStatic => resolve_static_field(&mut member_name),
     }
 }
@@ -74,6 +74,28 @@ fn resolve_static_field(member_name: &mut MemberName) -> Result<i32> {
     let flags_to_enrich_with = field_info.flags() as i32;
     let enriched_flags = current_flags | flags_to_enrich_with;
     member_name.propagate_flags(enriched_flags)?;
+
+    Ok(member_name.member_name_ref())
+}
+
+/// Gives an instance field's `MemberName` the field's access flags, from the class that declares
+/// it, the named class or a superclass, as `resolve_static_field` does for a static field. The JDK
+/// reads them off the `MemberName`: a `final` field gets a `VarHandle` that only reads, and a
+/// `volatile` one getters and setters that order their accesses.
+///
+/// A field no class in the hierarchy declares is left as it is, as every instance field was
+/// before.
+fn resolve_instance_field(member_name: &mut MemberName) -> Result<i32> {
+    let mut class_name = Some(member_name.class_name().to_string());
+    while let Some(name) = class_name {
+        let klass = CLASSES.get(&name)?;
+        if let Some(field_info) = klass.field_info(member_name.name()) {
+            let enriched_flags = member_name.flags() | field_info.flags() as i32;
+            member_name.propagate_flags(enriched_flags)?;
+            break;
+        }
+        class_name = klass.parent().clone();
+    }
 
     Ok(member_name.member_name_ref())
 }
