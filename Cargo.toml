@@ -68,7 +68,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 assert_cmd = "2.2.1"
 regex = "1.12.3"
 tempfile = "3.27.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 rstest = "0.29.0"
 ctor = "1.0.0"
 
