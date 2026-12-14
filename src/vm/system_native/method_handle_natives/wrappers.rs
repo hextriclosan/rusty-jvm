@@ -1,9 +1,5 @@
 use crate::vm::error::Result;
 use crate::vm::system_native::method_handle_natives::invocation::invoke_exact;
-use crate::vm::system_native::method_handle_natives::var_handle::{
-    var_handle_compare_and_exchange, var_handle_compare_and_set, var_handle_get,
-    var_handle_get_opaque, var_handle_set,
-};
 
 pub(crate) fn method_handle_invoke_exact_wrp(args: &[i32]) -> Result<Vec<i32>> {
     let handle_ref = args[0];
@@ -21,37 +17,4 @@ pub(crate) fn method_handle_invoke_wrp(args: &[i32]) -> Result<Vec<i32>> {
     // making this a temporary placeholder that could cause incorrect behavior.
     // TODO: implement real invoke
     method_handle_invoke_exact_wrp(args)
-}
-
-pub(crate) fn var_handle_set_wrp(args: &[i32]) -> Result<Vec<i32>> {
-    let handle_ref = args[0];
-    let args_to_set = &args[1..];
-    var_handle_set(handle_ref, args_to_set)?;
-    Ok(vec![])
-}
-
-pub(crate) fn var_handle_get_wrp(args: &[i32]) -> Result<Vec<i32>> {
-    let handle_ref = args[0];
-    let args_to_get = &args[1..];
-    var_handle_get(handle_ref, args_to_get)
-}
-
-pub(crate) fn var_handle_get_opaque_wrp(args: &[i32]) -> Result<Vec<i32>> {
-    let handle_ref = args[0];
-    let args_to_get = &args[1..];
-    var_handle_get_opaque(handle_ref, args_to_get)
-}
-
-pub(crate) fn var_handle_compare_and_set_wrp(args: &[i32]) -> Result<Vec<i32>> {
-    let handle_ref = args[0];
-    let args_to_process = &args[1..];
-
-    var_handle_compare_and_set(handle_ref, args_to_process)
-}
-
-pub(crate) fn var_handle_compare_and_exchange_wrp(args: &[i32]) -> Result<Vec<i32>> {
-    let handle_ref = args[0];
-    let args_to_process = &args[1..];
-
-    var_handle_compare_and_exchange(handle_ref, args_to_process)
 }

@@ -1,5 +1,6 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
+use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::Array;
 use crate::vm::helper::{clazz_ref, klass};
@@ -29,52 +30,51 @@ pub(crate) fn invoke0(method_ref: i32, obj_ref: i32, args_ref: i32) -> Result<i3
 /// Turns the raw result slots of a reflective call into the `Object` that `Method.invoke` returns:
 /// the wrapper of a primitive, `null` for `void`, or the reference itself.
 fn box_return_value(method: &JavaMethod, ret: &[i32]) -> Result<i32> {
-    let (wrapper, value_of, value) = match method.get_method_descriptor().return_type() {
+    let return_type = method.get_method_descriptor().return_type();
+    let value = match return_type {
         TypeDescriptor::Void => return Ok(0),
         TypeDescriptor::Object(_) | TypeDescriptor::Array(..) => return Ok(ret[0]),
-        TypeDescriptor::Boolean => (
-            "java/lang/Boolean",
-            "valueOf:(Z)Ljava/lang/Boolean;",
-            StackValueKind::I32(ret[0]),
-        ),
-        TypeDescriptor::Byte => (
-            "java/lang/Byte",
-            "valueOf:(B)Ljava/lang/Byte;",
-            StackValueKind::I32(ret[0]),
-        ),
-        TypeDescriptor::Char => (
-            "java/lang/Character",
-            "valueOf:(C)Ljava/lang/Character;",
-            StackValueKind::I32(ret[0]),
-        ),
-        TypeDescriptor::Short => (
-            "java/lang/Short",
-            "valueOf:(S)Ljava/lang/Short;",
-            StackValueKind::I32(ret[0]),
-        ),
-        TypeDescriptor::Integer => (
-            "java/lang/Integer",
-            "valueOf:(I)Ljava/lang/Integer;",
-            StackValueKind::I32(ret[0]),
-        ),
-        TypeDescriptor::Float => (
-            "java/lang/Float",
-            "valueOf:(F)Ljava/lang/Float;",
-            StackValueKind::F32(f32::from_vec(ret)),
-        ),
-        TypeDescriptor::Long => (
-            "java/lang/Long",
-            "valueOf:(J)Ljava/lang/Long;",
-            StackValueKind::I64(i64::from_vec(ret)),
-        ),
-        TypeDescriptor::Double => (
-            "java/lang/Double",
-            "valueOf:(D)Ljava/lang/Double;",
-            StackValueKind::F64(f64::from_vec(ret)),
-        ),
+        TypeDescriptor::Float => StackValueKind::F32(f32::from_vec(ret)),
+        TypeDescriptor::Long => StackValueKind::I64(i64::from_vec(ret)),
+        TypeDescriptor::Double => StackValueKind::F64(f64::from_vec(ret)),
+        _ => StackValueKind::I32(ret[0]),
     };
 
-    Ok(Executor::invoke_static_method(wrapper, value_of, &[value])?[0])
+    box_primitive(return_type, value)
+}
+
+/// The class that boxes a value of the primitive type `type_descriptor`.
+pub(super) fn wrapper_class(type_descriptor: &TypeDescriptor) -> Option<&'static str> {
+    Some(match type_descriptor {
+        TypeDescriptor::Boolean => "java/lang/Boolean",
+        TypeDescriptor::Byte => "java/lang/Byte",
+        TypeDescriptor::Char => "java/lang/Character",
+        TypeDescriptor::Short => "java/lang/Short",
+        TypeDescriptor::Integer => "java/lang/Integer",
+        TypeDescriptor::Long => "java/lang/Long",
+        TypeDescriptor::Float => "java/lang/Float",
+        TypeDescriptor::Double => "java/lang/Double",
+        _ => return None,
+    })
+}
+
+/// A box of `value`, of the primitive type `type_descriptor`, from its wrapper's `valueOf`.
+pub(super) fn box_primitive(
+    type_descriptor: &TypeDescriptor,
+    value: StackValueKind,
+) -> Result<i32> {
+    let wrapper = wrapper_class(type_descriptor)
+        .ok_or_else(|| Error::new_execution(&format!("{type_descriptor} has no wrapper")))?;
+    StaticInit::initialize(wrapper)?;
+    let boxed = Executor::invoke_static_method(
+        wrapper,
+        &format!("valueOf:({type_descriptor})L{wrapper};"),
+        &[value],
+    )?;
+    boxed
+        .first()
+        .copied()
+        .ok_or_else(|| Error::new_execution(&format!("{wrapper}.valueOf returned nothing")))
 }
 
 /// `jdk.internal.reflect.DirectConstructorHandleAccessor$NativeAccessor.newInstance0(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;`

@@ -229,9 +229,9 @@ pub fn get_handle(fd_ref: i32) -> Result<i64> {
 
 pub fn decorate(type_name: String) -> String {
     if PRIMITIVE_TYPE_BY_CODE.contains_key(type_name.as_str()) // primitive type B, C, D, F, I, J, S, Z, V
-        || (type_name.starts_with('[') && PRIMITIVE_TYPE_BY_CODE.contains_key(&type_name[1..])) // array of primitive types [B, [C, [D, [F, [I, [J, [S, [Z, [V
-        || ((type_name.starts_with('L') || type_name.starts_with('[')) && type_name.ends_with(';'))
-    // already decorated type Ljava/lang/String; or [Ljava/lang/String;
+        || type_name.starts_with('[') // an array class's name is its descriptor: [I, [[I, [Ljava/lang/String;
+        || (type_name.starts_with('L') && type_name.ends_with(';'))
+    // already decorated type Ljava/lang/String;
     {
         type_name
     } else {
@@ -432,5 +432,18 @@ mod tests {
             ref_arg_chunks(&descriptor(bootstrap), false).unwrap(),
             vec![true; 6]
         );
+    }
+
+    #[test]
+    fn should_decorate_class_names_into_descriptors() {
+        assert_eq!(decorate("J".to_string()), "J");
+        assert_eq!(decorate("[I".to_string()), "[I");
+        assert_eq!(decorate("[[I".to_string()), "[[I");
+        assert_eq!(
+            decorate("[Ljava/lang/String;".to_string()),
+            "[Ljava/lang/String;"
+        );
+        assert_eq!(decorate("p/Probe".to_string()), "Lp/Probe;");
+        assert_eq!(decorate("Lp/Probe;".to_string()), "Lp/Probe;");
     }
 }

@@ -78,7 +78,7 @@ pub(crate) fn invoke(
             let _temp_roots = JavaThread::hold_temp_roots(args);
 
             trace!("<Calling polymorphic native method> -> {class_name}:{method_name} ({method_args:?})");
-            invoke_polymorphic(class_name, method_name, method_args)
+            invoke_polymorphic(class_name, method_name, call_site_descriptor, method_args)
         } else {
             let full_native_signature = format!("{class_name}:{full_signature}");
             trace!("<Calling native method> -> {full_native_signature} ({method_args:?})");

@@ -48,6 +48,21 @@ pub(crate) fn set_pending_array_index_out_of_bounds_exception(message: &str) -> 
     set_pending_exception_with_message("java/lang/ArrayIndexOutOfBoundsException", message)
 }
 
+/// Sets a pending `ClassCastException` with the given message.
+pub(crate) fn set_pending_class_cast_exception(message: &str) -> Result<()> {
+    set_pending_exception_with_message("java/lang/ClassCastException", message)
+}
+
+/// Sets a pending `java.lang.invoke.WrongMethodTypeException` with the given message.
+pub(crate) fn set_pending_wrong_method_type_exception(message: &str) -> Result<()> {
+    set_pending_exception_with_message("java/lang/invoke/WrongMethodTypeException", message)
+}
+
+/// Sets a pending `NoSuchFieldError` with the given message.
+pub(crate) fn set_pending_no_such_field_error(message: &str) -> Result<()> {
+    set_pending_exception_with_message("java/lang/NoSuchFieldError", message)
+}
+
 /// Sets a pending `ClassNotFoundException` with the given message.
 pub(crate) fn set_pending_class_not_found_exception(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/lang/ClassNotFoundException", message)

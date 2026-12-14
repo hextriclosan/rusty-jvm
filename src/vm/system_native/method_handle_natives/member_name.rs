@@ -60,6 +60,14 @@ impl MemberName {
     pub fn propagate_flags(&mut self, flags: i32) -> Result<()> {
         HEAP.set_object_field_value(self.member_name_ref, MEMBER_NAME, "flags", vec![flags])?;
         self.flags = flags;
+        self.reference_kind = get_reference_kind(flags)?;
+        Ok(())
+    }
+
+    /// Makes `class_ref`, the mirror of `class_name`, the class of the member.
+    pub fn propagate_class(&mut self, class_ref: i32, class_name: &str) -> Result<()> {
+        HEAP.set_object_field_value(self.member_name_ref, MEMBER_NAME, "clazz", vec![class_ref])?;
+        self.class_name = class_name.to_string();
         Ok(())
     }
 

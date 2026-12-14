@@ -5,6 +5,7 @@ use crate::vm::method_area::field::{FieldInfo, FieldValue};
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::lookup;
 use crate::vm::stack::stack_frame::ExceptionTable;
+use crate::vm::system_native::dispatcher::is_intrinsic;
 use getset::{CopyGetters, Getters};
 use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
@@ -222,8 +223,9 @@ impl JavaClass {
                 method.name_signature.clone()
             };
 
-            // Read before `code` is moved out of `method` below.
-            let is_native = method.is_native();
+            // Read before `code` is moved out of `method` below. An intrinsic keeps its code, but
+            // calls to it dispatch to its built-in native.
+            let is_native = method.is_native() || is_intrinsic(class_name, &method.name_signature);
 
             let code_context = method.code.map(|code| {
                 CodeContext::new(
