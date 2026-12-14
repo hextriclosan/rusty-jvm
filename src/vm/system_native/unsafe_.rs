@@ -13,9 +13,10 @@ use crate::vm::system_native::object_offset::offset_utils::{
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use crate::vm::threads;
 use dashmap::DashMap;
+use jdescriptor::TypeDescriptor;
 use std::alloc::{alloc, dealloc, Layout};
 use std::ptr;
-use std::sync::atomic::{fence, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{fence, AtomicI16, AtomicI32, AtomicI64, AtomicI8, Ordering};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -223,6 +224,127 @@ fn compare_and_x_int(
     Ok((swapped, witness))
 }
 
+/// `jdk.internal.misc.Unsafe.compareAndExchangeByte(Ljava/lang/Object;JBB)B`
+///
+/// Every CAS on a `byte` or a `boolean` comes down to this. The JDK implements it in Java by
+/// swapping the whole `int` around the value, but here a field has a slot of its own and an array
+/// ends with its last element, so the VM runs it instead and swaps the value alone; see
+/// [`is_intrinsic`](crate::vm::system_native::dispatcher::is_intrinsic).
+pub(crate) fn compare_and_exchange_byte(
+    _this: i32,
+    obj_ref: i32,
+    offset: i64,
+    expected: i8,
+    x: i8,
+) -> Result<i8> {
+    if obj_ref == 0 {
+        let atomic: &AtomicI8 = raw_atomic(offset)?;
+        return Ok(atomic
+            .compare_exchange(expected, x, Ordering::SeqCst, Ordering::SeqCst)
+            .unwrap_or_else(|witness| witness));
+    }
+    Ok(
+        compare_and_exchange_narrow(obj_ref, offset, size_of::<i8>(), expected.into(), x.into())?
+            as i8,
+    )
+}
+
+/// `jdk.internal.misc.Unsafe.compareAndExchangeShort(Ljava/lang/Object;JSS)S`
+///
+/// Like [`compare_and_exchange_byte`], for a `short`, and a `char`, which
+/// `compareAndExchangeChar` passes as the `short` of the same bits.
+pub(crate) fn compare_and_exchange_short(
+    _this: i32,
+    obj_ref: i32,
+    offset: i64,
+    expected: i16,
+    x: i16,
+) -> Result<i16> {
+    if obj_ref == 0 {
+        let atomic: &AtomicI16 = raw_atomic(offset)?;
+        return Ok(atomic
+            .compare_exchange(expected, x, Ordering::SeqCst, Ordering::SeqCst)
+            .unwrap_or_else(|witness| witness));
+    }
+    Ok(
+        compare_and_exchange_narrow(obj_ref, offset, size_of::<i16>(), expected.into(), x.into())?
+            as i16,
+    )
+}
+
+/// Swaps the `size`-byte value at `offset` of `obj_ref` for `x` if it is `expected`, and gives the
+/// value found, which the caller truncates to `size` bytes.
+///
+/// `expected` and `x` come sign-extended. A field's slot and an array hold the value extended as
+/// their type is, a `char` with zeros, so `expected` is extended that way to compare.
+fn compare_and_exchange_narrow(
+    obj_ref: i32,
+    offset: i64,
+    size: usize,
+    expected: i32,
+    x: i32,
+) -> Result<i32> {
+    let class_name = HEAP.get_instance_name(obj_ref)?;
+    let (old, _swapped) = if class_name.starts_with('[') {
+        let expected = if class_name == "[C" {
+            expected as u16 as i32
+        } else {
+            expected
+        };
+        HEAP.compare_and_exchange_array_by_raw_offset(
+            obj_ref,
+            offset as usize,
+            size,
+            &[expected],
+            &[x],
+        )?
+    } else if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
+        let t_jc = klass(obj_ref)?;
+        let field_type = t_jc.get_static_field_descriptor_by_offset(offset)?;
+        t_jc.get_static_field_by_offset(offset)?
+            .compare_and_exchange(
+                &[extend_as(field_type, expected)?],
+                &[extend_as(field_type, x)?],
+            )?
+    } else {
+        let klass = CLASSES.get(class_name.as_str())?;
+        let (declaring_class, field_name) = klass.get_field_name_by_offset(offset)?;
+        let declaring_class_jc = CLASSES.get(&declaring_class)?;
+        let field_type = declaring_class_jc
+            .instance_field_descriptor(&field_name)
+            .ok_or_else(|| {
+                Error::new_execution(&format!(
+                    "No instance field {declaring_class}.{field_name} at offset {offset}"
+                ))
+            })?;
+        HEAP.compare_and_exchange_object_field(
+            obj_ref,
+            &declaring_class,
+            &field_name,
+            &[extend_as(field_type, expected)?],
+            &[extend_as(field_type, x)?],
+        )?
+    };
+
+    old.first().copied().ok_or_else(|| {
+        Error::new_execution(&format!(
+            "compare-and-exchange returned no prior value for offset {offset} on {class_name}"
+        ))
+    })
+}
+
+/// `value`, of a type narrower than an `int`, extended as a field of `field_type` holds it.
+fn extend_as(field_type: &TypeDescriptor, value: i32) -> Result<i32> {
+    match field_type {
+        TypeDescriptor::Boolean | TypeDescriptor::Byte => Ok(value as i8 as i32),
+        TypeDescriptor::Short => Ok(value as i16 as i32),
+        TypeDescriptor::Char => Ok(value as u16 as i32),
+        _ => Err(Error::new_execution(&format!(
+            "sub-word compare-and-exchange on a field of type {field_type}"
+        ))),
+    }
+}
+
 /// `jdk.internal.misc.Unsafe.compareAndSetReference(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z`
 pub(crate) fn compare_and_set_reference(
     this: i32,
@@ -370,11 +492,59 @@ pub(crate) fn get_int_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<i
     get_int(this, obj_ref, offset)
 }
 
+/// `jdk.internal.misc.Unsafe.getBoolean(Ljava/lang/Object;J)Z`
+pub(crate) fn get_boolean(this: i32, obj_ref: i32, offset: i64) -> Result<bool> {
+    Ok(get_byte(this, obj_ref, offset)? != 0)
+}
+
 // todo: thread-safety - not volatile
 /// `jdk.internal.misc.Unsafe.getBooleanVolatile(Ljava/lang/Object;J)Z`
 pub(crate) fn get_boolean_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<bool> {
-    let ret = get_int(this, obj_ref, offset)?;
-    Ok(ret != 0)
+    get_boolean(this, obj_ref, offset)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.getByteVolatile(Ljava/lang/Object;J)B`
+pub(crate) fn get_byte_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<i8> {
+    get_byte(this, obj_ref, offset)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.getShortVolatile(Ljava/lang/Object;J)S`
+pub(crate) fn get_short_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<i16> {
+    get_short(this, obj_ref, offset)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.getCharVolatile(Ljava/lang/Object;J)C`
+pub(crate) fn get_char_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<u16> {
+    get_char(this, obj_ref, offset)
+}
+
+/// `jdk.internal.misc.Unsafe.getFloat(Ljava/lang/Object;J)F`
+///
+/// A `float` is held as its bits, in the slot or the four bytes an `int` would take.
+pub(crate) fn get_float(this: i32, obj_ref: i32, offset: i64) -> Result<f32> {
+    Ok(f32::from_bits(get_int(this, obj_ref, offset)? as u32))
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.getFloatVolatile(Ljava/lang/Object;J)F`
+pub(crate) fn get_float_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<f32> {
+    get_float(this, obj_ref, offset)
+}
+
+/// `jdk.internal.misc.Unsafe.getDouble(Ljava/lang/Object;J)D`
+///
+/// A `double` is held as its bits, in the slots or the eight bytes a `long` would take.
+pub(crate) fn get_double(this: i32, obj_ref: i32, offset: i64) -> Result<f64> {
+    Ok(f64::from_bits(get_long(this, obj_ref, offset)? as u64))
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.getDoubleVolatile(Ljava/lang/Object;J)D`
+pub(crate) fn get_double_volatile(this: i32, obj_ref: i32, offset: i64) -> Result<f64> {
+    get_double(this, obj_ref, offset)
 }
 
 /// `jdk.internal.misc.Unsafe.getLong(Ljava/lang/Object;J)J`
@@ -528,6 +698,57 @@ pub(crate) fn put_long(_this: i32, obj_ref: i32, offset: i64, x: i64) -> Result<
 /// `jdk.internal.misc.Unsafe.putLongVolatile(Ljava/lang/Object;JJ)V`
 pub(crate) fn put_long_volatile(this: i32, obj_ref: i32, offset: i64, x: i64) -> Result<()> {
     put_long(this, obj_ref, offset, x)
+}
+
+/// `jdk.internal.misc.Unsafe.putBoolean(Ljava/lang/Object;JZ)V`
+pub(crate) fn put_boolean(this: i32, obj_ref: i32, offset: i64, x: bool) -> Result<()> {
+    put_byte(this, obj_ref, offset, x as i8)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putBooleanVolatile(Ljava/lang/Object;JZ)V`
+pub(crate) fn put_boolean_volatile(this: i32, obj_ref: i32, offset: i64, x: bool) -> Result<()> {
+    put_boolean(this, obj_ref, offset, x)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putByteVolatile(Ljava/lang/Object;JB)V`
+pub(crate) fn put_byte_volatile(this: i32, obj_ref: i32, offset: i64, x: i8) -> Result<()> {
+    put_byte(this, obj_ref, offset, x)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putShortVolatile(Ljava/lang/Object;JS)V`
+pub(crate) fn put_short_volatile(this: i32, obj_ref: i32, offset: i64, x: i16) -> Result<()> {
+    put_short(this, obj_ref, offset, x)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putCharVolatile(Ljava/lang/Object;JC)V`
+pub(crate) fn put_char_volatile(this: i32, obj_ref: i32, offset: i64, x: u16) -> Result<()> {
+    put_char(this, obj_ref, offset, x)
+}
+
+/// `jdk.internal.misc.Unsafe.putFloat(Ljava/lang/Object;JF)V`
+pub(crate) fn put_float(this: i32, obj_ref: i32, offset: i64, x: f32) -> Result<()> {
+    put_int(this, obj_ref, offset, x.to_bits() as i32)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putFloatVolatile(Ljava/lang/Object;JF)V`
+pub(crate) fn put_float_volatile(this: i32, obj_ref: i32, offset: i64, x: f32) -> Result<()> {
+    put_float(this, obj_ref, offset, x)
+}
+
+/// `jdk.internal.misc.Unsafe.putDouble(Ljava/lang/Object;JD)V`
+pub(crate) fn put_double(this: i32, obj_ref: i32, offset: i64, x: f64) -> Result<()> {
+    put_long(this, obj_ref, offset, x.to_bits() as i64)
+}
+
+// todo: thread-safety - not volatile
+/// `jdk.internal.misc.Unsafe.putDoubleVolatile(Ljava/lang/Object;JD)V`
+pub(crate) fn put_double_volatile(this: i32, obj_ref: i32, offset: i64, x: f64) -> Result<()> {
+    put_double(this, obj_ref, offset, x)
 }
 
 fn put_value(obj_ref: i32, offset: i64, value: PutValue) -> Result<()> {
@@ -837,4 +1058,48 @@ pub(crate) fn set_memory0(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_extend_narrow_values_as_their_field_holds_them() {
+        assert_eq!(extend_as(&TypeDescriptor::Byte, -1).unwrap(), -1);
+        assert_eq!(extend_as(&TypeDescriptor::Boolean, 1).unwrap(), 1);
+        assert_eq!(extend_as(&TypeDescriptor::Short, -2).unwrap(), -2);
+        assert_eq!(
+            extend_as(&TypeDescriptor::Short, 0x1_8000).unwrap(),
+            i16::MIN as i32
+        );
+        // `compareAndExchangeChar` passes a `char` as the `short` of the same bits.
+        assert_eq!(extend_as(&TypeDescriptor::Char, -1).unwrap(), 0xFFFF);
+        assert!(extend_as(&TypeDescriptor::Integer, 1).is_err());
+    }
+
+    #[test]
+    fn should_compare_and_exchange_narrow_values_in_memory() {
+        let mut memory = [0x11_i8, -1, 0x33, 0x44];
+        let address = memory.as_mut_ptr() as i64;
+
+        assert_eq!(
+            compare_and_exchange_byte(0, 0, address + 1, 0, 5).unwrap(),
+            -1
+        );
+        assert_eq!(memory, [0x11, -1, 0x33, 0x44]);
+        assert_eq!(
+            compare_and_exchange_byte(0, 0, address + 1, -1, 5).unwrap(),
+            -1
+        );
+        assert_eq!(memory, [0x11, 5, 0x33, 0x44]);
+
+        let mut memory = [-2_i16, 7];
+        let address = memory.as_mut_ptr() as i64;
+        assert_eq!(
+            compare_and_exchange_short(0, 0, address, -2, 300).unwrap(),
+            -2
+        );
+        assert_eq!(memory, [300, 7]);
+    }
 }

@@ -34,6 +34,23 @@ impl Executor {
         Self::exec_jc(java_class, method_name, args, None)
     }
 
+    /// Invokes `java_method`, already resolved, on `args`, the receiver first for an instance
+    /// method.
+    pub fn invoke_method(
+        java_method: &Arc<JavaMethod>,
+        args: &[StackValueKind],
+    ) -> Result<Vec<i32>> {
+        Self::run(
+            java_method,
+            args,
+            &format!(
+                "invoke {}.{}",
+                java_method.class_name(),
+                java_method.name_signature()
+            ),
+        )
+    }
+
     /// Invokes a non-static method on an instance of a class.
     /// This method assumes arguments are already resolved; it doesn't perform lookups.
     /// Calls like invokevirtual and invokeinterface should be pre-resolved before calling this method.
@@ -152,16 +169,25 @@ impl Executor {
         detailed_reason: Option<&str>,
     ) -> Result<Vec<i32>> {
         let java_method = java_class.get_method(method_name)?;
-        let mut stack_frame = java_method.new_stack_frame()?;
-        Self::set_stack_arguments(&mut stack_frame, &java_method, args)?;
-        Engine::execute(
+        Self::run(
             &java_method,
-            stack_frame,
+            args,
             &format!(
                 "invoke {}.{method_name} {detailed_reason:?}",
                 java_class.this_class_name()
             ),
         )
+    }
+
+    /// Runs `java_method` on `args` in a new frame; `reason` describes the call in errors.
+    fn run(
+        java_method: &Arc<JavaMethod>,
+        args: &[StackValueKind],
+        reason: &str,
+    ) -> Result<Vec<i32>> {
+        let mut stack_frame = java_method.new_stack_frame()?;
+        Self::set_stack_arguments(&mut stack_frame, java_method, args)?;
+        Engine::execute(java_method, stack_frame, reason)
     }
 
     /// Lays `args` out in the callee's locals, tagging the receiver and every object or array

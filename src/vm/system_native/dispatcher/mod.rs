@@ -5,4 +5,4 @@ pub(crate) mod invoke;
 pub(crate) mod polymorphic;
 mod utils;
 
-pub(crate) use builtin_natives::validate_builtin_natives;
+pub(crate) use builtin_natives::{is_intrinsic, validate_builtin_natives};

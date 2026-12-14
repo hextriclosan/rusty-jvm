@@ -557,7 +557,15 @@ builtin_natives! {
     "jdk/internal/misc/Unsafe": instance fn getChar(obj: object, offset: long) -> char => sn::unsafe_::get_char;
     "jdk/internal/misc/Unsafe": instance fn getInt(obj: object, offset: long) -> int => sn::unsafe_::get_int;
     "jdk/internal/misc/Unsafe": instance fn getIntVolatile(obj: object, offset: long) -> int => sn::unsafe_::get_int_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getBoolean(obj: object, offset: long) -> boolean => sn::unsafe_::get_boolean;
     "jdk/internal/misc/Unsafe": instance fn getBooleanVolatile(obj: object, offset: long) -> boolean => sn::unsafe_::get_boolean_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getByteVolatile(obj: object, offset: long) -> byte => sn::unsafe_::get_byte_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getShortVolatile(obj: object, offset: long) -> short => sn::unsafe_::get_short_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getCharVolatile(obj: object, offset: long) -> char => sn::unsafe_::get_char_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getFloat(obj: object, offset: long) -> float => sn::unsafe_::get_float;
+    "jdk/internal/misc/Unsafe": instance fn getFloatVolatile(obj: object, offset: long) -> float => sn::unsafe_::get_float_volatile;
+    "jdk/internal/misc/Unsafe": instance fn getDouble(obj: object, offset: long) -> double => sn::unsafe_::get_double;
+    "jdk/internal/misc/Unsafe": instance fn getDoubleVolatile(obj: object, offset: long) -> double => sn::unsafe_::get_double_volatile;
     "jdk/internal/misc/Unsafe": instance fn getLong(obj: object, offset: long) -> long => sn::unsafe_::get_long;
     "jdk/internal/misc/Unsafe": instance fn getLongVolatile(obj: object, offset: long) -> long => sn::unsafe_::get_long_volatile;
     "jdk/internal/misc/Unsafe": instance fn arrayIndexScale0(clazz: class) -> int => sn::unsafe_::array_index_scale0;
@@ -574,6 +582,17 @@ builtin_natives! {
     "jdk/internal/misc/Unsafe": instance fn putIntVolatile(obj: object, offset: long, x: int) -> void => sn::unsafe_::put_int_volatile;
     "jdk/internal/misc/Unsafe": instance fn putLong(obj: object, offset: long, x: long) -> void => sn::unsafe_::put_long;
     "jdk/internal/misc/Unsafe": instance fn putLongVolatile(obj: object, offset: long, x: long) -> void => sn::unsafe_::put_long_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putBoolean(obj: object, offset: long, x: boolean) -> void => sn::unsafe_::put_boolean;
+    "jdk/internal/misc/Unsafe": instance fn putBooleanVolatile(obj: object, offset: long, x: boolean) -> void => sn::unsafe_::put_boolean_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putByteVolatile(obj: object, offset: long, x: byte) -> void => sn::unsafe_::put_byte_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putShortVolatile(obj: object, offset: long, x: short) -> void => sn::unsafe_::put_short_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putCharVolatile(obj: object, offset: long, x: char) -> void => sn::unsafe_::put_char_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putFloat(obj: object, offset: long, x: float) -> void => sn::unsafe_::put_float;
+    "jdk/internal/misc/Unsafe": instance fn putFloatVolatile(obj: object, offset: long, x: float) -> void => sn::unsafe_::put_float_volatile;
+    "jdk/internal/misc/Unsafe": instance fn putDouble(obj: object, offset: long, x: double) -> void => sn::unsafe_::put_double;
+    "jdk/internal/misc/Unsafe": instance fn putDoubleVolatile(obj: object, offset: long, x: double) -> void => sn::unsafe_::put_double_volatile;
+    "jdk/internal/misc/Unsafe": instance fn compareAndExchangeByte(obj: object, offset: long, expected: byte, x: byte) -> byte => sn::unsafe_::compare_and_exchange_byte;
+    "jdk/internal/misc/Unsafe": instance fn compareAndExchangeShort(obj: object, offset: long, expected: short, x: short) -> short => sn::unsafe_::compare_and_exchange_short;
     "jdk/internal/misc/Unsafe": instance fn ensureClassInitialized0(clazz: class) -> void => sn::unsafe_::ensure_class_initialized0;
     "jdk/internal/misc/Unsafe": instance fn shouldBeInitialized0(clazz: class) -> boolean => sn::unsafe_::should_be_initialized0;
     "jdk/internal/misc/Unsafe": instance fn copyMemory0(src: object, srcOffset: long, dest: object, destOffset: long, bytes: long) -> void => sn::unsafe_::copy_memory0;
@@ -802,6 +821,25 @@ const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("sun/nio/fs/WindowsNativeDispatcher", "initIDs"),
     ("sun/nio/fs/WindowsNativeDispatcher", "init"),
 ];
+
+/// JDK methods written in Java that the VM runs as built-in natives instead, as HotSpot runs an
+/// intrinsic, because their Java code assumes a memory layout this VM does not have. A class loads
+/// them as `native`, so a call dispatches to the built-in native of the same signature.
+const INTRINSICS: &[(&str, &str)] = &[
+    (
+        "jdk/internal/misc/Unsafe",
+        "compareAndExchangeByte:(Ljava/lang/Object;JBB)B",
+    ),
+    (
+        "jdk/internal/misc/Unsafe",
+        "compareAndExchangeShort:(Ljava/lang/Object;JSS)S",
+    ),
+];
+
+/// Whether the method `name_signature` of `class_name` is one of the [`INTRINSICS`].
+pub(crate) fn is_intrinsic(class_name: &str, name_signature: &str) -> bool {
+    INTRINSICS.contains(&(class_name, name_signature))
+}
 
 /// Verifies that every built-in native declared in [`builtin_natives!`] matches a
 /// real, `native` method of its JDK class, with the exact declared descriptor.

@@ -1,6 +1,11 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::exception::pending_helpers::set_pending_no_such_field_error;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::helper::{decorate, klass};
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::lookup::{
+    lookup_for_instance_field, lookup_for_static_field_by_descriptor,
+};
 use crate::vm::system_native::method_handle_natives::member_name::{
     set_reference_kind, MemberName,
 };
@@ -9,25 +14,32 @@ use crate::vm::system_native::method_handle_natives::resolved_method_name::Resol
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::*;
 use jclassmodel::modifiers::MethodModifier;
+use jdescriptor::TypeDescriptor;
+use std::sync::Arc;
 
 pub fn resolve(
     member_name_ref: i32,
     _caller_class_ref: i32,
     _lookup_mode: i32,
-    _speculative_resolve: bool,
+    speculative_resolve: bool,
 ) -> Result<i32> {
     let mut member_name = MemberName::new(member_name_ref)?;
     let reference_kind = member_name.reference_kind();
     match reference_kind {
         REF_invokeVirtual | REF_invokeStatic | REF_invokeSpecial | REF_newInvokeSpecial
         | REF_invokeInterface => resolve_method(&mut member_name),
-        REF_getField | REF_putField => resolve_instance_field(&mut member_name),
-        REF_getStatic | REF_putStatic => resolve_static_field(&mut member_name),
+        REF_getField | REF_putField | REF_getStatic | REF_putStatic => {
+            resolve_field(&mut member_name, speculative_resolve)
+        }
     }
 }
 
 /// Sets MemberName.method instance of ResolvedMethodName with injected `long vmtarget` (which is a pointer to the target method's vtable (Method* in HotSpot)).
 /// Also sets ResolvedMethodName.vmholder - the class that declares the resolved method.
+///
+/// The method is looked up in the named class and then in its superclasses, as the JVM resolves a
+/// method (JVMS §5.4.3.3): `VarForm` resolves the access modes of a `VarHandle` this way, by the
+/// handle's class, and a read-write handle inherits its modes that read from the read-only one.
 fn resolve_method(member_name: &mut MemberName) -> Result<i32> {
     let type_obj_ref = member_name.type_obj_ref();
     let method_type = MethodType::new(type_obj_ref)?;
@@ -36,21 +48,42 @@ fn resolve_method(member_name: &mut MemberName) -> Result<i32> {
     let rtype_name = method_type.rtype_name();
     let full_method_signature = format!("{method_name}:{ptype_names}{rtype_name}");
 
-    let class_name = member_name.class_name();
-    let arc = CLASSES.get(class_name)?;
-    let (method_index, method) = match arc.get_method_full(&full_method_signature) {
-        Some((method_index, method)) => (method_index, method),
-        None => {
-            return Ok(0); // return null-ref if method not found
-        }
-    };
+    let named_class = CLASSES.get(member_name.class_name())?;
+    let (declaring_class, method_index, method) =
+        match named_class.get_method_full(&full_method_signature) {
+            Some((method_index, method)) => (named_class, method_index, method),
+            None => {
+                // A superclass's method of the same signature only: one of its polymorphic ones,
+                // such as `VarHandle.set`, which `get_method_full` would match by name, implements
+                // none of a subclass's static access modes.
+                let mut class_name = named_class.parent().clone();
+                loop {
+                    let Some(name) = class_name else {
+                        return Ok(0); // return null-ref if method not found
+                    };
+                    let klass = CLASSES.get(&name)?;
+                    let found = klass
+                        .get_methods()
+                        .enumerate()
+                        .find(|(_, (signature, _))| **signature == full_method_signature)
+                        .map(|(method_index, (_, method))| (method_index, Arc::clone(method)));
+                    if let Some((method_index, method)) = found {
+                        break (klass, method_index, method);
+                    }
+                    class_name = klass.parent().clone();
+                }
+            }
+        };
 
     let current_flags = member_name.flags();
     let flags_to_enrich_with = method.access_flags();
     let enriched_flags = current_flags | flags_to_enrich_with;
     member_name.propagate_flags(enriched_flags)?;
 
-    let reflection_ref = arc.mirror_clazz_ref()?;
+    let reflection_ref = declaring_class.mirror_clazz_ref()?;
+    // Like HotSpot, the class that declares the method becomes the `MemberName`'s class, which
+    // `Lookup` checks access against.
+    member_name.propagate_class(reflection_ref, declaring_class.this_class_name())?;
 
     let resolved_method_name =
         ResolvedMethodName::new_create_instance(reflection_ref, method_index as i64)?;
@@ -59,43 +92,71 @@ fn resolve_method(member_name: &mut MemberName) -> Result<i32> {
     Ok(member_name.member_name_ref())
 }
 
-fn resolve_static_field(member_name: &mut MemberName) -> Result<i32> {
-    let class_name = member_name.class_name();
-    let static_field_name = member_name.name();
-
-    let klass = CLASSES.get(class_name)?;
-    let field_info = klass.field_info(static_field_name).ok_or_else(|| {
-        Error::new_execution(&format!(
-            "Static field not found: {class_name}:{static_field_name}"
-        ))
-    })?; // todo throw NoSuchFieldError if field not found
-
-    let current_flags = member_name.flags();
-    let flags_to_enrich_with = field_info.flags() as i32;
-    let enriched_flags = current_flags | flags_to_enrich_with;
-    member_name.propagate_flags(enriched_flags)?;
-
-    Ok(member_name.member_name_ref())
-}
-
-/// Gives an instance field's `MemberName` the field's access flags, from the class that declares
-/// it, the named class or a superclass, as `resolve_static_field` does for a static field. The JDK
-/// reads them off the `MemberName`: a `final` field gets a `VarHandle` that only reads, and a
-/// `volatile` one getters and setters that order their accesses.
+/// Resolves a field's `MemberName` as HotSpot does: it finds the field of the `MemberName`'s name
+/// and type in the named class, its superinterfaces or its superclasses, makes the class that
+/// declares it the `MemberName`'s class, gives it the field's access flags, and its reference kind,
+/// a static one for a static field. The JDK reads them all off the `MemberName`: the class to find
+/// the field's offset by and to check access against, a `final` field gets a `VarHandle` that only
+/// reads, a `volatile` one getters and setters that order their accesses, and a lookup that asked
+/// for an instance field and found a static one, or the other way round, fails.
 ///
-/// A field no class in the hierarchy declares is left as it is, as every instance field was
-/// before.
-fn resolve_instance_field(member_name: &mut MemberName) -> Result<i32> {
-    let mut class_name = Some(member_name.class_name().to_string());
-    while let Some(name) = class_name {
-        let klass = CLASSES.get(&name)?;
-        if let Some(field_info) = klass.field_info(member_name.name()) {
-            let enriched_flags = member_name.flags() | field_info.flags() as i32;
-            member_name.propagate_flags(enriched_flags)?;
-            break;
+/// A field that is not found raises `NoSuchFieldError`, which the JDK turns into
+/// `NoSuchFieldException`, unless the resolution is speculative, which only gives `null`.
+fn resolve_field(member_name: &mut MemberName, speculative_resolve: bool) -> Result<i32> {
+    let field_name = member_name.name().to_string();
+    let field_type: TypeDescriptor = decorate(
+        klass(member_name.type_obj_ref())?
+            .this_class_name()
+            .to_owned(),
+    )
+    .parse()?;
+    let class_name = member_name.class_name().to_string();
+
+    // A static field can be a superinterface's, an instance field only a superclass's. A field
+    // of the kind asked for is looked for first.
+    let instance_field = || {
+        lookup_for_instance_field(&class_name, &field_name, &field_type)
+            .map(|found| found.map(|class_name| (class_name, false)))
+    };
+    let static_field = || {
+        lookup_for_static_field_by_descriptor(&class_name, &field_name, &field_type)
+            .map(|found| found.map(|(class_name, _)| (class_name, true)))
+    };
+    let found = if matches!(member_name.reference_kind(), REF_getStatic | REF_putStatic) {
+        static_field()?.map_or_else(instance_field, |found| Ok(Some(found)))?
+    } else {
+        instance_field()?.map_or_else(static_field, |found| Ok(Some(found)))?
+    };
+
+    let Some((declaring_class, is_static)) = found else {
+        if !speculative_resolve {
+            set_pending_no_such_field_error(&field_name)?;
         }
-        class_name = klass.parent().clone();
-    }
+        return Ok(0);
+    };
+
+    let declaring_class = CLASSES.get(&declaring_class)?;
+    let field_info = declaring_class.field_info(&field_name).ok_or_else(|| {
+        Error::new_execution(&format!(
+            "No field info for {}.{field_name}",
+            declaring_class.this_class_name()
+        ))
+    })?;
+    let reference_kind = match (member_name.reference_kind(), is_static) {
+        (REF_getField | REF_getStatic, false) => REF_getField,
+        (REF_putField | REF_putStatic, false) => REF_putField,
+        (REF_getField | REF_getStatic, true) => REF_getStatic,
+        (_, _) => REF_putStatic,
+    };
+    let flags = set_reference_kind(
+        member_name.flags() | field_info.flags() as i32,
+        reference_kind,
+    );
+    member_name.propagate_flags(flags)?;
+    member_name.propagate_class(
+        declaring_class.mirror_clazz_ref()?,
+        declaring_class.this_class_name(),
+    )?;
 
     Ok(member_name.member_name_ref())
 }

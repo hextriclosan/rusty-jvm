@@ -4148,8 +4148,8 @@ ref updateAndGet = c!
 #[test]
 fn should_support_var_handle_compare_and_exchange() {
     // Directly drives VarHandle compareAndSet / compareAndExchange / weakCompareAndSet on int and
-    // reference instance fields, incl. the witness-returning compareAndExchange. Boolean fields are excluded on purpose: this VM's slot-index field
-    // offsets are incompatible with the JDK's word-masked compareAndSetByte path.
+    // reference instance fields, incl. the witness-returning compareAndExchange. Fields narrower
+    // than an int are covered by `should_support_var_handle_access_modes`.
     assert_success(
         "samples.concurrency.varhandle.VarHandleCasExamples",
         r#"int compareAndSet ok = true
@@ -4250,6 +4250,47 @@ final supports set: false
 final set: java.lang.UnsupportedOperationException: set
 final compareAndSet: java.lang.UnsupportedOperationException: compareAndSet
 final field now: 42
+widened argument: 0
+boxed result: 1 Long
+widened result: 3
+unboxed argument: 9
+unboxed and widened: 5
+number unboxed: 7
+char unboxed as int: 99
+narrowed argument: java.lang.invoke.WrongMethodTypeException
+boolean as int: java.lang.invoke.WrongMethodTypeException
+unboxed null: java.lang.NullPointerException
+unboxed other wrapper: java.lang.ClassCastException
+result cast: java.lang.ClassCastException
+exact get: 5
+exact widened: java.lang.invoke.WrongMethodTypeException
+exact boxed: java.lang.invoke.WrongMethodTypeException
+exact final set: java.lang.invoke.WrongMethodTypeException
+exact lazy widened: java.lang.invoke.WrongMethodTypeException
+LazyExact initialized
+exact lazy get: 3
+byte compareAndSet: true 5
+byte getAndAdd: 5 -4
+byte volatile: -128
+short compareAndExchange: -2 300
+char getAndSet: a z
+high char compareAndExchange: 65535 b
+static byte getAndAdd: 100 -56
+boolean compareAndSet: true true
+double getAndAdd: 2.25 3.25
+float compareAndSet: true -0.25
+last byte compareAndSet: true -3 0
+byte element getAndAdd: -3 -2
+boolean element compareAndSet: true true
+last short getAndSet: 0 -7
+char element: q
+high char element compareAndSet: true r
+double element: -1.5
+inherited getAndAdd: 21 22
+inherited method: base 22
+inherited method declared by: Base
+interface field: 77
+wrong type lookup: java.lang.NoSuchFieldException
 "#,
     );
 }
