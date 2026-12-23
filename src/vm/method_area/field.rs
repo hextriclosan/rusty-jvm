@@ -49,6 +49,11 @@ impl FieldValue {
         Ok(guard.clone())
     }
 
+    /// The value of a field of a reference type: the object it refers to, zero for none.
+    pub(crate) fn reference(&self) -> Result<i32> {
+        Ok(self.value.read()?.first().copied().unwrap_or(0))
+    }
+
     /// Atomically compares the raw value against `expected` and, if equal, stores `new` — all under
     /// a single write lock, so it is a genuine compare-and-swap. Returns `(old_value, swapped)`.
     /// Using this instead of a separate [`Self::raw_value`] + [`Self::set_raw_value`] is what keeps
@@ -93,11 +98,22 @@ impl FieldInfo {
         }
     }
 
+    /// The root `Field` of this field, if it has been made: an object only the VM holds.
+    pub(crate) fn made_reflection_ref(&self) -> Option<i32> {
+        self.reflection_ref.get().copied()
+    }
+
     /// The root `Field` of this field, which `Class` hands out copies of.
+    ///
+    /// It is made before the cell is touched, not inside it: making it runs Java, and a thread
+    /// that waited on the cell meanwhile could not be stopped for a garbage collection. If two
+    /// threads make one at once, the first to finish wins and the other's is garbage.
     pub fn reflection_ref(&self) -> Result<i32> {
-        self.reflection_ref
-            .get_or_try_init(|| self.init_reflection_ref())
-            .copied()
+        if let Some(reference) = self.reflection_ref.get() {
+            return Ok(*reference);
+        }
+        let made = self.init_reflection_ref()?;
+        Ok(*self.reflection_ref.get_or_init(|| made))
     }
 
     fn init_reflection_ref(&self) -> Result<i32> {

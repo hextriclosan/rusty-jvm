@@ -135,10 +135,23 @@ impl JavaMethod {
         &self.class_name
     }
 
+    /// The `Method` or `Constructor` of this method, made on first use.
+    ///
+    /// It is made before the cell is touched, not inside it: making it runs Java, and a thread
+    /// that waited on the cell meanwhile could not be stopped for a garbage collection. If two
+    /// threads make one at once, the first to finish wins and the other's is garbage.
     pub fn reflection_ref(&self) -> Result<i32> {
-        self.reflection_ref
-            .get_or_try_init(|| self.init_reflection_ref())
-            .copied()
+        if let Some(reference) = self.reflection_ref.get() {
+            return Ok(*reference);
+        }
+        let made = self.init_reflection_ref()?;
+        Ok(*self.reflection_ref.get_or_init(|| made))
+    }
+
+    /// The `Method` or `Constructor` of this method, if it has been made: an object only the VM
+    /// holds.
+    pub(crate) fn made_reflection_ref(&self) -> Option<i32> {
+        self.reflection_ref.get().copied()
     }
 
     fn init_reflection_ref(&self) -> Result<i32> {

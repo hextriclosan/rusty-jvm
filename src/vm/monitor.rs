@@ -2,8 +2,8 @@
 //! `Thread.holdsLock`.
 //!
 //! Every Java object can act as a monitor. We inflate one lazily on first use and key it by the
-//! object's heap reference in [`MONITORS`] (objects never move — no GC yet — so the `i32` key is
-//! stable). A monitor is a **reentrant** lock (owner OS-thread + recursion count) plus a condition
+//! object's heap reference in [`MONITORS`] (objects never move, so the `i32` key is stable, and
+//! the monitor of an object that is collected goes with it). A monitor is a **reentrant** lock (owner OS-thread + recursion count) plus a condition
 //! queue for `wait`/`notify`. One OS thread == one Java platform thread, so the OS `ThreadId`
 //! identifies the owning Java thread.
 //!
@@ -74,6 +74,12 @@ pub(crate) fn take_current_interrupt() -> bool {
     )
     .map(|(_old, swapped)| swapped)
     .unwrap_or(false)
+}
+
+/// Forgets the monitor of every object `is_live` does not vouch for. Nobody is in such a
+/// monitor or waits for it: whoever was would hold the object, and it would be live.
+pub(crate) fn forget_monitors(mut is_live: impl FnMut(i32) -> bool) {
+    MONITORS.retain(|obj_ref, _| is_live(*obj_ref));
 }
 
 fn monitor_for(obj_ref: i32) -> Arc<ObjectMonitor> {
@@ -323,4 +329,24 @@ pub(crate) fn wake_all_on_exit(obj_ref: i32) {
     s.count = 0;
     s.owner = None;
     m.cv.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_forget_the_monitors_of_dead_objects() {
+        // far from any object another test may use
+        let (dead, live) = (2_000_001, 2_000_002);
+        enter(dead);
+        exit(dead).unwrap();
+        enter(live);
+
+        forget_monitors(|obj_ref| obj_ref != dead);
+
+        assert!(!MONITORS.contains_key(&dead));
+        assert!(holds_lock(live));
+        exit(live).unwrap();
+    }
 }

@@ -38,6 +38,23 @@ where
     }
 }
 
+impl<V> AutoDashMapI32<V> {
+    /// The key the next value gets: one past the largest key given out so far.
+    pub fn next_key(&self) -> i32 {
+        self.counter.load(Ordering::Relaxed)
+    }
+
+    /// How many values the map holds.
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Removes every value whose key `keep` does not vouch for.
+    pub fn retain(&self, mut keep: impl FnMut(i32) -> bool) {
+        self.map.retain(|key, _| keep(*key));
+    }
+}
+
 impl<V> AutoDashMap<V> for AutoDashMapI32<V> {
     type Key = i32;
 
@@ -118,6 +135,22 @@ mod tests {
         let removed_value = map.remove(key).unwrap();
         assert_eq!(removed_value, "value");
         assert!(map.get(key).is_none());
+    }
+
+    #[test]
+    fn should_retain_the_entries_vouched_for() {
+        let map = AutoDashMapI32::new(1);
+        let kept = map.insert_auto("kept");
+        let dropped = map.insert_auto("dropped");
+        assert_eq!(map.next_key(), 3);
+
+        map.retain(|key| key == kept);
+
+        assert_eq!(map.len(), 1);
+        assert!(map.get(kept).is_some());
+        assert!(map.get(dropped).is_none());
+        // a key is never given out twice, whatever became of its value
+        assert_eq!(map.insert_auto("new"), 3);
     }
 
     #[test]

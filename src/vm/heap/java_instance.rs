@@ -1,5 +1,6 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::java_instance::JavaInstance::{Base, Class};
+use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
@@ -194,6 +195,24 @@ impl Array {
         result
     }
 
+    /// Whether the elements are references: the array is one of objects or of arrays.
+    pub(crate) fn holds_references(&self) -> bool {
+        matches!(self.type_name.as_bytes().get(1), Some(b'L' | b'['))
+    }
+
+    /// The objects the elements refer to, null ones included as zero; nothing for an array of
+    /// primitives.
+    pub(crate) fn references(&self) -> impl Iterator<Item = i32> + '_ {
+        let elements: &[u8] = if self.holds_references() {
+            &self.data
+        } else {
+            &[]
+        };
+        elements
+            .chunks_exact(4)
+            .map(|chunk| i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+    }
+
     pub fn get_length(&self) -> i32 {
         let size = Self::bytes_size(&self.type_name);
         let length = self.data.len() / size;
@@ -296,7 +315,77 @@ impl JavaInstance {
         CLASSES.get_by_id(instance.klass_id)
     }
 
+    /// The id of the class this is an instance of. A class mirror is an instance of
+    /// `java.lang.Class`, whatever class it mirrors.
+    pub(crate) fn klass_id(&self) -> usize {
+        self.get_instance().klass_id
+    }
+
+    /// Where the fields of a reference type are in an instance of this one's class: for each, the
+    /// place of its declaring class among the classes the instance has fields of, and its own
+    /// place among the fields of that class. The same for every instance of the class.
+    pub(crate) fn reference_fields(&self) -> Result<Vec<(usize, usize)>> {
+        let mut places = Vec::new();
+        for (class_index, (class_name, fields)) in self.get_instance().fields.iter().enumerate() {
+            let class = CLASSES.get(class_name)?;
+            for (field_index, field_name) in fields.keys().enumerate() {
+                let descriptor = class.instance_field_descriptor(field_name).ok_or_else(|| {
+                    Error::new_execution(&format!(
+                        "instance field {class_name}.{field_name} has no descriptor"
+                    ))
+                })?;
+                if is_reference(descriptor) {
+                    places.push((class_index, field_index));
+                }
+            }
+        }
+        Ok(places)
+    }
+
+    /// Adds to `found` what the fields at `places` refer to, null ones included as zero.
+    pub(crate) fn references(
+        &self,
+        places: &[(usize, usize)],
+        found: &mut Vec<i32>,
+    ) -> Result<()> {
+        let fields = &self.get_instance().fields;
+        for &(class_index, field_index) in places {
+            let field = fields
+                .get_index(class_index)
+                .and_then(|(_, fields)| fields.get_index(field_index))
+                .map(|(_, field)| field)
+                .ok_or_else(|| Error::new_execution("an instance lacks a field of its class"))?;
+            found.push(field.reference()?);
+        }
+        Ok(())
+    }
+
     pub fn instance_name(&self) -> Result<String> {
         self.klass().map(|klass| klass.this_class_name().clone()) // fixme!!! cloning string
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_tell_the_references_of_an_array_of_objects() {
+        let array = Array::new_with_values("[Ljava/lang/String;", &[7, 0, 300_000]);
+        assert!(array.holds_references());
+        assert_eq!(array.references().collect::<Vec<_>>(), vec![7, 0, 300_000]);
+
+        let nested = Array::new_with_values("[[I", &[9]);
+        assert!(nested.holds_references());
+        assert_eq!(nested.references().collect::<Vec<_>>(), vec![9]);
+    }
+
+    #[test]
+    fn should_take_no_element_of_a_primitive_array_for_a_reference() {
+        for type_name in ["[I", "[J", "[B", "[C", "[Z", "[S", "[F", "[D"] {
+            let array = Array::new(type_name, 2);
+            assert!(!array.holds_references(), "{type_name}");
+            assert_eq!(array.references().count(), 0, "{type_name}");
+        }
     }
 }

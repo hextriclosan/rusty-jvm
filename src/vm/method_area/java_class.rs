@@ -1,6 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::heap::java_instance::{ClassName, FieldNameType};
+use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::lookup;
@@ -367,6 +368,35 @@ impl JavaClass {
             .unwrap_or_else(|| self.class_modifiers.bits());
 
         bits & !ClassModifier::Super.bits() & WRITTEN_FLAGS
+    }
+
+    /// Every object this class keeps alive from outside the heap: its mirror, what its static
+    /// fields of a reference type refer to, the `Field`, `Method` and `Constructor` objects made
+    /// of its members, and the call sites its `invokedynamic` instructions are linked to.
+    pub(crate) fn roots(&self) -> Result<Vec<i32>> {
+        let mut roots = Vec::new();
+        roots.extend(self.mirror_clazz_ref.get().copied());
+        for (name, value) in &self.static_fields {
+            let holds_reference = self
+                .fields_info
+                .get(name)
+                .is_some_and(|info| is_reference(info.type_descriptor()));
+            if holds_reference {
+                roots.push(value.reference()?);
+            }
+        }
+        roots.extend(
+            self.fields_info
+                .values()
+                .filter_map(|field| field.made_reflection_ref()),
+        );
+        roots.extend(
+            self.methods
+                .values()
+                .filter_map(|method| method.made_reflection_ref()),
+        );
+        roots.extend(self.invoke_dynamic_runner.references());
+        Ok(roots)
     }
 
     pub fn static_field(&self, field_name: &str) -> Option<Arc<FieldValue>> {

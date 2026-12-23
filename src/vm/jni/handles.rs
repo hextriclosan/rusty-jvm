@@ -143,6 +143,21 @@ pub(super) fn delete_weak_global(reference: jweak) {
     }
 }
 
+/// The object of every global reference: native code may ask for any of them at any time.
+pub(crate) fn global_targets() -> Vec<i32> {
+    GLOBALS.lock().strong.values().copied().collect()
+}
+
+/// Has every weak global reference to an object `is_live` does not vouch for refer to nothing.
+/// The reference itself stays, for native code to find null behind and to delete.
+pub(crate) fn clear_weak_globals(mut is_live: impl FnMut(i32) -> bool) {
+    for target in GLOBALS.lock().weak.values_mut() {
+        if !is_live(*target) {
+            *target = 0;
+        }
+    }
+}
+
 /// The kind of the reference `reference` is the token of, invalid for null and for a reference
 /// that is no more.
 pub(super) fn ref_type(reference: jobject) -> jobjectRefType {
@@ -260,6 +275,41 @@ mod tests {
         assert_eq!(local_there, None);
         assert_eq!(global_there, Some(8));
         delete_global(global as jobject);
+    }
+
+    #[test]
+    fn should_list_what_global_references_hold_and_not_what_weak_ones_do() {
+        let global = new_global(1_000_001);
+        let weak = new_weak_global(1_000_002);
+
+        let held = global_targets();
+        assert!(held.contains(&1_000_001));
+        assert!(!held.contains(&1_000_002));
+
+        delete_global(global);
+        delete_weak_global(weak);
+        assert!(!global_targets().contains(&1_000_001));
+    }
+
+    #[test]
+    fn should_have_a_weak_global_reference_to_a_dead_object_refer_to_nothing() {
+        let to_dead = new_weak_global(1_000_003);
+        let to_live = new_weak_global(1_000_004);
+        let global = new_global(1_000_003);
+
+        clear_weak_globals(|reference| reference != 1_000_003);
+
+        // still a reference, and to no object now: null to whoever resolves it
+        assert_eq!(target(to_dead), Some(0));
+        assert_eq!(kind_of(to_dead), WEAK_GLOBAL);
+        assert_eq!(resolve(to_dead), 0);
+        assert_eq!(target(to_live), Some(1_000_004));
+        // a global reference is not the collector's to clear
+        assert_eq!(target(global), Some(1_000_003));
+
+        delete_weak_global(to_dead);
+        delete_weak_global(to_live);
+        delete_global(global);
     }
 
     #[test]

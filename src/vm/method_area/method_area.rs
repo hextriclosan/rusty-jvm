@@ -35,6 +35,11 @@ where
     f(method_area)
 }
 
+/// Every object the method area keeps alive from outside the heap, none before there is one.
+pub(crate) fn roots() -> Result<Vec<i32>> {
+    METHOD_AREA.get().map_or(Ok(Vec::new()), MethodArea::roots)
+}
+
 #[derive(Debug)]
 pub(crate) struct MethodArea {
     jimage: JImage,
@@ -47,6 +52,18 @@ pub(crate) struct MethodArea {
 }
 
 impl MethodArea {
+    /// The constants resolved so far, the modules, the classes waiting for `java.base` to be
+    /// defined, and the main thread with its groups.
+    fn roots(&self) -> Result<Vec<i32>> {
+        let mut roots = self.ldc_resolution_manager.references()?;
+        roots.extend(self.modules.registry().iter().map(|module| *module.value()));
+        roots.extend(self.modules.base_classes_to_patch().lock().iter().flatten());
+        roots.extend(self.system_thread_id.get());
+        roots.extend(self.system_thread_group_id.get());
+        roots.extend(self.main_thread_group_id.get());
+        Ok(roots)
+    }
+
     pub(crate) fn init() -> Result<()> {
         METHOD_AREA
             .set(MethodArea::new()?)

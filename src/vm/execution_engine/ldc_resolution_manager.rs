@@ -55,6 +55,21 @@ pub struct LdcResolutionManager {
 }
 
 impl LdcResolutionManager {
+    /// The objects the constants resolved so far are: strings, classes, method types and method
+    /// handles, which the cache may be the only one to hold.
+    pub(crate) fn references(&self) -> Result<Vec<i32>> {
+        Ok(self
+            .cache
+            .read()?
+            .values()
+            .flat_map(|constants| constants.values().flatten())
+            .filter_map(|constant| match constant {
+                LdcConstant::Reference(reference) => Some(*reference),
+                _ => None,
+            })
+            .collect())
+    }
+
     pub fn resolve_ldc(&self, current_class_name: &str, cpoolindex: u16) -> Result<LdcConstant> {
         if let Some(Some(value)) = self
             .cache
