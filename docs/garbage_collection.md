@@ -125,7 +125,8 @@ A program must behave the same with the option as without it. It runs a few time
 
 `tests/integration_tests_gc.rs` runs `GcRootsExample`, which holds objects in each of the
 ways §2 lists, collects, and reads them back — once collecting when asked, once under
-`-XX:+GCStressAtSafepoints`. `JniReferencesDemo` checks that a weak global reference does not
+`-XX:+GCStressAtSafepoints`. One of its sections has four threads make garbage and collect at the
+same time, each reading a list that only its own frame still holds. `JniReferencesDemo` checks that a weak global reference does not
 keep its object from being collected and a global one does. The outputs match the reference
 JVM.
 

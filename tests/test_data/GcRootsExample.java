@@ -2,6 +2,7 @@ package samples.gc;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +80,56 @@ public class GcRootsExample {
         return "hello, " + name;
     }
 
+    /**
+     * Runs threads that all make garbage at the same time and collect in turns. Each holds a list
+     * of its own, and reads the one its neighbour published last: once the neighbour has replaced
+     * it, nothing but the frame of the thread that reads it holds that list.
+     */
+    static long[] together(int threads, int rounds) throws InterruptedException {
+        Node[] published = new Node[threads];
+        for (int i = 0; i < threads; i++) {
+            published[i] = list(100);
+        }
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        long[] totals = new long[threads];
+        Thread[] workers = new Thread[threads];
+        for (int i = 0; i < threads; i++) {
+            int id = i;
+            workers[i] = new Thread(() -> {
+                Node mine = list(300 + id);
+                ready.countDown();
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                long total = 0;
+                for (int round = 0; round < rounds; round++) {
+                    Node fresh = list(100);
+                    Node theirs;
+                    synchronized (published) {
+                        theirs = published[(id + 1) % threads];
+                        published[id] = fresh;
+                    }
+                    litter(3);
+                    if (round % threads == id) {
+                        System.gc();
+                    }
+                    total += sum(theirs) + sum(mine);
+                }
+                totals[id] = total;
+            });
+            workers[i].start();
+        }
+        ready.await();
+        go.countDown();
+        for (Thread worker : workers) {
+            worker.join();
+        }
+        return totals;
+    }
+
     public static void main(String[] args) throws Exception {
         litter(200);
         System.gc();
@@ -154,6 +205,8 @@ public class GcRootsExample {
         }
         holder.join();
         System.out.println("a blocked thread's locals: " + seen[0]);
+
+        System.out.println("threads at once: " + Arrays.toString(together(4, 20)));
 
         try {
             try {

@@ -262,6 +262,37 @@ mod tests {
     }
 
     #[test]
+    fn should_fail_on_a_root_that_leads_to_no_object() {
+        let mut marks = Marks::new(HEAP.next_reference());
+        marks.reach(i32::MAX, Origin::Root("test"));
+
+        let error = marks.follow(&mut Layouts::new()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Execution Error: garbage collection: a root (test) refers to 2147483647, which is no \
+             object on the heap"
+        );
+    }
+
+    #[test]
+    fn should_name_the_object_that_refers_to_no_object() {
+        let holder = HEAP.create_array_with_values("[Ljava/lang/Object;", &[0, i32::MAX]);
+        let mut marks = Marks::new(HEAP.next_reference());
+        marks.reach(holder, Origin::Root("test"));
+
+        let error = marks.follow(&mut Layouts::new()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Execution Error: garbage collection: the object {holder}, a [Ljava/lang/Object;, \
+                 refers to 2147483647, which is no object on the heap"
+            )
+        );
+    }
+
+    #[test]
     fn should_tell_the_stress_option_by_its_last_occurrence() {
         let options = |options: &[&str]| -> Vec<String> {
             options.iter().map(|option| option.to_string()).collect()
