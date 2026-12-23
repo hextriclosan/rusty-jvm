@@ -61,6 +61,14 @@ impl LocalFrames {
         (target != 0).then_some(target)
     }
 
+    /// The object of every reference of every frame.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = i32> + '_ {
+        self.locals
+            .iter()
+            .map(|local| local.target)
+            .filter(|target| *target != 0)
+    }
+
     /// Ends the reference `id`, whichever frame it is in.
     pub(super) fn delete(&mut self, id: usize) {
         let Some(index) = self.index_of(id) else {

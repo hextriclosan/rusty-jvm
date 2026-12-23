@@ -4,7 +4,8 @@
 > `wait`/`notify`/`notifyAll`, `join`, `sleep`, `yield`, `interrupt`, `LockSupport`,
 > `ThreadLocal`, atomic `Unsafe` CAS, `Thread.getState()`, and stack traces (own
 > thread, and other running threads via cooperative safepoints) all work for real
-> multithreaded programs. Known boundaries are listed in §12.
+> multithreaded programs, and all their threads can be stopped at once (§11).
+> Known boundaries are listed in §13.
 
 ## 1. The model
 
@@ -202,33 +203,94 @@ timeout, `BLOCKED` observation, double-`start` rejection, and atomic CAS under
 contention. Each edge-case scenario is deterministic and bounded — it throws a
 diagnostic on regression rather than hanging.
 
-## 11. Safepoints and cross-thread stack traces (`vm/safepoint.rs`)
+## 11. Safepoints, cross-thread stack traces and stopping the world (`vm/safepoint.rs`)
 
 Reading another thread's call stack safely requires that thread to be paused at a
-consistent point, not mid-instruction mutating its frames. A **cooperative
-safepoint** provides this: each thread holds a `Safepoint` (in its `JavaThread`,
-also published in a global registry by thread ref), and the interpreter
-[`poll`](vm/safepoint.rs)s a flag periodically (every ~4096 bytecodes — a local
-counter test each iteration, so the hot loop pays only a register increment; the
-poll is measurably free). When a *dumper* raises the flag, the target reaches the
-poll, **collects its own stack** (safe — it walks its own thread-local frames),
-hands the owned frame data to the dumper via a mutex, and parks until released.
-Only owned data ever crosses threads — never a live pointer into another thread's
-frames.
+consistent point, not mid-instruction mutating its frames. Anything that needs the
+whole heap to keep still, a garbage collection first of all, requires that of
+*every* thread. A **cooperative safepoint** provides both: no thread is ever
+stopped from outside. The interpreter [`poll`](vm/safepoint.rs)s a per-thread flag
+periodically (every ~4096 bytecodes — a local counter test each iteration, so the
+hot loop pays only a register increment; the poll is measurably free), and a
+thread that finds the flag raised stops itself. Only data a thread collected of
+itself ever crosses threads — never a live pointer into another thread's frames.
 
-`Thread.getStackTrace()` on another thread uses this: `getStackTrace0` drives the
-target to a safepoint, then turns the collected frames into `StackTraceElement`s
-through the same backtrace path as `fillInStackTrace`. The current thread collects
-directly. The same registry + flag are the foundation a future stop-the-world GC
-would use to pause all threads for root scanning.
+**The two states of a thread.** Every thread that runs Java is known to the
+*world*, the registry of such threads, as either
 
-## 12. Known boundaries
+- **running**: it interprets bytecode or runs VM code, and may use the heap; or
+- **safe**: it is blocked, or waits for the world to start. It stays away from the
+  heap, and has put its *roots* on file — every reference it holds: in its frames,
+  its temporary root scopes, the local references of its native code, its pending
+  exception, its `Thread` object.
 
-- **Dumping a *blocked* thread.** The safepoint (§11) pauses threads that are
-  *running* the interpreter. A thread blocked in a native (`Object.wait`, `park`,
-  `sleep`) never reaches the poll, so a dump of it times out and yields an empty
-  trace. `Thread.getAllStackTraces` / `dumpThreads` (all-thread enumeration) are
-  likewise not wired up yet. Dumping running threads and the current thread works.
+A thread only ever changes its own state. It becomes safe before it blocks —
+`sleep`, `park`, `Object.wait`, waiting to enter a monitor or for a class another
+thread is initializing, a read or a write that may not return — and running again
+once that is over. A blocked thread never reaches a poll, and it does not have to:
+it is safe where it is. If it comes back while the world is stopped, it waits for
+the world to start before it runs again.
+
+**Stopping the world.** `safepoint::stop_the_world()` raises every thread's flag
+and waits until none is running: the running ones reach a poll, put their roots on
+file and become safe; the blocked ones are safe already. It returns the roots of
+them all, and the world starts again when what it returned is dropped. One stop
+happens at a time. A thread is known to the world from before it exists — its
+parent announces it in `Thread.start()`, with its `Thread` object as its root, so
+the object survives until the thread itself is up — until it ends.
+
+`System.gc()` (`Runtime.gc()`) stops the world and starts it again. There is no
+collector yet to run in between; this is the half of a collection that the rest of
+the VM has to get right first.
+
+**Stack traces.** `Thread.getStackTrace()` on another thread raises that thread's
+flag only. The target reaches the poll, **collects its own stack**, hands the
+owned frame data to the dumper via a mutex, and stays safe until the dumper has
+taken it; `getStackTrace0` then turns the frames into `StackTraceElement`s through
+the same backtrace path as `fillInStackTrace`. The dumper is safe while it waits.
+The current thread collects directly.
+
+## 12. Writing VM code that can be stopped
+
+A stop of the world only works if every thread either gets to a poll or is safe.
+VM code keeps that true by four rules:
+
+1. **Whatever may block goes in `safepoint::blocking(|| ...)`**: a read from a
+   pipe, a sleep, a join. Whatever waits on a condition variable uses
+   `safepoint::wait` or `wait_for`. A thread that blocks while running keeps the
+   world from ever stopping.
+2. **A lock whose holder may run Java while holding it is taken with
+   `safepoint::lock`** (`lock_reentrant` for the class initialization lock). Its
+   holder can be stopped at a poll with the lock still held; a thread that waited
+   for the lock while running would then wait forever, and so would the stop. A
+   lock that is only ever held for a moment, with no Java, no blocking and no wait
+   inside, is taken as it is.
+3. **A safe thread stays away from the heap and runs no Java.** What goes in
+   `blocking` is host work only: copy what it needs out of the heap before, and
+   put its results in after. `RandomAccessFile.readBytes0` reads into a buffer of
+   its own and fills the array afterwards for this reason. The interpreter asserts,
+   in debug builds, that the thread it runs on is not safe.
+4. **No lock that whoever stops the world may need is held across any of the
+   above** — a guard on an entry of the heap above all. Take such a guard, use it,
+   and drop it before calling into Java or blocking.
+
+A native method of the VM's own runs as *running* unless it says otherwise, so a
+new native that can block needs rule 1. `StopTheWorldExample` blocks a thread in
+each way the VM knows and stops the world over them; a new way to block belongs
+there too.
+
+## 13. Known boundaries
+
+- **Dumping a *blocked* thread.** A stack dump (§11) needs its target to reach a
+  poll. A thread blocked in a native (`Object.wait`, `park`, `sleep`) never does,
+  so a dump of it times out and yields an empty trace: it is safe, but its roots
+  are on file, not its stack. `Thread.getAllStackTraces` / `dumpThreads`
+  (all-thread enumeration) are likewise not wired up yet. Dumping running threads
+  and the current thread works.
+- **Third-party native code runs as *running*.** A native from a loaded library
+  that blocks, or computes for long without calling back into Java, delays a stop
+  of the world until it returns. So do reads and writes through an NIO file
+  channel on Windows, whose natives are not in a `blocking` yet.
 - **Parallel streams / `ForkJoinPool`** are *correct* (atomic CAS fixed the
   coordination) but too slow to run reliably under interpretation — the pool
   over-provisions one busy-spinning worker per core. The `should_support_java_streams`

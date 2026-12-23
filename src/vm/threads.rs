@@ -1,5 +1,6 @@
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::safepoint;
 use dashmap::DashMap;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -116,7 +117,8 @@ pub(crate) fn join_all_non_daemon() {
             break;
         }
         for handle in handles {
-            if let Err(panic) = handle.join() {
+            // the threads waited for are still running Java, and may stop the world meanwhile
+            if let Err(panic) = safepoint::blocking(|| handle.join()) {
                 error!("a non-daemon thread terminated by panicking: {panic:?}");
             }
         }

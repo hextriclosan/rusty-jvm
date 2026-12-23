@@ -179,11 +179,13 @@ The shared runtime (`HEAP`, `CLASSES`, `METHOD_AREA`) was already behind concurr
 and per-class init locks, so the main correctness addition for lock-free code is a genuinely
 atomic compare-and-swap (read-compare-write under a single entry lock).
 
-Pausing a thread to read its stack (`Thread.getStackTrace`, and later stop-the-world GC) uses a
-**cooperative safepoint** — the interpreter polls a per-thread flag and stops itself — rather than
-OS-level thread suspension. Cooperative polling keeps the mechanism portable and lets a paused
-thread read its *own* frames (so no thread ever touches another's live stack), at the cost of not
-being able to pause a thread blocked in a native. Full details are in [threading.md](threading.md).
+Pausing a thread to read its stack (`Thread.getStackTrace`), and pausing all of them to stop the
+world for a garbage collection, uses a **cooperative safepoint** — the interpreter polls a
+per-thread flag and stops itself — rather than OS-level thread suspension. Cooperative polling
+keeps the mechanism portable and lets a paused thread read its *own* frames and collect its own
+roots (so no thread ever touches another's live stack). A thread blocked in a native never polls;
+it declares itself *safe* before it blocks instead, with its roots on file, and is not waited
+for. Full details are in [threading.md](threading.md).
 
 [jvms-2.6.2]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-2.html#jvms-2.6.2
 [jvms-4]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html

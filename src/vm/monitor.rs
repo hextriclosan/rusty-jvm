@@ -11,6 +11,11 @@
 //! the wait set (threads in `Object.wait`): notifications are counted in `to_wake`, and every waiter
 //! re-checks its condition on wake, so a broadcast that also disturbs the entry set is merely
 //! inefficient, never incorrect. Spurious wakeups are permitted by the `Object.wait` contract.
+//!
+//! A thread that waits here, to enter a monitor or in `Object.wait`, waits with [`safepoint::wait`]:
+//! it may wait for as long as another thread runs Java, which must not keep the world from
+//! stopping. The lock on a monitor's state itself is only ever held for a moment, and never across
+//! such a wait, so it is taken as it is.
 
 use crate::vm::error::Result;
 use crate::vm::exception::pending_helpers::{
@@ -18,6 +23,7 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::safepoint;
 use crate::vm::threads::{self, thread_status};
 use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
@@ -98,7 +104,7 @@ pub(crate) fn enter(obj_ref: i32) {
         threads::set_current_thread_status(thread_status::BLOCKED);
     }
     while s.owner.is_some() && s.owner != Some(tid) {
-        m.cv.wait(&mut s);
+        safepoint::wait(&m.cv, &mut s);
     }
     if s.owner == Some(tid) {
         s.count += 1;
@@ -202,14 +208,14 @@ pub(crate) fn wait(obj_ref: i32, timeout_millis: i64) -> Result<()> {
         }
         match deadline {
             None => {
-                m.cv.wait(&mut s);
+                safepoint::wait(&m.cv, &mut s);
             }
             Some(dl) => {
                 let now = Instant::now();
                 if now >= dl {
                     break;
                 }
-                if m.cv.wait_for(&mut s, dl - now).timed_out() && s.to_wake == 0 {
+                if safepoint::wait_for(&m.cv, &mut s, dl - now).timed_out() && s.to_wake == 0 {
                     break;
                 }
             }
@@ -227,7 +233,7 @@ pub(crate) fn wait(obj_ref: i32, timeout_millis: i64) -> Result<()> {
         threads::set_current_thread_status(thread_status::BLOCKED);
     }
     while s.owner.is_some() && s.owner != Some(tid) {
-        m.cv.wait(&mut s);
+        safepoint::wait(&m.cv, &mut s);
     }
     s.owner = Some(tid);
     s.count = saved_count;
@@ -307,7 +313,7 @@ pub(crate) fn wake_all_on_exit(obj_ref: i32) {
     let tid = std::thread::current().id();
     let mut s = m.state.lock();
     while s.owner.is_some() && s.owner != Some(tid) {
-        m.cv.wait(&mut s);
+        safepoint::wait(&m.cv, &mut s);
     }
     s.owner = Some(tid);
     s.count = 1;

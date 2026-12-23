@@ -261,9 +261,10 @@ impl JavaThread {
     pub(crate) fn set_current_thread(thread_ref: i32) {
         JAVA_THREAD.with(|t| {
             t.current_thread.set(Some(thread_ref));
-            // Publish this thread's safepoint under its identity so it can be targeted for a stack dump.
-            safepoint::register(thread_ref, Arc::clone(&t.safepoint));
         });
+        // The world knows the thread by its identity from here on: as the target of a stack dump,
+        // and as the holder of its `Thread` object.
+        safepoint::bind(thread_ref);
     }
 
     /// Returns the calling thread's `ScopedValue` cache, or `0` (null) if it has none.
@@ -297,7 +298,6 @@ impl JavaThread {
     ///
     /// Read by the calling thread about itself, the same way a thread collects its own stack at a
     /// safepoint rather than having another thread reach into it.
-    #[allow(dead_code)] // consumed by the root scan added in a later step
     pub(crate) fn temp_root_refs() -> Vec<i32> {
         JAVA_THREAD.with(|t| {
             t.temp_roots
@@ -307,6 +307,31 @@ impl JavaThread {
                 .map(|slot| slot.value())
                 .collect()
         })
+    }
+
+    /// Every object the calling thread keeps alive by itself, its roots: what its frames hold, in
+    /// every segment of its stack, what its temporary root scopes and the local references of its
+    /// native code hold, its pending exception, its `java.lang.Thread` and its `ScopedValue` cache.
+    ///
+    /// A thread puts these on file when it stops at a safepoint, for whoever stopped it to start
+    /// from. Like its stack, it collects them of itself: nothing reaches into another thread.
+    pub(crate) fn roots() -> Vec<i32> {
+        let mut roots = Self::temp_root_refs();
+        JAVA_THREAD.with(|t| {
+            for &segment in t.stack_frames.borrow().iter() {
+                // SAFETY: as in `with_frames`: every pointer is to a live `StackFrames` that an
+                // `Engine::execute` on the call stack owns, and nothing changes any of them while
+                // the thread is here, collecting.
+                let frames = unsafe { &*segment };
+                roots.extend(frames.iter().flat_map(StackFrame::roots));
+            }
+            roots.extend(t.jni_locals.borrow().targets());
+            roots.extend(t.exception_pending.get());
+            roots.extend(t.current_thread.get());
+            roots.push(t.scoped_value_cache.get());
+        });
+        roots.retain(|reference| *reference != 0);
+        roots
     }
 
     /// Runs `f` on the local references of the calling thread. `f` must not come back here, and so

@@ -3746,6 +3746,26 @@ fn should_capture_current_thread_stack_trace() {
 }
 
 #[test]
+fn should_stop_the_world_under_running_and_blocked_threads() {
+    // System.gc() stops the world: every thread that runs Java stops at a safepoint. Threads that
+    // keep running get there by themselves, and go on with their work intact. Threads that are
+    // blocked never get there, in a read of the standard input, which stays open and silent here,
+    // in sleep, wait and park, waiting for a monitor or for a class another thread is initializing,
+    // and count as stopped where they are. A VM that waited for any of them would never finish.
+    // Output matches the reference JVM.
+    let output = utils::get_output_with_idle_stdin(
+        &["samples.concurrency.threads.StopTheWorldExample"],
+        Duration::from_secs(300),
+    );
+    assert_eq!(
+        output,
+        "stopped the world 50 times while 4 threads ran, and their sums are whole: [true, true, true, true]\n\
+         stopped the world five times with threads blocked in read, sleep, wait and park, on a monitor and on a class being initialized: true\n\
+         and they went on afterwards: [interrupted, notified, unparked, entered, initialized 42, used 42]\n"
+    );
+}
+
+#[test]
 fn should_capture_another_thread_stack_trace_via_safepoint() {
     // main dumps a *running* worker's stack with worker.getStackTrace(). This drives the worker to
     // a cooperative safepoint (the interpreter polls each iteration), where it snapshots its own

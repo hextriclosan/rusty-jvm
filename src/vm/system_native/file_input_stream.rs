@@ -3,6 +3,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_file_not_found_exception, set_pending_io_exception,
 };
 use crate::vm::heap::heap::HEAP;
+use crate::vm::safepoint;
 use crate::vm::system_native::platform_file::Mode::FileInputStream;
 use crate::vm::system_native::platform_file::{get_by_raw_id, length, PlatformFile};
 use crate::vm::system_native::string::get_utf8_string_by_ref;
@@ -105,7 +106,7 @@ pub(crate) fn read_bytes(obj_ref: i32, bytes_ref: i32, off: i32, len: i32) -> Re
     }
 
     let mut buffer = vec![0u8; len as usize];
-    let read_bytes = match file.read(&mut buffer) {
+    let read_bytes = match safepoint::blocking(|| file.read(&mut buffer)) {
         Ok(n) => n,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
@@ -132,7 +133,7 @@ pub(crate) fn read0(obj_ref: i32) -> Result<i32> {
         return Ok(0);
     };
     let mut buffer = [0u8; 1];
-    let read_bytes = match file.read(&mut buffer) {
+    let read_bytes = match safepoint::blocking(|| file.read(&mut buffer)) {
         Ok(n) => n,
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;

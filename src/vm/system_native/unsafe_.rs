@@ -6,6 +6,7 @@ use crate::vm::helper::{i64_to_vec, klass, vec_to_i64};
 use crate::vm::method_area::java_class::InnerState::Initialized;
 use crate::vm::method_area::java_class::STATIC_FIELDS_START;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::safepoint;
 use crate::vm::system_native::object_offset::offset_utils::{
     declared_field_offset_by_refs, object_field_offset_by_names, static_field_offset_by_names,
     DeclaredField,
@@ -834,7 +835,7 @@ pub(crate) fn ensure_class_initialized0(_this: i32, class_ref: i32) -> Result<()
 /// `jdk.internal.misc.Unsafe.shouldBeInitialized0(Ljava/lang/Class;)Z`
 pub(crate) fn should_be_initialized0(_this: i32, class_ref: i32) -> Result<bool> {
     let klass = klass(class_ref)?;
-    let guard = klass.static_fields_init_state().lock();
+    let guard = safepoint::lock_reentrant(klass.static_fields_init_state());
     Ok(guard.get_inner_state() != Initialized)
 }
 
@@ -999,9 +1000,9 @@ pub(crate) fn copy_swap_memory0(
 pub(crate) fn park(_this: i32, is_absolute: bool, time: i64) -> Result<()> {
     if !is_absolute {
         if time == 0 {
-            std::thread::park();
+            safepoint::blocking(std::thread::park);
         } else {
-            std::thread::park_timeout(Duration::from_nanos(time as u64));
+            safepoint::blocking(|| std::thread::park_timeout(Duration::from_nanos(time as u64)));
         }
     } else {
         let now_millis = SystemTime::now()
@@ -1010,9 +1011,8 @@ pub(crate) fn park(_this: i32, is_absolute: bool, time: i64) -> Result<()> {
             .unwrap_or(0);
         let deadline_millis = time.max(0) as u128;
         if deadline_millis > now_millis {
-            std::thread::park_timeout(Duration::from_millis(
-                (deadline_millis - now_millis) as u64,
-            ));
+            let timeout = Duration::from_millis((deadline_millis - now_millis) as u64);
+            safepoint::blocking(|| std::thread::park_timeout(timeout));
         }
     }
     Ok(())
