@@ -245,8 +245,9 @@ lives in a `thread_local!` `JavaThread`, while shared state (`HEAP`, `CLASSES`,
 monitors back `synchronized`/`wait`/`notify`/`join`; interrupts, `sleep`,
 `LockSupport`, atomic `Unsafe` CAS, `ThreadLocal`, and `Thread.getState()` are all
 implemented. A cooperative safepoint (polled by the interpreter loop) lets one
-thread pause another to snapshot its stack for `Thread.getStackTrace()` — the same
-primitive a future stop-the-world GC would use to pause threads for root scanning.
+thread pause another to snapshot its stack for `Thread.getStackTrace()`, and lets
+it stop the world: every thread stops and puts its roots on file, which is what a
+garbage collection starts from.
 
 See [threading.md](threading.md) for the full design.
 

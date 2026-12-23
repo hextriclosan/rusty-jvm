@@ -3,6 +3,7 @@
 ## What's Changed
 * `-Xmx` sets the maximum heap size, which `Runtime.maxMemory()` reports. The first part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * JNI local, global and weak global references: `NewLocalRef`, `NewGlobalRef`, `NewWeakGlobalRef` and their `Delete` counterparts, `PushLocalFrame`, `PopLocalFrame`, `EnsureLocalCapacity` and `GetObjectRefType`. The second part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+* `System.gc()` stops every thread at a safepoint and starts them again, whether they run or are blocked in `sleep`, `wait`, `park`, a read or a write; nothing is collected yet. The third part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 
 
 # 0.6.0

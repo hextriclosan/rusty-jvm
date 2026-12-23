@@ -99,7 +99,7 @@ pub(crate) fn sleep_nanos0(nanos: i64) -> Result<()> {
         if remaining.is_zero() {
             break Ok(());
         }
-        std::thread::park_timeout(remaining);
+        safepoint::blocking(|| std::thread::park_timeout(remaining));
     };
     threads::set_current_thread_status(threads::thread_status::RUNNABLE);
     result
@@ -189,8 +189,13 @@ pub(crate) fn start0(this: i32) -> Result<()> {
     // returns and a second start() is rejected (Thread.start checks threadStatus != 0).
     threads::set_thread_status(this, threads::thread_status::RUNNABLE);
 
+    // Known to the world before it exists, so that the world keeps its `Thread` object for it: the
+    // code that started it may well drop its own reference before the thread gets to run.
+    let announced = safepoint::announce(this);
     let thread_ref = this;
-    let handle = thread_stack::spawn(stack_size, move || run_thread(thread_ref)).map_err(|e| {
+    let spawned = thread_stack::spawn(stack_size, move || run_thread(thread_ref, announced));
+    let handle = spawned.map_err(|e| {
+        safepoint::forget(announced);
         // Roll back the "started" markers so a thread that never launched is left back in NEW:
         // eetop cleared so isAlive() is false, and threadStatus reset so getState() reads NEW and
         // Thread.start() can be retried (it rejects threadStatus != 0).
@@ -210,7 +215,8 @@ pub(crate) fn start0(this: i32) -> Result<()> {
 
 /// Body executed on the freshly-spawned OS thread: bind its identity, run `Thread.run()`
 /// (virtually), dispatch any uncaught exception, then mark the thread terminated.
-fn run_thread(this: i32) {
+fn run_thread(this: i32, announced: u64) {
+    let _attached = safepoint::attach(Some(announced));
     JavaThread::set_current_thread(this);
 
     match invoke_run(this) {
@@ -240,7 +246,6 @@ fn run_thread(this: i32) {
     // and isAlive() is now false (eetop cleared above), so a notify lets them observe termination.
     crate::vm::monitor::wake_all_on_exit(this);
     threads::unregister_parker(this);
-    safepoint::unregister(this);
 }
 
 /// Resolves `run:()V` on the thread object's actual class (virtual dispatch, honoring subclass

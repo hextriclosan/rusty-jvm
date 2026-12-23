@@ -2,8 +2,10 @@
 use assert_cmd::{cargo_bin, cargo_bin_cmd, Command};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 use std::{env, fs, iter};
 use tempfile::TempDir;
 
@@ -421,6 +423,44 @@ pub fn assert_file_with_args(
         content, expected_file_content,
         "File content does not match"
     );
+}
+
+/// The standard output of the VM running with `args` and a standard input that stays open and
+/// never has anything to read, like a terminal nobody types at. A VM still running after `timeout`
+/// is killed, and the test fails.
+pub fn get_output_with_idle_stdin(args: &[&str], timeout: Duration) -> String {
+    let mut child = std::process::Command::new(cargo_bin!("rusty-jvm"))
+        .current_dir(TEST_PATH.as_path())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("Failed to execute process");
+    // kept open, and never written to, until the VM is gone
+    let _stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().expect("the standard output is piped");
+    let reader = std::thread::spawn(move || {
+        let mut output = String::new();
+        stdout
+            .read_to_string(&mut output)
+            .expect("Failed to read the standard output");
+        output
+    });
+
+    let start = Instant::now();
+    while child.try_wait().expect("Failed to wait").is_none() {
+        if start.elapsed() > timeout {
+            child.kill().expect("Failed to kill the VM");
+            child.wait().expect("Failed to wait");
+            let output = reader.join().expect("the reader does not panic");
+            panic!("the VM was still running after {timeout:?}, having printed:\n{output}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    reader
+        .join()
+        .expect("the reader does not panic")
+        .replace("\r\n", "\n") // normalize line endings for windows
 }
 
 fn get_command(arguments: &[&str], envs: HashMap<String, String>) -> Command {

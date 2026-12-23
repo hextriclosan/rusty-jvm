@@ -14,6 +14,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_illegal_argument_exception, set_pending_io_exception,
 };
 use crate::vm::heap::heap::HEAP;
+use crate::vm::safepoint;
 use crate::vm::system_native::platform_file::Mode::RandomAccessFile;
 use crate::vm::system_native::platform_file::{get_by_raw_id, length};
 #[cfg(unix)]
@@ -64,7 +65,7 @@ pub(crate) fn write0(obj_ref: i32, byte: i32) -> Result<()> {
     let Some(mut file) = get_by_raw_id(obj_ref, RandomAccessFile)? else {
         return Ok(());
     };
-    if let Err(error) = file.write_all(&[byte as u8]) {
+    if let Err(error) = safepoint::blocking(|| file.write_all(&[byte as u8])) {
         set_pending_io_exception(&error.to_string())?;
     }
     Ok(())
@@ -75,7 +76,7 @@ pub(crate) fn read0(obj_ref: i32) -> Result<i32> {
         return Ok(-1);
     };
     let mut byte = [0u8; 1];
-    match file.read(&mut byte) {
+    match safepoint::blocking(|| file.read(&mut byte)) {
         Ok(0) => Ok(-1),
         Ok(_) => Ok(byte[0] as i32),
         Err(error) => {
@@ -108,9 +109,11 @@ pub(crate) fn write_bytes0(obj_ref: i32, bytes_ref: i32, offset: i32, len: i32) 
         return Ok(());
     };
 
-    let input_array = HEAP.get_entire_raw_data(bytes_ref)?;
-    let input = &input_array[offset as usize..(offset + len) as usize];
-    file.write_all(input)?;
+    // Copied out of the array first: the write may block, and the array is not to be held on to
+    // by a thread that is blocked.
+    let input =
+        HEAP.get_entire_raw_data(bytes_ref)?[offset as usize..(offset + len) as usize].to_vec();
+    safepoint::blocking(|| file.write_all(&input))?;
 
     Ok(())
 }
@@ -129,13 +132,18 @@ pub(crate) fn read_bytes0(obj_ref: i32, bytes_ref: i32, offset: i32, len: i32) -
         return Ok(-1);
     };
 
-    let mut input_array = HEAP.get_entire_raw_data_mut(bytes_ref)?;
-    let input = &mut input_array[offset as usize..(offset + len) as usize];
-    let read = file.read(input);
+    // Read into a buffer of the VM's own, and put into the array after: the read may block, and
+    // the array is not to be held on to by a thread that is blocked.
+    let mut input = vec![0u8; len as usize];
+    let read = safepoint::blocking(|| file.read(&mut input));
 
     match read {
         Ok(n) if n == 0 => Ok(-1),
-        Ok(n) => Ok(n as i32),
+        Ok(n) => {
+            let mut array = HEAP.get_entire_raw_data_mut(bytes_ref)?;
+            array[offset as usize..offset as usize + n].copy_from_slice(&input[..n]);
+            Ok(n as i32)
+        }
         Err(e) => {
             set_pending_io_exception(&e.to_string())?;
             Ok(-1)

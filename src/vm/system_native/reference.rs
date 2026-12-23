@@ -1,5 +1,6 @@
 use crate::vm::error::Result;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::safepoint;
 
 const REFERENCE: &str = "java/lang/ref/Reference";
 const REFERENT: &str = "referent";
@@ -38,6 +39,6 @@ pub(crate) fn refers_to0(this: i32, o: i32) -> Result<bool> {
 /// "block until a reference is pending" contract. It is a daemon, so this never delays VM shutdown.
 pub(crate) fn wait_for_reference_pending_list() -> Result<()> {
     loop {
-        std::thread::park();
+        safepoint::blocking(std::thread::park);
     }
 }

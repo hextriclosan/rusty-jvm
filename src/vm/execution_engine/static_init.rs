@@ -8,6 +8,7 @@ use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::{InnerState, JavaClass};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
+use crate::vm::safepoint;
 use crate::vm::stack::stack_value::{StackValue, StackValueKind};
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use jclassmodel::ConstantValue;
@@ -37,7 +38,9 @@ impl StaticInit {
         // failed initializer's own exception, which may well use the class from another thread,
         // and that thread must then find the class erroneous rather than wait for this one.
         let failure = {
-            let guard = java_class.static_fields_init_state().lock();
+            // Held for as long as the initializer runs, which is Java: a thread that waits here
+            // for another one to finish initializing the class waits safe.
+            let guard = safepoint::lock_reentrant(java_class.static_fields_init_state());
             match guard.get_inner_state() {
                 InnerState::Initialized => return Ok(()), // already initialized, nothing to do
                 InnerState::Initializing => {
@@ -73,9 +76,7 @@ impl StaticInit {
         // are told, whether its own initializer threw or its superclass's did (JVMS §5.5, step 7)
         if let Some(throwable_ref) = failure.throwable_ref() {
             let description = Self::describe_failure(throwable_ref);
-            java_class
-                .static_fields_init_state()
-                .lock()
+            safepoint::lock_reentrant(java_class.static_fields_init_state())
                 .set_failure(description);
         }
         Err(Self::initialization_failure(java_class, failure)?)

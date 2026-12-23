@@ -495,13 +495,20 @@ impl StackFrame {
     ///
     /// Only slots the interpreter tagged are reported, so an `int` that happens to equal a live
     /// reference is not mistaken for one.
-    #[allow(dead_code)] // consumed by the root scan added in a later step
     pub(crate) fn ref_slots(&self) -> impl Iterator<Item = i32> + '_ {
         self.locals
             .iter()
             .chain(self.operand_stack.iter())
             .filter(|slot| slot.is_ref())
             .map(|slot| slot.value())
+    }
+
+    /// Every object this frame keeps alive: the ones its slots refer to, and the ones it holds
+    /// the monitor of, which no slot has to refer to for as long as the monitor is held.
+    pub(crate) fn roots(&self) -> impl Iterator<Item = i32> + '_ {
+        self.ref_slots()
+            .chain(self.held_monitor)
+            .chain(self.entered_monitors.iter().copied())
     }
 
     pub fn line_numbers(&self) -> &BTreeMap<u16, u16> {

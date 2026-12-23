@@ -10,6 +10,7 @@ use crate::vm::execution_engine::{
 };
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::safepoint;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
 use tracing::{span, trace, Level};
@@ -68,6 +69,10 @@ impl Engine {
         // bounds time-to-safepoint to a few microseconds while keeping the hot loop's overhead to a
         // register increment, not an atomic load, on every instruction.
         let safepoint = JavaThread::safepoint();
+        debug_assert!(
+            !safepoint::is_safe(),
+            "a thread that is safe runs Java, which only a running one may"
+        );
         let mut poll_counter: u32 = 0;
         let mut last_value = vec![];
         while !stack_frames.is_empty() {

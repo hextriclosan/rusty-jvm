@@ -3,6 +3,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_file_not_found_exception, set_pending_io_exception,
 };
 use crate::vm::heap::heap::HEAP;
+use crate::vm::safepoint;
 use crate::vm::system_native::platform_file::Mode::FileOutputStream;
 use crate::vm::system_native::platform_file::{get_by_raw_id, PlatformFile};
 use crate::vm::system_native::string::get_utf8_string_by_ref;
@@ -43,7 +44,7 @@ pub(crate) fn write(obj_ref: i32, byte: i32, _append: bool) -> Result<()> {
         return Ok(());
     };
 
-    if let Err(e) = file.write_all(&[byte as u8]) {
+    if let Err(e) = safepoint::blocking(|| file.write_all(&[byte as u8])) {
         set_pending_io_exception(&e.to_string())?;
     }
 
@@ -68,7 +69,7 @@ pub(crate) fn write_bytes(
         vec.push(raw[i as usize][0] as i8 as u8);
     }
 
-    if let Err(e) = file.write_all(&vec) {
+    if let Err(e) = safepoint::blocking(|| file.write_all(&vec)) {
         set_pending_io_exception(&e.to_string())?;
     };
 

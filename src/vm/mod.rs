@@ -85,6 +85,8 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
 
 /// Runs the program on Java's main thread, from starting the VM up to shutting it down.
 fn run_main(arguments: &Arguments) -> Result<()> {
+    // it runs Java from here on, and can be stopped with the rest of the world
+    let _attached = safepoint::attach(None);
     let entry_point = arguments.entry_point();
     let result = (|| -> Result<()> {
         prelude()?;
