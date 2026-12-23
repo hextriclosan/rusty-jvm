@@ -23,6 +23,7 @@ mod object_operations_demo;
 mod object_ref_type_demo;
 mod primitive_array_critical_demo;
 mod primitive_array_region_bounds_demo;
+mod references_demo;
 mod reflected_fields_demo;
 mod reflected_methods_demo;
 mod register_natives_demo;

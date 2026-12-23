@@ -1,6 +1,7 @@
 use crate::vm::error::ErrorKind::JniExceptionAlreadyPending;
 use crate::vm::error::{Error, Result};
 use crate::vm::jni::jni_env::jni_native_interface;
+use crate::vm::jni::local_frames::LocalFrames;
 use crate::vm::safepoint::{self, Safepoint};
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
@@ -67,6 +68,8 @@ pub(crate) struct JavaThread {
     /// Whether a `StackOverflowError` is being raised on this thread: the frames and runs that
     /// takes are let past the limits, or raising it would overflow in turn, forever.
     raising_stack_overflow: Cell<bool>,
+    /// The local references native code holds on this thread. See [`LocalFrames`].
+    jni_locals: RefCell<LocalFrames>,
 }
 
 thread_local! {
@@ -81,6 +84,7 @@ thread_local! {
         stack_size: Cell::new(0),
         native_stack_limit: Cell::new(0),
         raising_stack_overflow: Cell::new(false),
+        jni_locals: RefCell::new(LocalFrames::new()),
     };
 }
 
@@ -303,6 +307,12 @@ impl JavaThread {
                 .map(|slot| slot.value())
                 .collect()
         })
+    }
+
+    /// Runs `f` on the local references of the calling thread. `f` must not come back here, and so
+    /// must not run Java code, which may call a native method.
+    pub(crate) fn with_jni_locals<R>(f: impl FnOnce(&mut LocalFrames) -> R) -> R {
+        JAVA_THREAD.with(|t| f(&mut t.jni_locals.borrow_mut()))
     }
 
     /// Returns a clone of the calling thread's safepoint. `Engine::execute` grabs it once and polls

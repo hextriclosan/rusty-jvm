@@ -3,6 +3,7 @@
 
 use crate::vm::exception::pending_helpers::set_pending_null_pointer_exception;
 use crate::vm::helper::klass;
+use crate::vm::jni::handles;
 use crate::vm::jni::utils::{set_pending_internal_error, set_pending_no_such_method_error};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
@@ -42,7 +43,7 @@ pub(crate) unsafe extern "system" fn register_natives(
         let _ = set_pending_null_pointer_exception();
         return JNI_ERR;
     }
-    let class = match klass(clazz as i32) {
+    let class = match klass(handles::resolve(clazz)) {
         Ok(class) => class,
         Err(error) => {
             let _ = set_pending_internal_error(&error.to_string());
@@ -176,7 +177,7 @@ pub(crate) unsafe extern "system" fn unregister_natives(_env: *mut JNIEnv, clazz
         let _ = set_pending_null_pointer_exception();
         return JNI_ERR;
     }
-    let class_name = match klass(clazz as i32) {
+    let class_name = match klass(handles::resolve(clazz)) {
         Ok(class) => class.this_class_name().to_owned(),
         Err(error) => {
             let _ = set_pending_internal_error(&error.to_string());

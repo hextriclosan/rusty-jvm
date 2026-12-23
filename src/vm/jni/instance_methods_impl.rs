@@ -1,5 +1,6 @@
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::jni::handles;
 use crate::vm::jni::jni_invoke::jni_invoke;
 use crate::vm::jni::jni_value::JNIValue;
 use crate::vm::jni::utils::{
@@ -59,22 +60,23 @@ pub(super) fn call_method<T: JNIValue>(
     method: &Arc<JavaMethod>,
     arguments: &[StackValueKind],
 ) -> T {
-    if this.is_null() {
+    let this_ref = handles::resolve(this);
+    if this_ref == 0 {
         set_pending_null_receiver_exception();
         return T::default();
     }
     if method.is_never_overridden() {
-        return invoke(this, method, arguments);
+        return invoke(this_ref, method, arguments);
     }
 
     // Perform virtual dispatch: find the concrete implementation in the actual instance's
     // class hierarchy (handles interface methods, abstract methods, and overridden methods).
     let instance_name = HEAP
-        .get_instance_name(this as i32)
+        .get_instance_name(this_ref)
         .expect("Failed to get instance name from reference");
     let name_signature = method.name_signature();
     match lookup::lookup_instance_method(&instance_name, name_signature) {
-        Ok(Some(implementation)) => invoke(this, &implementation, arguments),
+        Ok(Some(implementation)) => invoke(this_ref, &implementation, arguments),
         Ok(None) => {
             set_pending_internal_error(&format!(
                 "Failed to find implementation of {name_signature} for {instance_name}"
@@ -127,19 +129,20 @@ pub(super) fn call_non_virtual_method<T: JNIValue>(
     method: &Arc<JavaMethod>,
     arguments: &[StackValueKind],
 ) -> T {
-    if this.is_null() {
+    let this_ref = handles::resolve(this);
+    if this_ref == 0 {
         set_pending_null_receiver_exception();
         return T::default();
     }
-    invoke(this, method, arguments)
+    invoke(this_ref, method, arguments)
 }
 
-fn invoke<T: JNIValue>(this: jobject, method: &JavaMethod, arguments: &[StackValueKind]) -> T {
+fn invoke<T: JNIValue>(this_ref: i32, method: &JavaMethod, arguments: &[StackValueKind]) -> T {
     let context = format!("{}.{}", method.class_name(), method.name_signature());
     let result = Executor::invoke_non_static_method(
         method.class_name(),
         method.name_signature(),
-        this as i32,
+        this_ref,
         arguments,
     );
     jni_invoke(result, &context)

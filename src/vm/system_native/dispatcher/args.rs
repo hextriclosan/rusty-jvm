@@ -30,10 +30,13 @@ impl ArgStorage {
     }
 }
 
+/// The arguments of a native method as libffi takes them, from `args` as the VM holds them and
+/// their `types`. A reference becomes what `to_reference` makes of it.
 pub(super) fn build_args(
     args: &[i32],
     types: &[TypeDescriptor],
     is_static: bool,
+    to_reference: impl Fn(i32) -> *mut c_void,
 ) -> Vec<ArgStorage> {
     let mut storage = Vec::with_capacity(types.len());
 
@@ -42,8 +45,7 @@ pub(super) fn build_args(
     if !is_static {
         let obj_ref = args[i];
         i += 1;
-        let ptr = obj_ref as usize as *mut c_void;
-        storage.push(ArgStorage::Ptr(ptr));
+        storage.push(ArgStorage::Ptr(to_reference(obj_ref)));
     }
 
     // todo: rework by analogy to StackValue/StackValueKind
@@ -100,8 +102,7 @@ pub(super) fn build_args(
             }
 
             TypeDescriptor::Object(_) | TypeDescriptor::Array(_, _) => {
-                let ptr = args[i] as usize as *mut c_void;
-                storage.push(ArgStorage::Ptr(ptr));
+                storage.push(ArgStorage::Ptr(to_reference(args[i])));
                 i += 1;
             }
 

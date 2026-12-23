@@ -3,6 +3,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass};
+use crate::vm::jni::handles;
 use crate::vm::jni::jni_invoke::jni_invoke_scalar;
 use crate::vm::jni::utils::{
     resolve_method_id, set_pending_from_error, set_pending_illegal_access_exception,
@@ -19,33 +20,34 @@ use jni_sys::{jboolean, jclass, jmethodID, jobject, jobjectRefType, jvalue, JNIE
 use std::ptr::null_mut;
 
 pub(super) extern "system" fn get_object_class(_env: *mut JNIEnv, obj: jobject) -> jclass {
-    if obj.is_null() {
+    let obj_ref = handles::resolve(obj);
+    if obj_ref == 0 {
         set_pending_null_pointer_exception("Object is null");
         return null_mut();
     }
     let instance_name = HEAP
-        .get_instance_name(obj as i32)
+        .get_instance_name(obj_ref)
         .expect("Failed to get instance name from reference");
-    clazz_ref(&instance_name).expect("Failed to get class reference from instance name") as jclass
+    handles::new_local(
+        clazz_ref(&instance_name).expect("Failed to get class reference from instance name"),
+    )
 }
 
+/// Whether the two references are to the same object, or both to none: a weak global reference
+/// whose object is gone is the same as null.
 pub(super) extern "system" fn is_same_object(
     _env: *mut JNIEnv,
     first: jobject,
     second: jobject,
 ) -> jboolean {
-    (first == second) as jboolean
+    (handles::resolve(first) == handles::resolve(second)) as jboolean
 }
 
 pub(super) extern "system" fn get_object_ref_type(
     _env: *mut JNIEnv,
     object: jobject,
 ) -> jobjectRefType {
-    if object.is_null() || HEAP.get_instance_name(object as i32).is_err() {
-        jobjectRefType::JNIInvalidRefType
-    } else {
-        jobjectRefType::JNILocalRefType
-    }
+    handles::ref_type(object)
 }
 
 pub(super) extern "system" fn is_instance_of(
@@ -53,11 +55,12 @@ pub(super) extern "system" fn is_instance_of(
     obj: jobject,
     clazz: jclass,
 ) -> jboolean {
-    if obj.is_null() {
+    let obj_ref = handles::resolve(obj);
+    if obj_ref == 0 {
         return true as jboolean;
     }
 
-    match class_is_instance(clazz as i32, obj as i32) {
+    match class_is_instance(handles::resolve(clazz), obj_ref) {
         Ok(matches) => matches as jboolean,
         Err(error) => {
             set_pending_internal_error(&format!("Failed to check object instance: {error}"));
@@ -67,15 +70,14 @@ pub(super) extern "system" fn is_instance_of(
 }
 
 pub(super) extern "system" fn is_virtual_thread(_env: *mut JNIEnv, thread: jobject) -> jboolean {
-    if thread.is_null() {
+    let thread_ref = handles::resolve(thread);
+    if thread_ref == 0 {
         return false as jboolean;
     }
 
-    match HEAP
-        .get_instance_name(thread as i32)
-        .and_then(|class_name| {
-            InstanceChecker::checkcast(&class_name, "java/lang/BaseVirtualThread")
-        }) {
+    match HEAP.get_instance_name(thread_ref).and_then(|class_name| {
+        InstanceChecker::checkcast(&class_name, "java/lang/BaseVirtualThread")
+    }) {
         Ok(is_virtual) => is_virtual as jboolean,
         Err(error) => {
             set_pending_internal_error(&format!("Failed to inspect thread type: {error}"));
@@ -85,13 +87,14 @@ pub(super) extern "system" fn is_virtual_thread(_env: *mut JNIEnv, thread: jobje
 }
 
 pub(super) extern "system" fn alloc_object(_env: *mut JNIEnv, clazz: jclass) -> jobject {
-    if clazz.is_null() {
+    let class_ref = handles::resolve(clazz);
+    if class_ref == 0 {
         set_pending_null_pointer_exception("Class is null");
         return null_mut();
     }
 
-    match alloc_object_impl(clazz as i32) {
-        Ok(obj_ref) => obj_ref as jobject,
+    match alloc_object_impl(class_ref) {
+        Ok(obj_ref) => handles::new_local(obj_ref),
         Err(error) => {
             set_pending_from_error(&error, "Failed to allocate object");
             null_mut()
@@ -161,9 +164,15 @@ pub(super) fn new_object(
     let result = Executor::invoke_non_static_method(
         constructor.class_name(),
         constructor.name_signature(),
-        obj as i32,
+        handles::resolve(obj),
         arguments,
-    )
-    .map(|_| obj as i32);
-    jni_invoke_scalar(result, &context)
+    );
+    match result {
+        Ok(_) => obj,
+        Err(error) => {
+            // the object is given up, and so is the reference `alloc_object` made to it
+            handles::delete_local(obj);
+            jni_invoke_scalar(Err(error), &context)
+        }
+    }
 }

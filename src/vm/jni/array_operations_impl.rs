@@ -1,5 +1,6 @@
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
+use crate::vm::jni::handles;
 use crate::vm::jni::utils::{
     set_pending_array_index_out_of_bounds_exception,
     set_pending_array_region_out_of_bounds_exception, set_pending_array_store_exception,
@@ -14,7 +15,7 @@ use jni_sys::{
 use std::ffi::c_void;
 
 pub(super) extern "system" fn get_array_length(_env: *mut JNIEnv, input: jarray) -> jint {
-    let array_ref = input as i32;
+    let array_ref = handles::resolve(input);
     if array_ref == 0 {
         set_pending_null_pointer_exception("Array is null");
         return 0;
@@ -29,8 +30,8 @@ pub(super) extern "system" fn new_object_array(
     clazz: jclass,
     init: jobject,
 ) -> jobjectArray {
-    let clazz_ref = clazz as i32;
-    let init_obj_ref = init as i32;
+    let clazz_ref = handles::resolve(clazz);
+    let init_obj_ref = handles::resolve(init);
 
     if clazz_ref == 0 {
         set_pending_null_pointer_exception("Element class is null");
@@ -64,7 +65,7 @@ pub(super) extern "system" fn new_object_array(
         HEAP.create_array_with_values(&type_name, vec![init_obj_ref; len as usize].as_ref())
     };
 
-    arr_ref as jobjectArray
+    handles::new_local(arr_ref)
 }
 
 pub(super) extern "system" fn get_object_array_element(
@@ -72,7 +73,7 @@ pub(super) extern "system" fn get_object_array_element(
     array: jobjectArray,
     index: jsize,
 ) -> jobject {
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     if array_ref == 0 {
         set_pending_null_pointer_exception("Array is null");
         return std::ptr::null_mut();
@@ -87,7 +88,7 @@ pub(super) extern "system" fn get_object_array_element(
     let raw = HEAP
         .get_array_value(array_ref, index)
         .expect("Failed to get array element");
-    raw[0] as jobject
+    handles::new_local(raw[0])
 }
 
 pub(super) extern "system" fn set_object_array_element(
@@ -96,7 +97,7 @@ pub(super) extern "system" fn set_object_array_element(
     index: jsize,
     value: jobject,
 ) {
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     if array_ref == 0 {
         set_pending_null_pointer_exception("Array is null");
         return;
@@ -108,25 +109,26 @@ pub(super) extern "system" fn set_object_array_element(
         return;
     }
 
-    if !value.is_null() {
+    let value_ref = handles::resolve(value);
+    if value_ref != 0 {
         let array_class = HEAP
             .get_instance_name(array_ref)
             .expect("Failed to get array class");
         let element_type = array_class
             .strip_prefix('[')
             .expect("Object array class must start with '['");
-        let storable = InstanceChecker::can_store_in_array(value as i32, element_type)
+        let storable = InstanceChecker::can_store_in_array(value_ref, element_type)
             .expect("Failed to check array element type");
         if !storable {
             let value_class = HEAP
-                .get_instance_name(value as i32)
+                .get_instance_name(value_ref)
                 .expect("Failed to get value class");
             set_pending_array_store_exception(&value_class, &array_class, index);
             return;
         }
     }
 
-    HEAP.set_array_value(array_ref, index, vec![value as i32])
+    HEAP.set_array_value(array_ref, index, vec![value_ref])
         .expect("Failed to set array element");
 }
 
@@ -168,7 +170,7 @@ fn new_primitive_type_array_impl(len: jsize, type_name: &str) -> jarray {
         return std::ptr::null_mut();
     }
 
-    HEAP.create_array(type_name, len) as jarray
+    handles::new_local(HEAP.create_array(type_name, len))
 }
 
 macro_rules! impl_get_array {
@@ -178,7 +180,7 @@ macro_rules! impl_get_array {
             array: $array_ty,
             is_copy: *mut jboolean,
         ) -> *mut $jni_ty {
-            get_primitive_type_array_elements::<$jni_ty>(array as i32, is_copy)
+            get_primitive_type_array_elements::<$jni_ty>(handles::resolve(array), is_copy)
         }
     };
 }
@@ -238,7 +240,7 @@ fn release_primitive_type_array_elements<T>(
     elems: *mut T,
     mode: jint,
 ) {
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     if array_ref == 0 {
         panic!("Invalid array reference"); // OpenJDK crashes here, why we shouldn't
     }
@@ -268,7 +270,7 @@ pub(super) extern "system" fn get_primitive_array_critical(
 ) -> *mut c_void {
     // No GC yet, so this is equivalent to Get<PrimitiveType>ArrayElements
     // TODO(GC): Pin object and disable GC here
-    get_primitive_type_array_elements::<u8>(array as i32, is_copy).cast()
+    get_primitive_type_array_elements::<u8>(handles::resolve(array), is_copy).cast()
 }
 
 pub(super) extern "system" fn release_primitive_array_critical(
@@ -278,7 +280,7 @@ pub(super) extern "system" fn release_primitive_array_critical(
     mode: jint,
 ) {
     // TODO(GC): Unpin object and re-enable GC here
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     let len = HEAP
         .get_entire_raw_data(array_ref)
         .expect("Failed to get critical array length")
@@ -324,7 +326,7 @@ fn set_primitive_type_array_region<T>(
     len: jsize,
     buf: *const T,
 ) {
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     if !validate_array_region(array_ref, start, len) {
         return;
     }
@@ -370,7 +372,7 @@ fn get_primitive_type_array_region<T>(
     len: jsize,
     buf: *mut T,
 ) {
-    let array_ref = array as i32;
+    let array_ref = handles::resolve(array);
     if !validate_array_region(array_ref, start, len) {
         return;
     }

@@ -3,6 +3,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::helper::{clazz_ref, klass};
+use crate::vm::jni::handles;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::lookup;
@@ -50,7 +51,8 @@ fn get_method_id_impl(
 ) -> jmethodID {
     let name_str = from_mutf8_ptr!(name).expect("Failed to convert method name from CESU-8");
     let sig_str = from_mutf8_ptr!(sig).expect("Failed to convert method signature from CESU-8");
-    let declaring_klass = klass(clazz as i32).expect("Failed to get class from reference");
+    let declaring_klass =
+        klass(handles::resolve(clazz)).expect("Failed to get class from reference");
     StaticInit::initialize_java_class(&declaring_klass)
         .expect("Failed to initialize class before getting method ID"); // todo: throw ExceptionInInitializerError here
     let full_signature = format!("{}:{}", name_str, sig_str);
@@ -309,7 +311,7 @@ pub(super) fn resolve_stack_kind_value(
         TypeDescriptor::Float => unsafe { value.f }.into(),
         TypeDescriptor::Double => unsafe { value.d }.into(),
         TypeDescriptor::Object(_) | TypeDescriptor::Array(_, _) => {
-            (unsafe { value.l } as i32).into()
+            handles::resolve(unsafe { value.l }).into()
         }
         TypeDescriptor::Void => panic!("Void type cannot be used as argument"),
     }

@@ -1,6 +1,7 @@
 use crate::from_mutf8_ptr;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::helper::{clazz_ref, klass};
+use crate::vm::jni::handles;
 use crate::vm::jni::jni_value::JNIValue;
 use crate::vm::jni::utils::set_pending_no_such_field_error;
 use crate::vm::method_area::lookup::lookup_for_static_field_by_descriptor;
@@ -21,7 +22,8 @@ pub(super) extern "system" fn get_static_field_id(
     let name_str = from_mutf8_ptr!(name_mutf8).expect("Failed to convert field name from CESU-8");
     let sig_str =
         from_mutf8_ptr!(sig_mutf8).expect("Failed to convert field signature from CESU-8");
-    let requested_class = klass(clazz as i32).expect("Failed to get class from reference");
+    let requested_class =
+        klass(handles::resolve(clazz)).expect("Failed to get class from reference");
     StaticInit::initialize_java_class(&requested_class)
         .expect("Failed to initialize class before getting static field ID");
     let Ok(descriptor) = sig_str.parse::<TypeDescriptor>() else {

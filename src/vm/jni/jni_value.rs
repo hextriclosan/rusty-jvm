@@ -1,9 +1,13 @@
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
+use crate::vm::jni::handles;
 use crate::vm::stack::stack_value::StackValue;
 use jni_sys::{jboolean, jbyte, jchar, jdouble, jfloat, jint, jlong, jobject, jshort, jvalue};
 
 pub trait JNIValue: Default {
+    /// The value for native code, from how the VM holds it. An object comes as a new local
+    /// reference to it.
     fn from_vec(v: &[i32]) -> Self;
+    /// The value as the VM holds it, from native code. A reference comes as the object it is to.
     fn to_vec(&self) -> Vec<i32>;
     /// The value as the variadic calls of `variadic.c` return it. Like HotSpot's `JavaValue`, a
     /// value narrower than `jint` comes widened into `i`, so a method returning a `short` gives
@@ -20,11 +24,11 @@ fn jvalue_with(set: impl FnOnce(&mut jvalue)) -> jvalue {
 
 impl JNIValue for jobject {
     fn from_vec(v: &[i32]) -> Self {
-        v[0] as jobject
+        handles::new_local(v[0])
     }
 
     fn to_vec(&self) -> Vec<i32> {
-        vec![*self as i32]
+        vec![handles::resolve(*self)]
     }
 
     fn to_jvalue(&self) -> jvalue {
