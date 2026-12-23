@@ -2,12 +2,14 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::class_cast::throw_class_cast_exception;
 use crate::vm::exception::common::throw_exception_with_ref;
 use crate::vm::exception::helpers::{
-    throw_illegal_monitor_state_exception, throw_null_pointer_exception,
+    throw_illegal_monitor_state_exception, throw_negative_array_size_exception,
+    throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, push_typed, store_ex_pc};
 use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{argument_length, get_length};
 use crate::vm::method_area::instance_checker::InstanceChecker;
@@ -330,6 +332,7 @@ pub(crate) fn process(
                 method_area.create_instance_with_default_fields(&class_to_invoke_new_for)
             })?;
 
+            gc::make_room(instance_with_default_fields.size())?;
             let instanceref = HEAP.create_instance(instance_with_default_fields);
             stack_frame.push(Slot::Ref(instanceref))?;
 
@@ -357,7 +360,14 @@ pub(crate) fn process(
             };
 
             let length = stack_frame.pop();
+            if length < 0 {
+                trace!(
+                    "NEWARRAY -> atype={atype}, length={length} throws NegativeArraySizeException"
+                );
+                return throw_negative_array_size_exception(length, stack_frames);
+            }
 
+            gc::make_room_for_array(type_name, &[length])?;
             let arrayref = HEAP.create_array(type_name, length);
             stack_frame.push(Slot::Ref(arrayref))?;
 
@@ -384,6 +394,12 @@ pub(crate) fn process(
             } else {
                 format!("[L{class_of_array};")
             };
+            if length < 0 {
+                trace!("ANEWARRAY -> class_of_array={class_of_array}, length={length} throws NegativeArraySizeException");
+                return throw_negative_array_size_exception(length, stack_frames);
+            }
+
+            gc::make_room_for_array(&class_of_array, &[length])?;
             let arrayref = HEAP.create_array(&class_of_array, length);
             stack_frame.push(Slot::Ref(arrayref))?;
 

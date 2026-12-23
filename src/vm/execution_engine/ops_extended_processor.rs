@@ -1,10 +1,12 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::exception::helpers::throw_negative_array_size_exception;
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::ops_comparison_processor::branch1arg;
 use crate::vm::execution_engine::ops_load_processor::handle_load;
 use crate::vm::execution_engine::ops_math_processor::increment;
 use crate::vm::execution_engine::ops_store_processor::handle_store;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::slot::Slot;
@@ -67,7 +69,15 @@ pub(crate) fn process(
                 .into_iter()
                 .rev()
                 .collect::<Vec<_>>();
+            // every length has to be one an array can have, those of the arrays that a length
+            // of zero above them leaves unmade as well
+            if let Some(&length) = dimentions.iter().find(|length| **length < 0) {
+                trace!("MULTIANEWARRAY -> type={class_name}, length={length} throws NegativeArraySizeException");
+                return throw_negative_array_size_exception(length, stack_frames);
+            }
 
+            // for all the arrays at once: either all of them are made, or none
+            gc::make_room_for_array(&class_name, &dimentions)?;
             let root_array_ref = create_n_array(&dimentions, &class_name, 0)?;
             stack_frame.push(Slot::Ref(root_array_ref))?;
 

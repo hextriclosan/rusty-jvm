@@ -28,8 +28,9 @@ The trade-off is that `i32` keys in the heap `DashMap` are not *unforgeable* - a
 can fabricate an integer can produce a seemingly valid reference.
 This is acceptable because the only code that touches the heap is the trusted VM core, not
 untrusted user code.
-When a garbage collector is added, compacting GC will require changing this to indirect handles
-anyway, so the abstraction surface is deliberately kept thin.
+The garbage collector does not move objects, so a reference stays what it is for as long as its
+object lives. A compacting collector would require changing this to indirect handles, so the
+abstraction surface is deliberately kept thin.
 
 ---
 
@@ -73,17 +74,19 @@ not raw `*mut` pointers.
 **Reasoning:**
 Using raw pointers would require `unsafe` throughout the codebase and would make the heap
 vulnerable to use-after-free if any reference were dangling.
-Because `rusty-jvm` does not yet implement a garbage collector, objects live for the entire
-duration of the program; an indirect key-based map is therefore both safe and sufficient.
+An indirect key-based map is safe with a garbage collector as well: a key is never given out
+twice, so a reference that outlives its object by a VM bug finds nothing, not another object.
 
 An `AutoDashMapI32` helper (based on `DashMap`) was chosen over a `Mutex<HashMap>` to allow concurrent read access from multiple
 native-method calls without a global lock.
 The auto-incrementing key (`AutoDashMapI32`) starts at 1 to ensure 0 is permanently reserved
 as the null reference.
 
-When a real GC is introduced, the `i32` keys will naturally evolve into an *object-handle table*
-(as used by, e.g., the JNI local/global reference model), without requiring changes to any code
-that currently holds an `i32` reference.
+The mark and sweep collector ([garbage_collection.md](garbage_collection.md)) takes dead objects
+out of the map and leaves the others under their keys. Should objects ever have to move, the
+`i32` keys would naturally evolve into an *object-handle table* (as used by, e.g., the JNI
+local/global reference model), without requiring changes to any code that currently holds an
+`i32` reference.
 
 ---
 
@@ -171,7 +174,8 @@ an unpark target, so no separate thread-id scheme is required.
 
 Keeping monitors in a side-table keyed by the `i32` reference (see decision #1) mirrors
 HotSpot's lazily-inflated monitors and avoids widening every heap object with lock words;
-because there is no GC yet, the reference key is stable for the object's lifetime. The
+because the collector never moves an object, the reference key is stable for the object's
+lifetime, and the monitor of a dead object goes with it. The
 monitor itself is a reentrant `parking_lot::Mutex` + `Condvar` tracking owner/recursion,
 which gives `synchronized`, `wait`/`notify`, and `join` directly.
 

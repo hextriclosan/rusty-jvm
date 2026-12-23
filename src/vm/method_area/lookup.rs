@@ -178,6 +178,18 @@ pub(crate) fn lookup_and_fill_instance_fields_hierarchy(
     Ok(())
 }
 
+/// What the instance fields of `class_name` take of an instance of it, in bytes: those it
+/// declares and those of every class above it.
+pub(crate) fn lookup_instance_fields_size(class_name: &str) -> Result<u64> {
+    let klass = CLASSES.get(class_name)?;
+    let inherited = match klass.parent().as_ref() {
+        Some(parent_class_name) => lookup_instance_fields_size(parent_class_name)?,
+        None => 0,
+    };
+
+    Ok(inherited + klass.declared_instance_fields_size())
+}
+
 // ── Private helpers ──────────────────────────────────────────────────────────
 
 fn lookup_for_instance_implementation(

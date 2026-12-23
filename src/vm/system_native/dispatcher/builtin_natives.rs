@@ -188,8 +188,14 @@ jni_types! {
 /// drift apart, and the call to `$inner` is type-checked against those tokens.
 /// Reports a failed built-in native to Java. A Java exception that came back uncaught from code
 /// the native called is left pending as it is, for the call site to throw, like an exception the
-/// native raised itself; anything else is the VM's own failure, reported as an `InternalError`.
+/// native raised itself. An allocation of the native's that the heap had no room for is raised
+/// as its `OutOfMemoryError` first. Anything else is the VM's own failure, reported as an
+/// `InternalError`.
 fn set_pending_from_error(error: crate::vm::error::Error) {
+    let error = match error.out_of_memory_message() {
+        Some(message) => crate::vm::gc::out_of_memory_error(message),
+        None => error,
+    };
     match error.throwable_ref() {
         Some(throwable_ref) => {
             if let Err(e) =

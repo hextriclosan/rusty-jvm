@@ -249,6 +249,39 @@ null store: java.lang.NullPointerException
 }
 
 #[test]
+fn should_refuse_arrays_of_impossible_lengths() {
+    // An array of less than no elements is a NegativeArraySizeException that says the length,
+    // whichever of newarray, anewarray, multianewarray and Array.newInstance is asked for it, and
+    // at whatever level of an array of arrays. An array longer than the longest there is, two
+    // elements short of what an int counts, is an OutOfMemoryError whatever room the heap has;
+    // unless an array without elements above it leaves it unmade. Output matches the reference
+    // JVM.
+    assert_success(
+        "samples.arrays.sizes.ArraySizesExample",
+        r#"new int[-1]: java.lang.NegativeArraySizeException: -1
+new long[-7]: java.lang.NegativeArraySizeException: -7
+new String[-5]: java.lang.NegativeArraySizeException: -5
+new int[-2][]: java.lang.NegativeArraySizeException: -2
+new int[3][-1]: java.lang.NegativeArraySizeException: -1
+new int[0][-2]: java.lang.NegativeArraySizeException: -2
+new int[-3][-1][5]: java.lang.NegativeArraySizeException: -3
+Array.newInstance(int.class, -4): java.lang.NegativeArraySizeException: -4
+Array.newInstance(String.class, -9): java.lang.NegativeArraySizeException: -9
+new byte[Integer.MAX_VALUE]: java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+new long[Integer.MAX_VALUE - 1]: java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+new Object[Integer.MAX_VALUE]: java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+new int[Integer.MAX_VALUE][2]: java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+new int[2][Integer.MAX_VALUE]: java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+Array.newInstance(char.class, Integer.MAX_VALUE): java.lang.OutOfMemoryError: Requested array size exceeds VM limit
+new int[0][Integer.MAX_VALUE]: an array of 0
+new int[2][0][Integer.MAX_VALUE]: an array of 2
+new int[0]: an array of 0
+Array.newInstance(int.class, 0): an array of 0
+"#,
+    );
+}
+
+#[test]
 fn should_throw_for_incompatible_array_store() {
     assert_success(
         "samples.arrays.store.ArrayStoreCheck",

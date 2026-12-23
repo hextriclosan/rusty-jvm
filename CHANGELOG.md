@@ -5,6 +5,8 @@
 * JNI local, global and weak global references: `NewLocalRef`, `NewGlobalRef`, `NewWeakGlobalRef` and their `Delete` counterparts, `PushLocalFrame`, `PopLocalFrame`, `EnsureLocalCapacity` and `GetObjectRefType`. The second part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * `System.gc()` stops every thread at a safepoint and starts them again, whether they run or are blocked in `sleep`, `wait`, `park`, a read or a write; nothing is collected yet. The third part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * `System.gc()` collects the garbage: a precise, non-moving mark and sweep collector takes the objects that nothing can reach off the heap, and clears weak global JNI references to them. `-XX:+GCStressAtSafepoints` collects at every safepoint poll, for testing. The fourth part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+* The heap is held to its limit: it is collected when it is full, without `System.gc()` being called, and a program that keeps more than `-Xmx` allows gets an `OutOfMemoryError`. `Runtime.totalMemory()` and `Runtime.freeMemory()` report the heap as it is, and `-Xlog:gc` logs every collection. The fifth part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+* An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 
 

@@ -47,6 +47,22 @@ pub fn throw_arithmetic_exception(message: &str, stack_frames: &mut StackFrames)
     )
 }
 
+/// Throws a `NegativeArraySizeException` that says `length`, as `newarray`, `anewarray` and
+/// `multianewarray` raise for an array of less than no elements (JVMS §6.5); HotSpot's says the
+/// length as well.
+pub fn throw_negative_array_size_exception(
+    length: i32,
+    stack_frames: &mut StackFrames,
+) -> Result<()> {
+    let message_ref = StringPoolHelper::create_string(&length.to_string())?;
+    construct_exception_and_throw(
+        "java/lang/NegativeArraySizeException",
+        "<init>:(Ljava/lang/String;)V",
+        &[StackValueKind::from(message_ref)],
+        stack_frames,
+    )
+}
+
 pub fn check_array_access(
     array_ref: i32,
     index: i32,

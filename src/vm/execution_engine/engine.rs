@@ -95,7 +95,7 @@ impl Engine {
         // starts with a collection, so that whatever its caller holds without rooting it is lost
         // on the spot, not once a thread happens to collect at the wrong moment.
         if gc::stress() {
-            gc::collect()?;
+            gc::collect(gc::Cause::Stress)?;
         }
         while !stack_frames.is_empty() {
             in_flight.release();
@@ -104,9 +104,7 @@ impl Engine {
                 safepoint.poll();
                 // between two instructions every reference of the thread is in a frame or a
                 // temporary root scope, which makes this a place to collect at
-                if gc::stress() {
-                    gc::collect()?;
-                }
+                gc::poll()?;
             }
             // Stamp the instruction's start pc so that, if this opcode raises an implicit
             // NullPointerException, the throwable's backtrace records the faulting bytecode index
@@ -163,10 +161,13 @@ impl Engine {
                 // same way. An empty stack means this segment has just unwound for it itself.
                 // Anything but a Java exception is the VM's own failure and ends the run.
                 //
-                // A call this segment had no stack left for comes back the same way, and is raised
-                // only here, where no borrow of the frames is left to the code that raising it runs.
+                // A call this segment had no stack left for comes back the same way, and so does
+                // an allocation the heap had no room for. Their errors are raised only here, where
+                // no borrow of the frames is left to the code that raising them runs.
                 let error = if error.is_stack_overflow() {
                     thread_stack::stack_overflow_error()
+                } else if let Some(message) = error.out_of_memory_message() {
+                    gc::out_of_memory_error(message)
                 } else {
                     error
                 };

@@ -1,6 +1,9 @@
-//! The most the Java heap may hold: what `-Xmx` sets or, without one, what HotSpot would pick.
-//! `Runtime.maxMemory()` reports it. Nothing holds the heap to it yet: no object is ever taken
-//! off the heap, so a limit on it would only end the programs that outgrow it.
+//! How much the Java heap may hold, in the bytes its objects are measured in
+//! ([`object_size`](crate::vm::heap::object_size)).
+//!
+//! The most it may ever hold is what `-Xmx` sets or, without one, what HotSpot would pick;
+//! `Runtime.maxMemory()` reports it. It starts with room for less, and the collector lets it grow
+//! as the program turns out to need more (`gc`).
 
 use crate::vm::commons::memory_size::parse_memory_size;
 use crate::vm::error::{Error, Result};
@@ -10,6 +13,12 @@ use tracing::warn;
 
 /// The smallest maximum heap HotSpot starts with, refusing a smaller `-Xmx`.
 const MIN_MAX_HEAP_SIZE: u64 = 2 * 1024 * 1024;
+
+/// How much the heap may hold before its first collection, unless the maximum is less. HotSpot
+/// starts with 1/64 of the physical memory. A small object takes some thirty times its size of
+/// the memory of this VM, though, and 8 MB of them a quarter of a gigabyte: it does not let as
+/// much garbage pile up before it looks.
+const INITIAL_HEAP_SIZE: u64 = 8 * 1024 * 1024;
 
 /// What `-Xmx` set the maximum heap size to, `None` without one.
 static XMX: OnceLock<Option<u64>> = OnceLock::new();
@@ -51,6 +60,12 @@ pub(crate) fn max_heap_size() -> u64 {
         Some(Some(size)) => *size,
         _ => *DEFAULT_MAX_HEAP_SIZE,
     }
+}
+
+/// How many bytes the heap may hold as it starts: the capacity `Runtime.totalMemory()` reports
+/// until the first collection.
+pub(crate) fn initial_heap_size() -> u64 {
+    INITIAL_HEAP_SIZE.min(max_heap_size())
 }
 
 /// The size the last `-Xmx` among `jvm_options` asks for, `None` without one.

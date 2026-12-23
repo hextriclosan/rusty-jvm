@@ -9,14 +9,24 @@
 //! long as it lives, and the reference of a dead object is never given to another one. A reference
 //! that outlives its object by a VM bug therefore finds nothing, not a stranger.
 //!
+//! # When it runs
+//!
+//! When the heap is full ([`room`]): the heap has a capacity, which starts small and is set anew
+//! after every collection to twice what survived it, up to the maximum `-Xmx` sets. An object
+//! Java allocates that does not fit within it is made room for by a collection first, and by an
+//! `OutOfMemoryError` if even that leaves none. Besides, it runs when `System.gc()` asks for it,
+//! and all the time under [`stress`].
+//!
 //! # Where a collection may happen
 //!
 //! Only where every reference a thread holds is in a place its roots are listed from: a frame, a
 //! temporary root scope, a JNI reference. That is the case at a poll of the interpreter, between
-//! two instructions, and in a call of `System.gc()`, with the frame of the native method on the
-//! stack; it is where every other thread stops, too. It is *not* the case inside most VM code,
-//! which keeps the reference of what it just made in a local of its own. So allocating does not
-//! collect, and VM code may allocate object after object without rooting the ones before.
+//! two instructions; in an instruction that allocates, before it has made its object; and in a
+//! call of `System.gc()`, with the frame of the native method on the stack. Every other thread
+//! stops at a poll or where it blocks. It is *not* the case inside most VM code, which keeps the
+//! reference of what it just made in a local of its own. So what the VM allocates for itself
+//! never collects and is never refused, and VM code may allocate object after object without
+//! rooting the ones before. If that takes the heap past its capacity, the next poll collects.
 //!
 //! VM code does get to safepoints of its own, though: whenever it runs Java, which polls, and
 //! whenever it blocks or waits for a monitor. What it made up to then is held for it: every
@@ -29,21 +39,28 @@
 //!
 //! # What it does not do yet
 //!
-//! It runs only when asked to, by `System.gc()` or by [`stress`]; the heap has no limit.
 //! `java.lang.ref.Reference` objects hold their referents like any other object does. No class is
 //! ever unloaded, and no interned string is ever dropped.
 
+mod log;
+mod room;
 mod roots;
+
+pub(crate) use room::{make_room, make_room_for_array, out_of_memory_error};
 
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::heap_size::initial_heap_size;
 use crate::vm::heap::java_instance::HeapValue;
 use crate::vm::jni::handles;
+use crate::vm::safepoint::StoppedWorld;
 use crate::vm::{monitor, safepoint};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fmt::{Display, Formatter};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 use tracing::trace;
 
 /// Where a reference the collector follows comes from: for what to say of one that leads nowhere.
@@ -55,6 +72,27 @@ enum Origin {
     Object(i32),
 }
 
+/// Why a collection runs. `-Xlog:gc` names it as HotSpot does, where HotSpot has the like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// `System.gc()` asked for it.
+    SystemGc,
+    /// The heap had no room within its capacity for an object.
+    AllocationFailure,
+    /// `-XX:+GCStressAtSafepoints` is on.
+    Stress,
+}
+
+impl Display for Cause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Cause::SystemGc => "System.gc()",
+            Cause::AllocationFailure => "Allocation Failure",
+            Cause::Stress => "GCStressAtSafepoints",
+        })
+    }
+}
+
 /// What a collection found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Collection {
@@ -62,10 +100,19 @@ pub(crate) struct Collection {
     pub(crate) live: usize,
     /// How many it took off.
     pub(crate) freed: usize,
+    /// What the objects on the heap took of it before, in bytes.
+    pub(crate) used_before: u64,
+    /// What those it left take of it.
+    pub(crate) used: u64,
+    /// How many bytes the heap may hold before the next collection.
+    pub(crate) capacity: u64,
 }
 
 /// Whether `-XX:+GCStressAtSafepoints` is on.
 static STRESS: AtomicBool = AtomicBool::new(false);
+
+/// How many collections there have been.
+static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Where the fields of a reference type are in the instances of each class, by the id of the
 /// class, as [`JavaInstance::reference_fields`] tells it. A class has its fields for good, so
@@ -75,9 +122,18 @@ static STRESS: AtomicBool = AtomicBool::new(false);
 type Layouts = HashMap<usize, Arc<[(usize, usize)]>>;
 static LAYOUTS: LazyLock<Mutex<Layouts>> = LazyLock::new(Mutex::default);
 
-/// Reads the options of the collector from `advanced_jvm_options`, those after `-XX:`. The last
-/// of a kind counts, as on HotSpot.
-pub(crate) fn init(advanced_jvm_options: &[String]) {
+/// Sets the collector up as the VM starts: gives the heap the capacity it starts with, and reads
+/// the options of the collector, `-Xlog:gc` among `jvm_options`, those after `-X`, and
+/// `-XX:±GCStressAtSafepoints` among `advanced_jvm_options`, those after `-XX:`.
+pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) {
+    HEAP.set_capacity(initial_heap_size());
+    log::init(jvm_options);
+    read_stress_option(advanced_jvm_options);
+}
+
+/// Turns [`stress`] on or off as the last `-XX:±GCStressAtSafepoints` among
+/// `advanced_jvm_options` says: the last of a kind counts, as on HotSpot.
+fn read_stress_option(advanced_jvm_options: &[String]) {
     for option in advanced_jvm_options {
         match option.as_str() {
             "-XX:+GCStressAtSafepoints" => STRESS.store(true, Ordering::Relaxed),
@@ -95,6 +151,20 @@ pub(crate) fn stress() -> bool {
     STRESS.load(Ordering::Relaxed)
 }
 
+/// What the interpreter does for the collector at a poll, between two instructions, where every
+/// reference of the thread is in a frame or a temporary root scope: collects if the VM's own
+/// allocations have taken the heap past its capacity, and under [`stress`] whatever the heap
+/// holds.
+#[inline]
+pub(crate) fn poll() -> Result<()> {
+    if stress() {
+        collect(Cause::Stress)?;
+    } else if HEAP.is_overfull() {
+        room::collect_if_overfull()?;
+    }
+    Ok(())
+}
+
 /// Collects the garbage: stops the world, marks every object that can be reached from a root, and
 /// takes the others off the heap.
 ///
@@ -103,29 +173,44 @@ pub(crate) fn stress() -> bool {
 /// nothing can be trusted to be garbage then.
 ///
 /// The current thread must be where a collection may happen: see the module documentation.
-pub(crate) fn collect() -> Result<Collection> {
+pub(crate) fn collect(cause: Cause) -> Result<Collection> {
     let world = safepoint::stop_the_world();
+    collect_stopped(&world, cause, 0)
+}
+
+/// [`collect`] with the world stopped as `world`, for a thread that is about to put `needed` more
+/// bytes on the heap: the capacity the heap gets counts them in.
+fn collect_stopped(world: &StoppedWorld, cause: Cause, needed: u64) -> Result<Collection> {
+    let started = Instant::now();
+    let used_before = HEAP.used();
     let before = HEAP.object_count();
 
     let mut marks = Marks::new(HEAP.next_reference());
-    for (kind, references) in roots::all(&world)? {
+    for (kind, references) in roots::all(world)? {
         for reference in references {
             marks.reach(reference, Origin::Root(kind));
         }
     }
-    marks.follow(&mut LAYOUTS.lock())?;
+    let used = marks.follow(&mut LAYOUTS.lock())?;
 
     // Nothing was changed up to here, and nothing from here on can fail.
     HEAP.sweep(|reference| marks.has(reference));
     monitor::forget_monitors(|reference| marks.has(reference));
     handles::clear_weak_globals(|reference| marks.has(reference));
+    let capacity = room::capacity_for(used, needed);
+    HEAP.settle(used, capacity);
 
     let live = HEAP.object_count();
     let collection = Collection {
         live,
         freed: before - live,
+        used_before,
+        used,
+        capacity,
     };
-    trace!("collected: {collection:?}");
+    let number = COLLECTIONS.fetch_add(1, Ordering::Relaxed);
+    log::collection(number, cause, &collection, started.elapsed());
+    trace!("collected ({cause}): {collection:?}");
     Ok(collection)
 }
 
@@ -172,12 +257,14 @@ impl Marks {
     }
 
     /// Follows the references of every object found, and of those found on the way, until there
-    /// is none left.
-    fn follow(&mut self, layouts: &mut Layouts) -> Result<()> {
+    /// is none left. Returns what all the objects found take of the heap together, in bytes.
+    fn follow(&mut self, layouts: &mut Layouts) -> Result<u64> {
+        let mut size = 0;
         let mut references = Vec::new();
         while let Some((reference, origin)) = self.pending.pop() {
             references.clear();
             HEAP.inspect(reference, |object| {
+                size += object.size();
                 references_of(object, layouts, &mut references)
             })
             .ok_or_else(|| dangling(reference, origin))??;
@@ -185,7 +272,7 @@ impl Marks {
                 self.reach(found, Origin::Object(reference));
             }
         }
-        Ok(())
+        Ok(size)
     }
 }
 
@@ -298,9 +385,9 @@ mod tests {
             options.iter().map(|option| option.to_string()).collect()
         };
         assert!(!stress());
-        init(&options(&["-XX:+UseG1GC", "-XX:+GCStressAtSafepoints"]));
+        read_stress_option(&options(&["-XX:+UseG1GC", "-XX:+GCStressAtSafepoints"]));
         assert!(stress());
-        init(&options(&[
+        read_stress_option(&options(&[
             "-XX:+GCStressAtSafepoints",
             "-XX:-GCStressAtSafepoints",
         ]));

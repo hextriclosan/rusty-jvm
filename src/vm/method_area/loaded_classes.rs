@@ -236,6 +236,7 @@ impl LoadedClasses {
         let mut class_instance = JavaInstance::Class(JavaInstanceClass::new(
             JavaInstanceBase::new(
                 class_klass_id,
+                class_klass.instance_size()?,
                 class_klass.instance_fields_hierarchy()?.clone(),
             ),
             klass_id,

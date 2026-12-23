@@ -1,6 +1,6 @@
 use crate::vm::error::ErrorKind::{
-    ClassFile, ConstantPool, Execution, Io, JniExceptionAlreadyPending, Native, StackOverflow,
-    UncaughtException,
+    ClassFile, ConstantPool, Execution, Io, JniExceptionAlreadyPending, Native, OutOfMemory,
+    StackOverflow, UncaughtException,
 };
 use iana_time_zone::GetTimezoneError;
 use jdescriptor::DescriptorError;
@@ -49,6 +49,10 @@ impl Error {
         Self::new(StackOverflow)
     }
 
+    pub(crate) fn out_of_memory(message: &'static str) -> Error {
+        Self::new(OutOfMemory(message))
+    }
+
     pub fn kind(&self) -> &ErrorKind {
         &self.0
     }
@@ -66,6 +70,15 @@ impl Error {
     /// raised as a `StackOverflowError`.
     pub fn is_stack_overflow(&self) -> bool {
         matches!(*self.0, StackOverflow)
+    }
+
+    /// If the error is an allocation the heap had no room for, which is yet to be raised as an
+    /// `OutOfMemoryError`, returns the message of that error.
+    pub fn out_of_memory_message(&self) -> Option<&'static str> {
+        match *self.0 {
+            OutOfMemory(message) => Some(message),
+            _ => None,
+        }
     }
 
     /// If this error represents an uncaught Java exception, return the throwable heap reference.
@@ -93,6 +106,7 @@ impl Display for Error {
                 "JNI already has a pending exception (existing throwable_ref={throwable_ref}"
             ),
             StackOverflow => write!(f, "Stack Overflow: no stack left for the frame of a call"),
+            OutOfMemory(message) => write!(f, "Out Of Memory: {message}"),
 
             ErrorKind::__Nonexhaustive => unreachable!(),
         }
@@ -238,6 +252,9 @@ pub enum ErrorKind {
     /// A call the thread had no stack left for, before its `StackOverflowError` is made: that
     /// takes Java code, which cannot run where the frame was refused.
     StackOverflow,
+    /// An allocation the heap had no room for, before its `OutOfMemoryError` is made, which says
+    /// the message: that takes Java code, which cannot run where the allocation was refused.
+    OutOfMemory(&'static str),
 
     #[doc(hidden)]
     __Nonexhaustive,
