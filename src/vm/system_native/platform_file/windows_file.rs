@@ -45,6 +45,15 @@ impl PlatformFile {
         Ok(())
     }
 
+    /// Closes the file that `handle` is the handle of, as it was read off a `FileDescriptor`
+    /// that is no more; -1 is the handle of no file. The descriptor that comes with it is
+    /// Unix's.
+    pub fn close_raw(_fd: i32, handle: i64) {
+        if handle as HANDLE != INVALID_HANDLE_VALUE {
+            drop(unsafe { File::from_raw_handle(handle as RawHandle) });
+        }
+    }
+
     pub fn get_handle(fd: i32) -> Result<i64> {
         match fd {
             0 => Self::get_std_handle(STD_INPUT_HANDLE),

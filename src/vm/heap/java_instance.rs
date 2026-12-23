@@ -372,6 +372,30 @@ impl JavaInstance {
         Ok(places)
     }
 
+    /// Whether the instance is one of the class `class_name`, or of a class below it.
+    pub(crate) fn is_instance_of(&self, class_name: &str) -> bool {
+        self.get_instance().fields.contains_key(class_name)
+    }
+
+    /// Where the field `field_name` that the class `class_name` declares is in the instance, as
+    /// [`reference_fields`](Self::reference_fields) tells the place of a field; `None` if the
+    /// instance has no such field.
+    pub(crate) fn field_place(
+        &self,
+        class_name: &str,
+        field_name: &str,
+    ) -> Option<(usize, usize)> {
+        let (class_index, _, fields) = self.get_instance().fields.get_full(class_name)?;
+        Some((class_index, fields.get_index_of(field_name)?))
+    }
+
+    /// What the field of a reference type at `place` refers to, zero for none.
+    pub(crate) fn reference_at(&self, place: (usize, usize)) -> Result<i32> {
+        let mut found = Vec::with_capacity(1);
+        self.references(&[place], &mut found)?;
+        Ok(found[0])
+    }
+
     /// Adds to `found` what the fields at `places` refer to, null ones included as zero.
     pub(crate) fn references(
         &self,
@@ -435,6 +459,41 @@ mod tests {
         let instance = Base(JavaInstanceBase::new(0, 24, IndexMap::new()));
         assert_eq!(instance.size(), 24);
         assert_eq!(HeapValue::Object(instance).size(), 24);
+    }
+
+    #[test]
+    fn should_find_a_field_by_the_class_that_declares_it() {
+        let field = |descriptor: &str| FieldValue::new(descriptor.parse().unwrap()).unwrap();
+        let fields = IndexMap::from([
+            ("java/lang/Object".to_string(), IndexMap::new()),
+            (
+                "Parent".to_string(),
+                IndexMap::from([
+                    ("count".to_string(), field("I")),
+                    ("name".to_string(), field("Ljava/lang/String;")),
+                ]),
+            ),
+            (
+                "Child".to_string(),
+                IndexMap::from([("name".to_string(), field("Ljava/lang/Object;"))]),
+            ),
+        ]);
+        let mut instance = Base(JavaInstanceBase::new(0, 24, fields));
+        instance.set_field_value("Parent", "name", vec![7]).unwrap();
+        instance.set_field_value("Child", "name", vec![9]).unwrap();
+
+        assert!(instance.is_instance_of("Parent"));
+        assert!(instance.is_instance_of("java/lang/Object"));
+        assert!(!instance.is_instance_of("Stranger"));
+
+        assert_eq!(instance.field_place("Parent", "name"), Some((1, 1)));
+        assert_eq!(instance.field_place("Child", "name"), Some((2, 0)));
+        assert_eq!(instance.field_place("Child", "count"), None);
+        assert_eq!(instance.field_place("Stranger", "name"), None);
+
+        assert_eq!(instance.reference_at((1, 1)).unwrap(), 7);
+        assert_eq!(instance.reference_at((2, 0)).unwrap(), 9);
+        assert!(instance.reference_at((2, 5)).is_err());
     }
 
     #[test]

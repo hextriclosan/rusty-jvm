@@ -28,7 +28,6 @@ mod null_pointer_exception;
 pub(crate) mod object;
 pub(crate) mod object_offset;
 pub(crate) mod perf;
-mod phantom_reference;
 mod platform_file;
 pub(crate) mod platform_file_dispatcher;
 pub(crate) mod platform_native_dispatcher;

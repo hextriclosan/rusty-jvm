@@ -47,6 +47,19 @@ pub(crate) fn map0(
     Ok(addr)
 }
 
+/// `sun.nio.ch.UnixFileDispatcherImpl.unmap0(JJ)I`
+/// `sun.nio.ch.FileDispatcherImpl.unmap0(JJ)I`
+///
+/// Unmaps what [`map0`] mapped at `address`: what the cleaner of a `MappedByteBuffer` does once
+/// the buffer is collected.
+pub(crate) fn unmap0(address: i64, _length: i64) -> Result<i32> {
+    if !MmapVariant::unregister(address) {
+        set_pending_io_exception("Unmap failed")?;
+    }
+
+    Ok(0)
+}
+
 /// `sun.nio.ch.UnixFileDispatcherImpl.isOther0(Ljava/io/FileDescriptor;)Z`
 /// `sun.nio.ch.FileDispatcherImpl.isOther0(Ljava/io/FileDescriptor;)Z`
 pub(crate) fn is_other0(fd_ref: i32) -> Result<bool> {

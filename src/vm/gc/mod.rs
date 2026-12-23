@@ -37,25 +37,33 @@
 //! root scope itself
 //! ([`JavaThread::hold_temp_roots`](crate::vm::jni::java_thread::JavaThread::hold_temp_roots)).
 //!
+//! # Reference objects
+//!
+//! A `WeakReference`, a `SoftReference` or a `PhantomReference` does not keep its referent on
+//! the heap as a field of any other object would. What the collector does with them instead is
+//! in [`references`].
+//!
 //! # What it does not do yet
 //!
-//! `java.lang.ref.Reference` objects hold their referents like any other object does. No class is
-//! ever unloaded, and no interned string is ever dropped.
+//! No object is finalized. No class is ever unloaded, and no interned string is ever dropped.
 
 mod log;
+pub(crate) mod references;
 mod room;
 mod roots;
 
+pub(crate) use references::SoftReferences;
 pub(crate) use room::{make_room, make_room_for_array, out_of_memory_error};
 
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size::initial_heap_size;
-use crate::vm::heap::java_instance::HeapValue;
+use crate::vm::heap::java_instance::{HeapValue, JavaInstance};
 use crate::vm::jni::handles;
 use crate::vm::safepoint::StoppedWorld;
 use crate::vm::{monitor, safepoint};
 use parking_lot::Mutex;
+use references::{Referent, Strength};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -106,6 +114,11 @@ pub(crate) struct Collection {
     pub(crate) used: u64,
     /// How many bytes the heap may hold before the next collection.
     pub(crate) capacity: u64,
+    /// How many reference objects it cleared, their referents being garbage.
+    pub(crate) cleared: usize,
+    /// How many soft references it left with their referents, which a collection that clears
+    /// soft references might not.
+    pub(crate) soft_kept: usize,
 }
 
 /// Whether `-XX:+GCStressAtSafepoints` is on.
@@ -114,12 +127,35 @@ static STRESS: AtomicBool = AtomicBool::new(false);
 /// How many collections there have been.
 static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Where the fields of a reference type are in the instances of each class, by the id of the
-/// class, as [`JavaInstance::reference_fields`] tells it. A class has its fields for good, so
-/// this is found out once. Only the thread that collects is ever here.
-///
-/// [`JavaInstance::reference_fields`]: crate::vm::heap::java_instance::JavaInstance::reference_fields
-type Layouts = HashMap<usize, Arc<[(usize, usize)]>>;
+/// What the collector has to know of the instances of a class to follow their references. A
+/// class has its fields for good, so this is found out once.
+struct Layout {
+    /// Where the fields of a reference type are, as [`JavaInstance::reference_fields`] tells it,
+    /// but for the referent of a reference object.
+    fields: Box<[(usize, usize)]>,
+    /// For a class of reference objects, how they hold their referents and where the field is
+    /// ([`references::referent_field`]).
+    referent: Option<(references::Strength, (usize, usize))>,
+}
+
+impl Layout {
+    /// The layout of the instances of the class `instance` is one of.
+    fn of(instance: &JavaInstance) -> Result<Self> {
+        let mut fields = instance.reference_fields()?;
+        let referent = references::referent_field(instance);
+        if let Some((_, place)) = referent {
+            fields.retain(|field| *field != place);
+        }
+        Ok(Self {
+            fields: fields.into(),
+            referent,
+        })
+    }
+}
+
+/// The layouts found out so far, by the id of the class. Only the thread that collects is ever
+/// here.
+type Layouts = HashMap<usize, Arc<Layout>>;
 static LAYOUTS: LazyLock<Mutex<Layouts>> = LazyLock::new(Mutex::default);
 
 /// Sets the collector up as the VM starts: gives the heap the capacity it starts with, and reads
@@ -172,28 +208,39 @@ pub(crate) fn poll() -> Result<()> {
 /// the VM, which gave up an object too early before or takes for a reference what is none, and
 /// nothing can be trusted to be garbage then.
 ///
-/// The current thread must be where a collection may happen: see the module documentation.
+/// Soft references keep their referents. The current thread must be where a collection may
+/// happen: see the module documentation.
 pub(crate) fn collect(cause: Cause) -> Result<Collection> {
     let world = safepoint::stop_the_world();
-    collect_stopped(&world, cause, 0)
+    collect_stopped(&world, cause, 0, SoftReferences::Kept)
 }
 
 /// [`collect`] with the world stopped as `world`, for a thread that is about to put `needed` more
-/// bytes on the heap: the capacity the heap gets counts them in.
-fn collect_stopped(world: &StoppedWorld, cause: Cause, needed: u64) -> Result<Collection> {
+/// bytes on the heap: the capacity the heap gets counts them in. Soft references fare as `soft`
+/// says.
+fn collect_stopped(
+    world: &StoppedWorld,
+    cause: Cause,
+    needed: u64,
+    soft: SoftReferences,
+) -> Result<Collection> {
     let started = Instant::now();
     let used_before = HEAP.used();
     let before = HEAP.object_count();
 
-    let mut marks = Marks::new(HEAP.next_reference());
+    let mut marks = Marks::new(HEAP.next_reference(), soft);
     for (kind, references) in roots::all(world)? {
         for reference in references {
             marks.reach(reference, Origin::Root(kind));
         }
     }
     let used = marks.follow(&mut LAYOUTS.lock())?;
+    // Everything that can be reached without the help of a weak reference is found. A referent
+    // that is not among it is garbage, and its reference is cleared.
+    let cleared = marks.references_to_garbage();
+    references::clear(&cleared)?;
 
-    // Nothing was changed up to here, and nothing from here on can fail.
+    // Nothing was taken off up to here, and nothing from here on can fail.
     HEAP.sweep(|reference| marks.has(reference));
     monitor::forget_monitors(|reference| marks.has(reference));
     handles::clear_weak_globals(|reference| marks.has(reference));
@@ -207,6 +254,8 @@ fn collect_stopped(world: &StoppedWorld, cause: Cause, needed: u64) -> Result<Co
         used_before,
         used,
         capacity,
+        cleared: cleared.len(),
+        soft_kept: marks.soft_kept,
     };
     let number = COLLECTIONS.fetch_add(1, Ordering::Relaxed);
     log::collection(number, cause, &collection, started.elapsed());
@@ -221,14 +270,25 @@ struct Marks {
     /// The objects found whose references are yet to be followed, each with where the reference
     /// to it came from.
     pending: Vec<(i32, Origin)>,
+    /// What this collection makes of soft references.
+    soft: SoftReferences,
+    /// The reference objects found whose referents were set aside instead of followed, each
+    /// with its referent.
+    weak: Vec<(i32, i32)>,
+    /// How many soft references were found whose referents were followed.
+    soft_kept: usize,
 }
 
 impl Marks {
-    /// For a heap whose references are all below `next_reference`.
-    fn new(next_reference: i32) -> Self {
+    /// For a heap whose references are all below `next_reference`, and a collection that makes
+    /// of soft references what `soft` says.
+    fn new(next_reference: i32, soft: SoftReferences) -> Self {
         Self {
             found: vec![0; next_reference.max(0) as usize / 64 + 1],
             pending: Vec::new(),
+            soft,
+            weak: Vec::new(),
+            soft_kept: 0,
         }
     }
 
@@ -258,41 +318,83 @@ impl Marks {
 
     /// Follows the references of every object found, and of those found on the way, until there
     /// is none left. Returns what all the objects found take of the heap together, in bytes.
+    ///
+    /// The referent of a reference object is not followed but set aside, unless the reference is
+    /// a soft one and soft references keep their referents.
     fn follow(&mut self, layouts: &mut Layouts) -> Result<u64> {
         let mut size = 0;
         let mut references = Vec::new();
         while let Some((reference, origin)) = self.pending.pop() {
             references.clear();
-            HEAP.inspect(reference, |object| {
-                size += object.size();
-                references_of(object, layouts, &mut references)
-            })
-            .ok_or_else(|| dangling(reference, origin))??;
+            let referent = HEAP
+                .inspect(reference, |object| {
+                    size += object.size();
+                    references_of(object, layouts, &mut references)
+                })
+                .ok_or_else(|| dangling(reference, origin))??;
             for &found in &references {
                 self.reach(found, Origin::Object(reference));
+            }
+            match referent {
+                Some(referent) if referent.object == 0 => {} // cleared, or made of nothing
+                Some(Referent {
+                    strength: Strength::Soft,
+                    object,
+                }) if self.soft == SoftReferences::Kept => {
+                    self.soft_kept += 1;
+                    self.reach(object, Origin::Object(reference));
+                }
+                Some(referent) => self.weak.push((reference, referent.object)),
+                None => {}
             }
         }
         Ok(size)
     }
+
+    /// The reference objects whose referents were set aside and not found any other way: with
+    /// everything followed, those referents are garbage.
+    fn references_to_garbage(&self) -> Vec<i32> {
+        self.weak
+            .iter()
+            .filter(|(_, referent)| !self.has(*referent))
+            .map(|(reference, _)| *reference)
+            .collect()
+    }
 }
 
-/// Adds to `found` every reference `object` holds, null ones included as zero.
-fn references_of(object: &HeapValue, layouts: &mut Layouts, found: &mut Vec<i32>) -> Result<()> {
+/// Adds to `found` every reference `object` holds for the collector to follow, null ones included
+/// as zero. The referent of a reference object is not among them: it is returned.
+fn references_of(
+    object: &HeapValue,
+    layouts: &mut Layouts,
+    found: &mut Vec<i32>,
+) -> Result<Option<Referent>> {
     match object {
-        HeapValue::Arr(array) => found.extend(array.references()),
+        HeapValue::Arr(array) => {
+            found.extend(array.references());
+            Ok(None)
+        }
         HeapValue::Object(instance) => {
-            let places = match layouts.get(&instance.klass_id()) {
-                Some(places) => Arc::clone(places),
+            let layout = match layouts.get(&instance.klass_id()) {
+                Some(layout) => Arc::clone(layout),
                 None => {
-                    let places: Arc<[_]> = instance.reference_fields()?.into();
-                    layouts.insert(instance.klass_id(), Arc::clone(&places));
-                    places
+                    let layout = Arc::new(Layout::of(instance)?);
+                    layouts.insert(instance.klass_id(), Arc::clone(&layout));
+                    layout
                 }
             };
-            instance.references(&places, found)?;
+            instance.references(&layout.fields, found)?;
+            layout
+                .referent
+                .map(|(strength, place)| {
+                    Ok(Referent {
+                        strength,
+                        object: instance.reference_at(place)?,
+                    })
+                })
+                .transpose()
         }
     }
-    Ok(())
 }
 
 /// The error of a reference that leads to no object.
@@ -315,7 +417,7 @@ mod tests {
 
     #[test]
     fn should_mark_each_object_once() {
-        let mut marks = Marks::new(200);
+        let mut marks = Marks::new(200, SoftReferences::Kept);
         assert!(!marks.has(7));
 
         marks.reach(7, Origin::Root("test"));
@@ -330,7 +432,7 @@ mod tests {
 
     #[test]
     fn should_mark_no_object_for_null() {
-        let mut marks = Marks::new(200);
+        let mut marks = Marks::new(200, SoftReferences::Kept);
         marks.reach(0, Origin::Root("test"));
         assert!(!marks.has(0));
         assert!(marks.pending.is_empty());
@@ -338,7 +440,7 @@ mod tests {
 
     #[test]
     fn should_list_what_was_never_a_reference_without_marking_it() {
-        let mut marks = Marks::new(10);
+        let mut marks = Marks::new(10, SoftReferences::Kept);
         marks.reach(-1, Origin::Root("test"));
         marks.reach(100_000, Origin::Root("test"));
 
@@ -349,8 +451,18 @@ mod tests {
     }
 
     #[test]
+    fn should_tell_the_references_whose_referents_were_not_found() {
+        let mut marks = Marks::new(200, SoftReferences::Kept);
+        marks.reach(7, Origin::Root("test"));
+        // three reference objects, of which the first refers to what was found some other way
+        marks.weak = vec![(20, 7), (21, 8), (22, 150)];
+
+        assert_eq!(marks.references_to_garbage(), vec![21, 22]);
+    }
+
+    #[test]
     fn should_fail_on_a_root_that_leads_to_no_object() {
-        let mut marks = Marks::new(HEAP.next_reference());
+        let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
         marks.reach(i32::MAX, Origin::Root("test"));
 
         let error = marks.follow(&mut Layouts::new()).unwrap_err();
@@ -365,7 +477,7 @@ mod tests {
     #[test]
     fn should_name_the_object_that_refers_to_no_object() {
         let holder = HEAP.create_array_with_values("[Ljava/lang/Object;", &[0, i32::MAX]);
-        let mut marks = Marks::new(HEAP.next_reference());
+        let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
         marks.reach(holder, Origin::Root("test"));
 
         let error = marks.follow(&mut Layouts::new()).unwrap_err();

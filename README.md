@@ -27,7 +27,7 @@ Objects that are no longer reachable are reclaimed by a mark and sweep garbage c
 - Program arguments ([JLS §12.1.4][jls-12.1.4])
 - Assertions ([JLS §14.10][jls-14.10])
 - [Multithreading][java.lang.thread-api]
-- Garbage collection, with the heap limit `-Xmx` sets ([implementation details](docs/garbage_collection.md))
+- Garbage collection, with the heap limit `-Xmx` sets and weak, soft and phantom references ([implementation details](docs/garbage_collection.md))
 - [Dynamic Language Support][java.lang.invoke-api] (partially)
 - [Stream API][java.util.stream-api] (partially)
 - [Reflection][java.lang.reflect-api] (some features)
@@ -99,8 +99,7 @@ graph TD
 
 ## Roadmap
 
-1. **Reference Objects** — weak, soft and phantom references (`java.lang.ref`) cleared and enqueued by the garbage collector.
-2. **JIT Compilation** — profile-guided native code generation for hot methods.
+1. **JIT Compilation** — profile-guided native code generation for hot methods.
 
 ## Java Standard Library Classes
 

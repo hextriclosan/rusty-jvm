@@ -27,6 +27,12 @@ impl MmapVariant {
         Ok(address)
     }
 
+    /// Unmaps the mapping at `address`, as [`register`](Self::register) returned it. Returns
+    /// whether there was one.
+    pub fn unregister(address: i64) -> bool {
+        REGISTRY.remove(&address).is_some()
+    }
+
     pub fn flush(address: i64, length: usize) -> Result<()> {
         let entry = REGISTRY
             .get(&address)
