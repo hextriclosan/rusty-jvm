@@ -1,3 +1,9 @@
+# Unreleased
+
+## What's Changed
+* `-Xmx` sets the maximum heap size, which `Runtime.maxMemory()` reports. The first part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+
+
 # 0.6.0
 
 ## What's Changed

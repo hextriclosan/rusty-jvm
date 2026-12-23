@@ -3133,6 +3133,45 @@ fn should_report_finite_runtime_max_memory() {
     );
 }
 
+const MAX_HEAP_SIZE_EXAMPLE: &str = "samples.runtime.maxmemory.MaxHeapSizeExample";
+
+#[rstest]
+#[case::with_a_suffix(&["-Xmx64m"])]
+#[case::in_hexadecimal(&["-Xmx0x4000000"])]
+#[case::the_last_of_them(&["-Xmx1m", "-Xmx64m"])]
+fn should_report_xmx_as_runtime_max_memory(#[case] jvm_options: &[&str]) {
+    // `-Xmx` sets what `Runtime.maxMemory()` reports, in bytes. HotSpot's G1 reports the same for
+    // a size like this one, a multiple of its heap's alignment; it rounds any other up to one.
+    utils::assert_with_all_args(
+        jvm_options,
+        MAX_HEAP_SIZE_EXAMPLE,
+        &[],
+        "67108864\n",
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[rstest]
+#[case::not_a_size("-Xmx1x", "Invalid maximum heap size: -Xmx1x")]
+#[case::zero("-Xmx0", "Invalid maximum heap size: -Xmx0")]
+#[case::too_small("-Xmx1m", "Too small maximum heap")]
+fn should_reject_an_invalid_maximum_heap_size(#[case] option: &str, #[case] message: &str) {
+    // HotSpot's messages
+    utils::assert_with_all_args(
+        &[option],
+        MAX_HEAP_SIZE_EXAMPLE,
+        &[],
+        "",
+        &format!("VM execution failed: Execution Error: {message}\n"),
+        utils::ExecutionResult::Failure,
+        1,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_work_with_records() {
     assert_success(
