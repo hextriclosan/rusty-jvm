@@ -1,32 +1,37 @@
+//! The natives of `java.lang.ref.Reference`, and of `PhantomReference`, which declares two of
+//! them again for itself. What the garbage collector does with reference objects is in
+//! [`gc::references`].
+
 use crate::vm::error::Result;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::safepoint;
+use crate::vm::jni::java_thread::JavaThread;
 
 const REFERENCE: &str = "java/lang/ref/Reference";
 const REFERENT: &str = "referent";
 
-/// `java.lang.ref.Reference.clear0()V`
+/// `java.lang.ref.Reference.clear0()V` and `java.lang.ref.PhantomReference.clear0()V`
 ///
-/// Breaks the reference by nulling its `referent`. This is the explicit `Reference.clear()` path
-/// (also used by `ThreadLocalMap.remove`/`WeakReference.clear`); it needs no GC — after it, `get()`
-/// yields null and `refersTo0` no longer matches the former referent (it then matches only a null
-/// argument, as `refersTo(null)` on a cleared reference does).
+/// Clears the reference: after it, `get()` yields null and `refersTo0` matches a null argument
+/// only. A reference a program clears itself is of no more interest to the collector, which does
+/// not put it on its queue.
 pub(crate) fn clear0(this: i32) -> Result<()> {
     HEAP.set_object_field_value(this, REFERENCE, REFERENT, vec![0])
 }
 
 /// `java.lang.ref.Reference.get0()Ljava/lang/Object;` (JDK 26+)
 ///
-/// Without GC the referent is only ever cleared explicitly, so reading the field is the whole job.
+/// The referent, null once the reference was cleared, by the program or by the collector.
 pub(crate) fn get0(this: i32) -> Result<i32> {
     Ok(HEAP.get_object_field_value(this, REFERENCE, REFERENT)?[0])
 }
 
-/// `java.lang.ref.Reference.refersTo0(Ljava/lang/Object;)Z`
+/// `java.lang.ref.Reference.refersTo0(Ljava/lang/Object;)Z` and
+/// `java.lang.ref.PhantomReference.refersTo0(Ljava/lang/Object;)Z`
 ///
-/// True when this reference still points at `o`. Reading the `referent` field directly is correct
-/// without GC (the referent only changes via `clear`); this is what `ThreadLocalMap.getEntry` uses
-/// to match a key, so a correct answer here is what makes `ThreadLocal` work.
+/// True when this reference still refers to `o`, or was cleared and `o` is null. It is how a
+/// program reads a phantom reference, whose `get()` yields null always, and how
+/// `ThreadLocalMap.getEntry` matches a key.
 pub(crate) fn refers_to0(this: i32, o: i32) -> Result<bool> {
     let referent = HEAP.get_object_field_value(this, REFERENCE, REFERENT)?[0];
     Ok(referent == o)
@@ -34,11 +39,24 @@ pub(crate) fn refers_to0(this: i32, o: i32) -> Result<bool> {
 
 /// `java.lang.ref.Reference.waitForReferencePendingList()V`
 ///
-/// The Reference Handler daemon calls this to block until the GC enqueues pending references. With
-/// no GC the list is never populated, so the daemon simply parks here forever — matching the
-/// "block until a reference is pending" contract. It is a daemon, so this never delays VM shutdown.
+/// The Reference Handler calls this to wait for the references the collector cleared.
 pub(crate) fn wait_for_reference_pending_list() -> Result<()> {
-    loop {
-        safepoint::blocking(std::thread::park);
-    }
+    gc::references::wait_for_pending();
+    Ok(())
+}
+
+/// `java.lang.ref.Reference.hasReferencePendingList()Z`
+pub(crate) fn has_reference_pending_list() -> Result<bool> {
+    Ok(gc::references::has_pending())
+}
+
+/// `java.lang.ref.Reference.getAndClearReferencePendingList()Ljava/lang/ref/Reference;`
+///
+/// The first of the references the collector cleared, which refers to the next by its
+/// `discovered` field, and so on; null if there is none. They are the caller's from here on, and
+/// in flight until the call has put the first of them on its stack.
+pub(crate) fn get_and_clear_reference_pending_list() -> Result<i32> {
+    let first = gc::references::take_pending();
+    JavaThread::hold_in_flight(first);
+    Ok(first)
 }

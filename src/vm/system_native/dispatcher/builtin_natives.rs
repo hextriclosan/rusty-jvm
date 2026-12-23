@@ -148,6 +148,7 @@ jni_types! {
     object                    : ref   | i32  | jobject      | "Ljava/lang/Object;";
     string                    : ref   | i32  | jstring      | "Ljava/lang/String;";
     thread                    : ref   | i32  | jobject      | "Ljava/lang/Thread;";
+    reference                 : ref   | i32  | jobject      | "Ljava/lang/ref/Reference;";
     throwable                 : ref   | i32  | jobject      | "Ljava/lang/Throwable;";
     method_handle             : ref   | i32  | jobject      | "Ljava/lang/invoke/MethodHandle;";
     call_site                 : ref   | i32  | jobject      | "Ljava/lang/invoke/CallSite;";
@@ -450,14 +451,19 @@ builtin_natives! {
 
     "java/lang/ref/Finalizer": static fn isFinalizationEnabled() -> boolean => sn::finalizer::is_finalization_enabled; // todo: this should be implemented with GC
 
-    "java/lang/ref/PhantomReference": instance fn clear0() -> void => sn::phantom_reference::clear0; // todo: this should be implemented with GC
+    "java/lang/ref/PhantomReference": instance fn clear0() -> void => sn::reference::clear0;
+    "java/lang/ref/PhantomReference": instance fn refersTo0(o: object) -> boolean => sn::reference::refers_to0;
 
     "java/lang/ref/Reference": instance fn get0() -> object => sn::reference::get0; // JDK 26+
-    "java/lang/ref/Reference": instance fn clear0() -> void => sn::reference::clear0; // todo: this should be implemented with GC
-    "java/lang/ref/Reference": instance fn refersTo0(o: object) -> boolean => sn::reference::refers_to0; // todo: this should be implemented with GC
-    "java/lang/ref/Reference": static fn waitForReferencePendingList() -> void => sn::reference::wait_for_reference_pending_list; // no GC: the Reference Handler daemon parks here forever
+    "java/lang/ref/Reference": instance fn clear0() -> void => sn::reference::clear0;
+    "java/lang/ref/Reference": instance fn refersTo0(o: object) -> boolean => sn::reference::refers_to0;
+    "java/lang/ref/Reference": static fn getAndClearReferencePendingList() -> reference => sn::reference::get_and_clear_reference_pending_list;
+    "java/lang/ref/Reference": static fn hasReferencePendingList() -> boolean => sn::reference::has_reference_pending_list;
+    "java/lang/ref/Reference": static fn waitForReferencePendingList() -> void => sn::reference::wait_for_reference_pending_list;
 
     "java/lang/reflect/Array": static fn newArray(component_type: class, length: int) -> object => sn::reflect_array::new_array;
+
+    "java/io/FileCleanable": static fn cleanupClose0(fd: int, handle: long) -> void => sn::file_descriptor::cleanup_close0;
 
     "java/io/FileDescriptor": static fn initIDs() -> void => sn::file_descriptor::init_ids; // todo: implement me
     "java/io/FileDescriptor": static fn getHandle(fd: int) -> long => sn::file_descriptor::get_handle;
@@ -697,6 +703,7 @@ builtin_natives! {
     "sun/nio/ch/UnixFileDispatcherImpl": static fn allocationGranularity0() -> long => sn::platform_file_dispatcher::allocation_granularity0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn truncate0(fd: file_descriptor, size: long) -> int => sn::platform_file_dispatcher::unix::truncate0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn map0(fd: file_descriptor, prot: int, pos: long, len: long, is_sync: boolean) -> long => sn::platform_file_dispatcher::map0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn unmap0(address: long, length: long) -> int => sn::platform_file_dispatcher::unmap0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn isOther0(fd: file_descriptor) -> boolean => sn::platform_file_dispatcher::is_other0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn seek0(fd: file_descriptor, off: long) -> long => sn::platform_file_dispatcher::seek0;
     }
@@ -711,6 +718,7 @@ builtin_natives! {
     "sun/nio/ch/FileDispatcherImpl": static fn size0(fd: file_descriptor) -> long => sn::platform_file_dispatcher::win::size0;
     "sun/nio/ch/FileDispatcherImpl": static fn truncate0(fd: file_descriptor, size: long) -> int => sn::platform_file_dispatcher::win::truncate0;
     "sun/nio/ch/FileDispatcherImpl": static fn map0(fd: file_descriptor, prot: int, pos: long, len: long, is_sync: boolean) -> long => sn::platform_file_dispatcher::map0;
+    "sun/nio/ch/FileDispatcherImpl": static fn unmap0(address: long, length: long) -> int => sn::platform_file_dispatcher::unmap0;
     "sun/nio/ch/FileDispatcherImpl": static fn isOther0(fd: file_descriptor) -> boolean => sn::platform_file_dispatcher::is_other0;
     "sun/nio/ch/FileDispatcherImpl": static fn seek0(fd: file_descriptor, off: long) -> long => sn::platform_file_dispatcher::seek0;
     "sun/nio/ch/FileDispatcherImpl": static fn duplicateHandle(handle: long) -> long => sn::platform_file_dispatcher::win::duplicate_handle;

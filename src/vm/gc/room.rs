@@ -15,7 +15,7 @@
 //!
 //! [`object_size`]: crate::vm::heap::object_size
 
-use super::{collect_stopped, Cause};
+use super::{collect_stopped, Cause, SoftReferences};
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
@@ -49,7 +49,12 @@ pub(crate) fn make_room(size: u64) -> Result<()> {
     let world = safepoint::stop_the_world();
     // Another thread may have collected while this one waited for the world to stop.
     if !HEAP.has_room_for(size) {
-        collect_stopped(&world, Cause::AllocationFailure, size)?;
+        let cause = Cause::AllocationFailure;
+        let collection = collect_stopped(&world, cause, size, SoftReferences::Kept)?;
+        // No room still: what soft references alone keep has to go before the error is thrown.
+        if !HEAP.has_room_for(size) && collection.soft_kept > 0 {
+            collect_stopped(&world, cause, size, SoftReferences::Cleared)?;
+        }
     }
     if HEAP.has_room_for(size) {
         Ok(())
@@ -65,7 +70,7 @@ pub(super) fn collect_if_overfull() -> Result<()> {
     let world = safepoint::stop_the_world();
     // Another thread may have collected while this one waited for the world to stop.
     if HEAP.is_overfull() {
-        collect_stopped(&world, Cause::AllocationFailure, 0)?;
+        collect_stopped(&world, Cause::AllocationFailure, 0, SoftReferences::Kept)?;
     }
     Ok(())
 }

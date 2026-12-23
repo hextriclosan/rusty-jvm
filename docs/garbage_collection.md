@@ -1,9 +1,10 @@
 # Garbage collection
 
-> Status: **in progress**. A mark and sweep collector runs when the heap is full, when
-> `System.gc()` asks for it, and all the time under `-XX:+GCStressAtSafepoints`. `-Xmx` limits
-> the heap, and a program that keeps more than that gets an `OutOfMemoryError`. `java.lang.ref`
-> references still hold their referents like any other object does: see §9.
+> Status: a mark and sweep collector runs when the heap is full, when `System.gc()` asks for
+> it, and all the time under `-XX:+GCStressAtSafepoints`. `-Xmx` limits the heap, and a program
+> that keeps more than that gets an `OutOfMemoryError`. Weak, soft and phantom references are
+> cleared and get to their queues. Objects are not finalized: see §10 for that and for what
+> else is missing.
 
 The collector follows the design of [#1041](https://github.com/hextriclosan/rusty-jvm/pull/1041)
 by Emad Fussi (@omd0), which this document owes its outline to.
@@ -42,7 +43,7 @@ refers to is taken for garbage once nothing on the heap refers to it.
 
 - the tagged slots of every frame in every segment of its stack, and the objects whose
   monitors its frames hold;
-- its temporary root scopes, and the objects the VM made for the instruction in progress (§5);
+- its temporary root scopes, and the objects the VM made for the instruction in progress (§6);
 - the local references of its native code;
 - its pending exception, its `java.lang.Thread`, its `ScopedValue` cache.
 
@@ -57,12 +58,54 @@ its parent announces it.
 - the constants resolved so far (strings, classes, method types and method handles);
 - the modules, the main thread and its thread groups, the platform and system class loaders;
 - global JNI references;
+- the reference objects the collector cleared that the Reference Handler has not taken yet
+  (§3);
 - interned strings.
 
 No class is ever unloaded and no interned string is ever dropped, so these two grow with the
 program.
 
-## 3. The heap and its limit
+## 3. Reference objects
+
+A `WeakReference`, a `SoftReference` or a `PhantomReference` has one field the collector does
+not follow as it follows every other: its `referent` (`vm/gc/references.rs`).
+
+**Marking.** When the collector gets to a reference object, it follows its other fields and
+sets the referent aside. Once it has followed everything else, it looks at what it set aside.
+
+- A referent that was found some other way stays, and its reference is left as it is.
+- A referent that was not is garbage like anything else nothing refers to. Its reference is
+  **cleared**, so that `get()` gives null from then on, and put on the *pending list*.
+
+A reference object that is garbage itself goes with the rest, and nobody hears of it. Nor of
+one the program cleared by hand, which has no referent to set aside.
+
+**The pending list** is how a cleared reference gets to its queue. The VM holds the first of
+the cleared references, and each refers to the next by its `discovered` field. The Reference
+Handler, a daemon thread the class library starts, waits for the list
+(`Reference.waitForReferencePendingList`), takes it whole (`getAndClearReferencePendingList`),
+and puts each reference on the `ReferenceQueue` it was made with, if any. The rest is the
+library's: a `WeakHashMap` drops its entries, a `Cleaner` runs its actions, a program polls its
+queue. Until it is taken, the list is a root.
+
+The class library has cleaners of its own, for what its objects hold outside the heap. A
+stream, a `RandomAccessFile` or a channel that was never closed has its file closed once it is
+collected, a mapped buffer is unmapped, a direct buffer, an `Inflater` and a `Deflater` have
+their memory freed.
+
+**Soft references** keep their referents while the heap has room. An ordinary collection
+follows the referent of a soft reference like any field. Only when a collection has left no
+room for the object an instruction asks for does a second one run, which treats soft
+references like weak ones; the `OutOfMemoryError` comes after that, if there is no room still
+(§4). So every soft reference to what nothing else holds has been cleared before the error is
+thrown, as the class promises, and none before the heap, grown to its maximum, was full.
+HotSpot clears them earlier, by how long ago each was used and how much room is left.
+
+**Weak and phantom references** are cleared at the same moment. They would not be if objects
+were finalized: a phantom reference is cleared only once the finalizer of its referent has
+run, and can no longer bring it back. No object is finalized (§10).
+
+## 4. The heap and its limit
 
 ### What an object takes
 
@@ -110,7 +153,8 @@ gigabyte of the process.
 An instruction that allocates — `new`, `newarray`, `anewarray`, `multianewarray` — first sees
 whether its object fits within the capacity (`gc::make_room`). If it does not, the garbage is
 collected and the capacity set anew, with the object counted in. If the object does not fit
-even then, the heap is at its maximum with too much alive on it, and the instruction throws
+even then, the heap is at its maximum with too much alive on it: what only soft references
+hold is collected as well (§3), and if that makes no room either, the instruction throws
 `java.lang.OutOfMemoryError: Java heap space`.
 
 - `multianewarray` makes room for all of its arrays at once, and makes all of them or none.
@@ -130,14 +174,14 @@ memory in turn. (HotSpot keeps a few of them ready made instead.)
 
 A stack trace, the `Method` reflection asks for, the array a native method returns: what VM
 code puts on the heap by itself goes there whatever the capacity. Such code is in no position
-to collect (§4), nor to throw. If it takes the heap past its capacity, the interpreter
+to collect (§5), nor to throw. If it takes the heap past its capacity, the interpreter
 collects at its next poll. The heap can therefore be past its maximum for a while; the next
 object Java allocates finds no room then, and gets the error.
 
 Where the VM runs Java code for what it makes, as it does for a `String`, the instructions of
 that code are held to the limit like any others.
 
-## 4. Where a collection may happen
+## 5. Where a collection may happen
 
 Only where every reference a thread holds is in one of the places §2 lists. That is the case
 
@@ -153,7 +197,7 @@ local of its own. So **what the VM allocates for itself never collects**. VM cod
 object after object without rooting the earlier ones, and nothing has to be rewritten around
 every allocation.
 
-## 5. Writing VM code that collections cannot break
+## 6. Writing VM code that collections cannot break
 
 VM code keeps references in locals of its own, where no root scan looks, and it does get to
 safepoints: whenever it runs Java (`Executor::invoke_*`, class initialization, making a
@@ -190,10 +234,10 @@ stopped, and a third from where it runs:
   `JavaMethod::reflection_ref` are written this way.
 - **A new table that holds references is a new root**, and belongs in `vm/gc/roots.rs`.
 - **Making room is a collection.** Code that calls `gc::make_room` has to be where a
-  collection may happen (§4), like code that calls `gc::collect`. A native method makes room
+  collection may happen (§5), like code that calls `gc::collect`. A native method makes room
   first thing, with its arguments in its frame and nothing else in hand.
 
-## 6. Finding the mistakes: `-XX:+GCStressAtSafepoints`
+## 7. Finding the mistakes: `-XX:+GCStressAtSafepoints`
 
 With this option the interpreter collects at **every** poll and at the start of **every**
 run of Java that VM code starts, not only when the heap is full. The second matters because such a run
@@ -220,7 +264,7 @@ timed out, and goes on with the others. CI runs the suite this way in the
 `build-and-test (GC stress)` job, on the daily schedule and when the workflow is started by
 hand.
 
-## 7. Watching it: `-Xlog:gc`
+## 8. Watching it: `-Xlog:gc`
 
 With `-Xlog:gc`, every collection writes a line to the standard output, in the form HotSpot's
 unified logging gives a full collection:
@@ -238,7 +282,7 @@ down; and how long the collection took once the world was stopped.
 `-Xlog:gc*` does the same. Nothing else of what `-Xlog` takes on HotSpot is read: no other
 tags, levels, outputs or decorations.
 
-## 8. Testing
+## 9. Testing
 
 `tests/integration_tests_gc.rs` runs `GcRootsExample`, which holds objects in each of the
 ways §2 lists, collects, and reads them back — once collecting when asked, once under
@@ -264,6 +308,15 @@ interpreter collected them as they filled the heap, long before an instruction a
 lengths past the longest array, by each of the instructions and by `Array.newInstance()`.
 The messages match the reference JVM.
 
+`GcReferencesExample` makes weak, soft and phantom references to objects it keeps and to
+objects it drops, collects, and tells what became of them: which were cleared, which got to
+their queues, what a `WeakHashMap` and a `Cleaner` made of it, with thousands of references
+and from four threads at once. It fills the heap to see the soft references go before the
+`OutOfMemoryError`. It runs with `-Xmx32m`, both ways, and its output is the reference JVM's.
+
+`GcResourcesExample` leaves files open, mapped buffers mapped and native memory taken, drops
+the objects, and counts the files the process has open until they are closed again.
+
 `GcStressExample` checks the stress option itself: an object that only a weak global reference
 refers to is still there after a loop that allocates nothing without the option, and gone with
 it, though `System.gc()` is never called. One of its tests gives the VM no option of its own
@@ -271,17 +324,20 @@ and expects what the options the suite runs with make of it. A run of the suite 
 that does not get the option through to the VMs fails there, and does not pass for having
 tested nothing.
 
-## 9. What is not there yet
+## 10. What is not there yet
 
-- **`java.lang.ref`.** A `WeakReference`, `SoftReference` or `PhantomReference` holds its
-  referent like any other field does, so none is ever cleared, and nothing is enqueued.
-  Finalizers do not run.
+- **Finalization.** `finalize()` never runs, as on HotSpot with `--finalization=disabled`:
+  no object is registered for it, and the Finalizer thread is not started.
+- **The death of a local variable.** A frame holds what its slots refer to, and a slot keeps
+  its reference until it is written again or the method returns. HotSpot knows a variable to
+  be dead once it is out of scope; here the object of a variable declared in a loop, say, is
+  held until the method is over, and a weak reference to it is not cleared before.
 - **A limit on what native code allocates.** Only `Object.clone()` and `Array.newInstance()`
   make room first. What the VM allocates for itself, the object of a constructor called by
   reflection or through a method handle included, and what third-party native code allocates
-  through JNI, is collected at the next poll at the earliest, and never refused (§3).
+  through JNI, is collected at the next poll at the earliest, and never refused (§4).
 - **The other options that size the heap.** `-Xms` is not read: the heap starts at 8 MB.
 - **A bound on the memory of the process.** `-Xmx` bounds the heap in the sizes its objects
-  have on HotSpot (§3), which is several times less than they take here.
+  have on HotSpot (§4), which is several times less than they take here.
 - **Reuse of references.** A reference is 31 bits and never given out twice, so a program
   can make about two billion objects in its lifetime.

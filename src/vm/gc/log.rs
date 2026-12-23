@@ -81,6 +81,8 @@ mod tests {
             used_before: 15 * 1024 * 1024 + 900_000,
             used: 2 * 1024 * 1024 + 1,
             capacity: 16 * 1024 * 1024,
+            cleared: 12,
+            soft_kept: 3,
         };
         assert_eq!(
             line(

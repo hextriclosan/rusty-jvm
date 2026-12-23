@@ -38,6 +38,15 @@ impl PlatformFile {
         Ok(())
     }
 
+    /// Closes the file that `fd` is the descriptor of, as it was read off a `FileDescriptor`
+    /// that is no more; -1 is the descriptor of no file. The handle that comes with it is
+    /// Windows's.
+    pub fn close_raw(fd: i32, _handle: i64) {
+        if fd != -1 {
+            drop(unsafe { File::from_raw_fd(fd) });
+        }
+    }
+
     pub fn get_handle(_fd: i32) -> Result<i64> {
         Ok(0)
     }

@@ -6,6 +6,7 @@
 //! ([`JavaThread::roots`](crate::vm::jni::java_thread::JavaThread::roots)) when they stop; the
 //! rest is the VM's.
 
+use super::references;
 use crate::vm::error::Result;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::handles;
@@ -39,6 +40,8 @@ pub(super) fn all(world: &StoppedWorld) -> Result<Vec<(&'static str, Vec<i32>)>>
             of_the_vm.into_iter().flatten().copied().collect(),
         ),
         ("a JNI global reference", handles::global_targets()),
+        // the first of them, which refers to the next, and so on
+        ("the pending references", vec![references::pending_head()]),
         ("an interned string", HEAP.interned_strings()),
     ])
 }

@@ -44,6 +44,60 @@ a class first used now: [late, but, here] 2
 }
 
 #[rstest]
+#[case::when_asked(&[])]
+#[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]
+fn should_clear_references_to_what_a_program_dropped(#[case] jvm_options: &[&str]) {
+    // A weak reference does not keep its object: once the program has dropped it, a collection
+    // clears the reference and the Reference Handler puts it on its queue, if it has one. A
+    // reference to an object the program keeps is left alone, and so is one the program cleared
+    // itself. A phantom reference gets to its queue the same way; a WeakHashMap loses the
+    // entries whose keys are gone, and a Cleaner runs the actions of the objects that are. It
+    // works for two thousand references at once, and for four threads that each collect for
+    // themselves. A soft reference keeps its megabyte through a collection, and loses it before
+    // the OutOfMemoryError of a heap filled to its 32 megabytes; one to an object the program
+    // keeps is not cleared even then. Output matches the reference JVM.
+    utils::assert_with_all_args(
+        &[&["-Xmx32m"], jvm_options].concat(),
+        "samples.gc.GcReferencesExample",
+        &[],
+        r#"a weak reference: to what is kept true, to what was dropped null true
+weak references with a queue: the one to what was dropped is on its queue true, and no other true
+a phantom reference: never gives its object true, is on its queue once that is gone true true
+a referent of a referent: true true
+a weak map: 1 entry left of 101, kept
+a cleaner: cleans up after what was dropped true, after what is kept only when told to 1 0
+by hand: cleared true, enqueued true true, and nothing more of either true false
+two thousand of them, cleared, on the queue, more, kept: [1000, 1000, 0, 1000]
+threads at once: [[100, 100, 0, 100], [110, 110, 0, 110], [120, 120, 0, 120], [130, 130, 0, 130]]
+soft references: still there after a collection true, cleared before Java heap space true true, but for the one to what is kept true
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_give_back_what_collected_objects_held_outside_the_heap() {
+    // The cleaners of the class library run once the collector has cleared their phantom
+    // references. A program opens a file as a stream, a RandomAccessFile and a channel, maps
+    // it, and takes a direct buffer, an inflater and a deflater, five times over, and closes or
+    // frees none of them. Once those objects are collected, the files are closed again, by the
+    // count of the descriptors the process has open, where the system tells it, and the file
+    // can be deleted, which a file that is still mapped cannot be on Windows. Nothing is
+    // written to the standard error: a cleaner that failed would say so there. Output matches
+    // the reference JVM.
+    utils::assert_success(
+        "samples.gc.GcResourcesExample",
+        r#"read through what was left open: 1330
+files left open: true, and closed once the streams were collected: true
+the file is as it was written: 21 bytes, deleted true
+"#,
+    );
+}
+
+#[rstest]
 #[case::as_the_heap_fills(&[])]
 #[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]
 fn should_hold_the_heap_to_its_limit(#[case] jvm_options: &[&str]) {

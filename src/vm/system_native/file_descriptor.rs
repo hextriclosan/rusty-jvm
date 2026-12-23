@@ -14,6 +14,16 @@ pub(crate) fn close0(fd_ref: i32) -> Result<()> {
     Ok(())
 }
 
+/// `java.io.FileCleanable.cleanupClose0(IJ)V`
+///
+/// Closes the file of a `FileDescriptor` that was collected with its file still open: what the
+/// cleaner of every stream and `RandomAccessFile` does for one the program never closed. The
+/// descriptor and the handle are what the object held when the cleanup was registered.
+pub(crate) fn cleanup_close0(fd: i32, handle: i64) -> Result<()> {
+    PlatformFile::close_raw(fd, handle);
+    Ok(())
+}
+
 /// `java.io.FileDescriptor.sync0()V`
 pub(crate) fn sync0(fd_ref: i32) -> Result<()> {
     if !PlatformFile::sync(fd_ref)? {
