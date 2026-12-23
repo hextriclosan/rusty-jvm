@@ -1,6 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::heap::java_instance::{ClassName, FieldNameType};
+use crate::vm::heap::object_size;
 use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
@@ -74,6 +75,7 @@ pub(crate) struct JavaClass {
     static_fields_init_state: Arc<ReentrantMutex<InitState>>,
 
     instance_fields_hierarchy: OnceCell<IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>>,
+    instance_size: OnceCell<u64>,
     fields_offset_mapping: OnceCell<IndexSet<FullyQualifiedFieldName>>,
     vtable: OnceCell<IndexMap<String, Arc<JavaMethod>>>,
     #[get = "pub"]
@@ -335,6 +337,7 @@ impl JavaClass {
             nested_class_modifiers,
             static_fields_init_state: Arc::default(),
             instance_fields_hierarchy: OnceCell::new(),
+            instance_size: OnceCell::new(),
             fields_offset_mapping: OnceCell::new(),
             vtable: OnceCell::new(),
             declaring_class,
@@ -597,6 +600,26 @@ impl JavaClass {
             )?;
             Ok(instance_fields_hierarchy)
         })
+    }
+
+    /// What an instance of this class takes of the heap, in bytes: its header and its fields,
+    /// those the classes above this one declare included ([`object_size`]).
+    pub(crate) fn instance_size(&self) -> Result<u64> {
+        self.instance_size
+            .get_or_try_init(|| {
+                lookup::lookup_instance_fields_size(&self.this_class_name)
+                    .map(object_size::of_instance)
+            })
+            .copied()
+    }
+
+    /// What the instance fields this class declares take of an instance of it, in bytes.
+    pub(crate) fn declared_instance_fields_size(&self) -> u64 {
+        self.instance_fields_template
+            .keys()
+            .filter_map(|field_name| self.instance_field_descriptor(field_name))
+            .map(object_size::of_field)
+            .sum()
     }
 
     fn fields_offset_mapping(&self) -> Result<&IndexSet<FullyQualifiedFieldName>> {

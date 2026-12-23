@@ -43,6 +43,11 @@ pub(crate) fn set_pending_array_store_exception(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/lang/ArrayStoreException", message)
 }
 
+/// Sets a pending `NegativeArraySizeException` that says `length`, as HotSpot's does.
+pub(crate) fn set_pending_negative_array_size_exception(length: i32) -> Result<()> {
+    set_pending_exception_with_message("java/lang/NegativeArraySizeException", &length.to_string())
+}
+
 /// Sets a pending `ArrayIndexOutOfBoundsException` with the given message.
 pub(crate) fn set_pending_array_index_out_of_bounds_exception(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/lang/ArrayIndexOutOfBoundsException", message)

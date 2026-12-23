@@ -68,6 +68,9 @@ pub(crate) struct JavaThread {
     /// Whether a `StackOverflowError` is being raised on this thread: the frames and runs that
     /// takes are let past the limits, or raising it would overflow in turn, forever.
     raising_stack_overflow: Cell<bool>,
+    /// Whether an `OutOfMemoryError` is being raised on this thread: the objects that takes are
+    /// let on the heap whatever room it has, or raising it would run out of memory in turn.
+    raising_out_of_memory: Cell<bool>,
     /// The local references native code holds on this thread. See [`LocalFrames`].
     jni_locals: RefCell<LocalFrames>,
     /// The objects the VM made on this thread, or got back from Java, for the instruction it is
@@ -99,6 +102,7 @@ thread_local! {
         stack_size: Cell::new(0),
         native_stack_limit: Cell::new(0),
         raising_stack_overflow: Cell::new(false),
+        raising_out_of_memory: Cell::new(false),
         jni_locals: RefCell::new(LocalFrames::new()),
         in_flight: Rc::new(RefCell::new(Vec::new())),
     };
@@ -114,6 +118,19 @@ pub(crate) struct RaisingStackOverflow {
 impl Drop for RaisingStackOverflow {
     fn drop(&mut self) {
         JAVA_THREAD.with(|t| t.raising_stack_overflow.set(self.was_raising));
+    }
+}
+
+/// Suspends the limit of the heap for the current thread for as long as it lives: returned by
+/// [`JavaThread::raise_out_of_memory`] to whoever raises the `OutOfMemoryError`.
+pub(crate) struct RaisingOutOfMemory {
+    was_raising: bool,
+    _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for RaisingOutOfMemory {
+    fn drop(&mut self) {
+        JAVA_THREAD.with(|t| t.raising_out_of_memory.set(self.was_raising));
     }
 }
 
@@ -246,6 +263,20 @@ impl JavaThread {
     pub(crate) fn raise_stack_overflow() -> RaisingStackOverflow {
         RaisingStackOverflow {
             was_raising: JAVA_THREAD.with(|t| t.raising_stack_overflow.replace(true)),
+            _not_send: PhantomData,
+        }
+    }
+
+    /// Whether an `OutOfMemoryError` is being raised on the current thread.
+    pub(crate) fn raising_out_of_memory() -> bool {
+        JAVA_THREAD.with(|t| t.raising_out_of_memory.get())
+    }
+
+    /// Marks an `OutOfMemoryError` as being raised on the current thread, for as long as the
+    /// returned guard lives.
+    pub(crate) fn raise_out_of_memory() -> RaisingOutOfMemory {
+        RaisingOutOfMemory {
+            was_raising: JAVA_THREAD.with(|t| t.raising_out_of_memory.replace(true)),
             _not_send: PhantomData,
         }
     }

@@ -1,5 +1,6 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::java_instance::JavaInstance::{Base, Class};
+use crate::vm::heap::object_size;
 use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::JavaClass;
@@ -16,6 +17,9 @@ pub type FieldNameType = String;
 #[derive(Debug, Serialize, Clone, new)]
 pub(crate) struct JavaInstanceBase {
     klass_id: usize,
+    /// What the instance takes of the heap, the same for every instance of its class
+    /// ([`JavaClass::instance_size`]).
+    size: u64,
     fields: IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>,
 }
 
@@ -48,6 +52,17 @@ impl Array {
 
     fn allocate_data(type_name: &str, len: usize) -> Vec<u8> {
         vec![0; len * Self::bytes_size(type_name)]
+    }
+
+    /// What an array of `length` elements of the type `type_name` takes of the heap
+    /// ([`object_size`]).
+    pub(crate) fn size_of(type_name: &str, length: usize) -> u64 {
+        object_size::of_array(Self::bytes_size(type_name) as u64, length as u64)
+    }
+
+    /// What this array takes of the heap.
+    pub(crate) fn size(&self) -> u64 {
+        object_size::of_array(1, self.data.len() as u64)
     }
 
     fn bytes_size(type_name: &str) -> usize {
@@ -238,6 +253,16 @@ pub(crate) enum HeapValue {
     Arr(Array),
 }
 
+impl HeapValue {
+    /// What the object takes of the heap, in bytes ([`object_size`]).
+    pub(crate) fn size(&self) -> u64 {
+        match self {
+            HeapValue::Object(instance) => instance.size(),
+            HeapValue::Arr(array) => array.size(),
+        }
+    }
+}
+
 impl JavaInstance {
     pub fn set_field_value(
         &mut self,
@@ -315,6 +340,11 @@ impl JavaInstance {
         CLASSES.get_by_id(instance.klass_id)
     }
 
+    /// What the instance takes of the heap, in bytes ([`object_size`]).
+    pub(crate) fn size(&self) -> u64 {
+        self.get_instance().size
+    }
+
     /// The id of the class this is an instance of. A class mirror is an instance of
     /// `java.lang.Class`, whatever class it mirrors.
     pub(crate) fn klass_id(&self) -> usize {
@@ -378,6 +408,33 @@ mod tests {
         let nested = Array::new_with_values("[[I", &[9]);
         assert!(nested.holds_references());
         assert_eq!(nested.references().collect::<Vec<_>>(), vec![9]);
+    }
+
+    #[test]
+    fn should_size_an_array_by_its_elements() {
+        for (type_name, length, size) in [
+            ("[B", 0, 16),
+            ("[B", 100, 120),
+            ("[C", 3, 24),
+            ("[I", 10, 56),
+            ("[J", 10, 96),
+            ("[Ljava/lang/Object;", 10, 56),
+            ("[[D", 1, 24),
+        ] {
+            assert_eq!(Array::size_of(type_name, length), size, "{type_name}");
+            assert_eq!(
+                HeapValue::Arr(Array::new(type_name, length as i32)).size(),
+                size,
+                "{type_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_take_the_size_of_an_instance_from_its_class() {
+        let instance = Base(JavaInstanceBase::new(0, 24, IndexMap::new()));
+        assert_eq!(instance.size(), 24);
+        assert_eq!(HeapValue::Object(instance).size(), 24);
     }
 
     #[test]

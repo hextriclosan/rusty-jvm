@@ -13,6 +13,7 @@ use dashmap::mapref::one::{MappedRef, MappedRefMut, Ref, RefMut};
 use dashmap::DashMap;
 use serde::Serialize;
 use std::fs::File;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,13 @@ pub(crate) static HEAP: LazyLock<Heap> = LazyLock::new(Heap::default);
 pub(crate) struct Heap {
     data: AutoDashMapI32<HeapValue>,
     ref_by_stringvalue: DashMap<String, i32>,
+    /// What the objects on the heap take of it, in bytes ([`HeapValue::size`]).
+    used: AtomicU64,
+    /// How many bytes the heap may hold before it is collected. The collector sets it after
+    /// every collection (`gc`); there is none until the VM sets the first as it starts.
+    capacity: AtomicU64,
+    /// Whether an allocation has taken the heap past its capacity since it was last collected.
+    overfull: AtomicBool,
 }
 
 impl Default for Heap {
@@ -29,6 +37,9 @@ impl Default for Heap {
         Self {
             data: AutoDashMapI32::new(1), // start from 1 to avoid 0 as a valid reference
             ref_by_stringvalue: DashMap::new(),
+            used: AtomicU64::new(0),
+            capacity: AtomicU64::new(u64::MAX),
+            overfull: AtomicBool::new(false),
         }
     }
 }
@@ -38,10 +49,55 @@ impl Heap {
     /// on: whoever made it holds its reference in a local, and it is not to be collected before
     /// that code is done with the instruction it works on
     /// ([`JavaThread::hold_in_flight`]).
+    ///
+    /// There is always room: nothing is collected here, and nothing is refused. Whoever allocates
+    /// for Java makes room first, which may collect and may fail (`gc::make_room`). An object the
+    /// VM allocates for itself goes on the heap whatever its capacity; if that takes the heap
+    /// past it, the heap is [overfull](Self::is_overfull) until it is collected.
     fn place(&self, value: HeapValue) -> i32 {
+        let size = value.size();
         let reference = self.data.insert_auto(value);
+        let used = self.used.fetch_add(size, Ordering::Relaxed) + size;
+        if used > self.capacity.load(Ordering::Relaxed) {
+            self.overfull.store(true, Ordering::Relaxed);
+        }
         JavaThread::hold_in_flight(reference);
         reference
+    }
+
+    /// What the objects on the heap take of it, in bytes.
+    pub(crate) fn used(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// How many bytes the heap may hold before it is collected.
+    pub(crate) fn capacity(&self) -> u64 {
+        self.capacity.load(Ordering::Relaxed)
+    }
+
+    /// Whether an object of `size` bytes fits on the heap within its capacity.
+    pub(crate) fn has_room_for(&self, size: u64) -> bool {
+        self.used().saturating_add(size) <= self.capacity()
+    }
+
+    /// Whether an allocation has taken the heap past its capacity since it was last collected.
+    pub(crate) fn is_overfull(&self) -> bool {
+        self.overfull.load(Ordering::Relaxed)
+    }
+
+    /// Sets the capacity of the heap, with the objects on it left as they are.
+    pub(crate) fn set_capacity(&self, capacity: u64) {
+        self.capacity.store(capacity, Ordering::Relaxed);
+    }
+
+    /// Notes what a collection found and decided: the objects it left on the heap take `used`
+    /// bytes, and the heap may hold `capacity` bytes before the next one. The heap is not
+    /// overfull from here on even if it is still past its capacity: another collection would
+    /// find nothing more to take off before something is allocated.
+    pub(crate) fn settle(&self, used: u64, capacity: u64) {
+        self.used.store(used, Ordering::Relaxed);
+        self.capacity.store(capacity, Ordering::Relaxed);
+        self.overfull.store(false, Ordering::Relaxed);
     }
 
     pub fn create_instance(&self, java_instance: JavaInstance) -> i32 {
@@ -497,5 +553,80 @@ impl Heap {
         };
 
         Ok(cloned_ref)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_count_what_is_put_on_it() {
+        let heap = Heap::default();
+        assert_eq!(heap.used(), 0);
+
+        heap.create_array("[B", 100);
+        assert_eq!(heap.used(), 120);
+        heap.create_array_with_values("[I", &[1, 2, 3, 4]);
+        assert_eq!(heap.used(), 120 + 32);
+        heap.create_byte_array(&[1, 2, 3]);
+        assert_eq!(heap.used(), 120 + 32 + 24);
+    }
+
+    #[test]
+    fn should_count_a_copy_like_what_it_is_a_copy_of() {
+        let heap = Heap::default();
+        let array = heap.create_array("[I", 10);
+        assert_eq!(heap.used(), 56);
+
+        heap.clone_instance(array).unwrap();
+        assert_eq!(heap.used(), 112);
+    }
+
+    #[test]
+    fn should_have_room_up_to_its_capacity() {
+        let heap = Heap::default();
+        assert!(heap.has_room_for(u64::MAX), "no capacity is set yet");
+
+        heap.set_capacity(200);
+        heap.create_array("[B", 100);
+        assert!(heap.has_room_for(80));
+        assert!(!heap.has_room_for(81));
+        assert!(!heap.has_room_for(u64::MAX));
+    }
+
+    #[test]
+    fn should_be_overfull_once_an_object_takes_it_past_its_capacity() {
+        let heap = Heap::default();
+        heap.set_capacity(200);
+        heap.create_array("[B", 100);
+        assert!(!heap.is_overfull());
+
+        // nothing is refused: the object is on the heap all the same
+        let array = heap.create_array("[B", 100);
+        assert_eq!(heap.used(), 240);
+        assert_eq!(heap.get_array_len(array).unwrap(), 100);
+        assert!(heap.is_overfull());
+    }
+
+    #[test]
+    fn should_take_what_a_collection_leaves_it_with() {
+        let heap = Heap::default();
+        heap.set_capacity(200);
+        let kept = heap.create_array("[B", 100);
+        heap.create_array("[B", 100);
+        assert!(heap.is_overfull());
+
+        heap.sweep(|reference| reference == kept);
+        heap.settle(120, 400);
+        assert_eq!(heap.used(), 120);
+        assert_eq!(heap.capacity(), 400);
+        assert!(!heap.is_overfull());
+
+        // past its capacity still, but with nothing more to find until something is allocated
+        heap.settle(120, 100);
+        assert!(!heap.is_overfull());
+        heap.create_array("[B", 0);
+        assert!(heap.is_overfull());
     }
 }

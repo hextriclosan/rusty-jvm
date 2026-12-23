@@ -1,8 +1,9 @@
 mod utils;
 
+use regex::Regex;
 use rstest::rstest;
 use std::collections::HashMap;
-use utils::ExecutionResult::Success;
+use utils::ExecutionResult::{Failure, Success};
 
 #[ctor::ctor(unsafe)]
 fn before_tests() {
@@ -42,6 +43,182 @@ a class first used now: [late, but, here] 2
     );
 }
 
+#[rstest]
+#[case::as_the_heap_fills(&[])]
+#[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]
+fn should_hold_the_heap_to_its_limit(#[case] jvm_options: &[&str]) {
+    // With -Xmx32m a program allocates ten times that in arrays it drops, and three times what
+    // the heap starts with in plain objects, without ever asking for a collection: the heap is
+    // collected when it is full. What the program keeps past the limit ends in an
+    // OutOfMemoryError it catches and goes on from, whether `new` asked for the object, or
+    // multianewarray for all its arrays at once, or Object.clone() or Array.newInstance(), with
+    // nothing else allocating around them. Runtime reports the limit as maxMemory(), a capacity
+    // as totalMemory() that grows with what is kept and shrinks again, and what is free of it;
+    // an object takes of the heap what it does on HotSpot: 16 bytes more than its bytes for a
+    // byte array, 552 for an object of 64 longs and a reference with a small one it refers to.
+    // Four threads that fill the heap at the same time make room for each other. The messages
+    // are the reference JVM's.
+    utils::assert_with_all_args(
+        &[&["-Xmx32m"], jvm_options].concat(),
+        "samples.gc.HeapLimitExample",
+        &[],
+        r#"arrays of ten times the limit, dropped: 335544320 bytes, the last four of them intact: true
+objects of three times what the heap starts with, dropped: 4794950
+kept until full: Java heap space, with between 28 and 31 megabytes kept: true
+an array past the limit: Java heap space
+arrays of arrays past the limit: Java heap space
+and smaller ones after that: allocated
+allocated by native methods: 14680061, then clones kept until: Java heap space, and new arrays until: Java heap space
+runtime: max is the limit: true, two megabytes take 2097168, a thousand objects 552000, total grows with what is kept: true, used follows: true, total shrinks again: true, free within total: true
+threads at once: [1023276, 1025300, 1027324, 1029348]
+and still running
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_end_a_program_that_keeps_more_than_the_heap_holds() {
+    // An OutOfMemoryError nothing catches ends the program like any other exception, with the
+    // trace of the allocation that found no room, as on the reference JVM.
+    utils::assert_with_all_args(
+        &["-Xmx32m"],
+        "samples.gc.HeapLimitExample",
+        &["without end"],
+        "",
+        r#"Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
+	at samples.gc.HeapLimitExample.keptWithoutEnd(HeapLimitExample.java:221)
+	at samples.gc.HeapLimitExample.main(HeapLimitExample.java:227)
+
+"#,
+        Failure,
+        1,
+        HashMap::default(),
+    );
+}
+
+/// A collection as `-Xlog:gc` writes it, with its sizes in megabytes.
+struct Logged {
+    cause: String,
+    before: u64,
+    after: u64,
+    capacity: u64,
+}
+
+/// Runs the VM with `args` and returns the collections its `-Xlog:gc` logged, each a line in
+/// the form HotSpot's unified logging gives a full collection and numbered from 0 on, and the
+/// lines the program wrote itself.
+fn run_with_log(args: &[&str]) -> (Vec<Logged>, Vec<String>) {
+    let output = utils::get_output_with_raw_args(args);
+    let line = Regex::new(
+        r"^\[\d+\.\d{3}s\]\[info\]\[gc\] GC\((\d+)\) Pause Full \((.+)\) (\d+)M->(\d+)M\((\d+)M\) \d+\.\d{3}ms$",
+    )
+    .unwrap();
+    let megabytes = |number: &str| number.parse::<u64>().unwrap();
+    let (mut logged, mut written) = (Vec::new(), Vec::new());
+    for output_line in output.lines() {
+        if !output_line.starts_with('[') {
+            written.push(output_line.to_string());
+            continue;
+        }
+        let collection = line
+            .captures(output_line)
+            .unwrap_or_else(|| panic!("not a line of the log: {output_line}"));
+        assert_eq!(collection[1], logged.len().to_string(), "{output}");
+        logged.push(Logged {
+            cause: collection[2].to_string(),
+            before: megabytes(&collection[3]),
+            after: megabytes(&collection[4]),
+            capacity: megabytes(&collection[5]),
+        });
+    }
+    (logged, written)
+}
+
+/// How many of `logged` ran for `cause`.
+fn count_of(logged: &[Logged], cause: &str) -> usize {
+    logged
+        .iter()
+        .filter(|collection| collection.cause == cause)
+        .count()
+}
+
+#[rstest]
+#[case::the_tag("-Xlog:gc")]
+#[case::the_tag_and_those_under_it("-Xlog:gc*")]
+fn should_log_every_collection_when_asked(#[case] option: &str) {
+    // -Xlog:gc writes a line for every collection the way HotSpot's unified logging does for a
+    // full one: the time since the VM started, the number of the collection, why it ran, what
+    // was on the heap before and after it with the capacity of the heap, and how long it took.
+    // A program that allocates three times its heap of 8 megabytes in arrays it drops is
+    // collected at least twice for want of room, each time down to less than there was, and once
+    // more when it asks. Under -XX:+GCStressAtSafepoints, which the suite may run with, there
+    // are the collections at the polls in between.
+    let (logged, written) = run_with_log(&["-Xmx8m", option, "samples.gc.GcLogExample"]);
+    assert_eq!(written, ["allocated 25165824 bytes"]);
+
+    for collection in &logged {
+        assert!(collection.after <= collection.before);
+        assert_eq!(collection.capacity, 8);
+        match collection.cause.as_str() {
+            "Allocation Failure" => assert!(collection.after < collection.before),
+            "System.gc()" | "GCStressAtSafepoints" => {}
+            cause => panic!("a collection for an unknown cause: {cause}"),
+        }
+    }
+    if !under_stress() {
+        assert!(count_of(&logged, "Allocation Failure") >= 2);
+        assert_eq!(count_of(&logged, "GCStressAtSafepoints"), 0);
+    }
+    assert_eq!(count_of(&logged, "System.gc()"), 1);
+}
+
+#[test]
+fn should_collect_at_a_poll_what_the_vm_fills_the_heap_with() {
+    // What the VM allocates for itself goes on the heap whatever room there is, and is collected
+    // at the next poll of the interpreter once it has taken the heap past its capacity. The
+    // stack trace of an exception is such an allocation: filled in eight thousand times it comes
+    // to some 7 megabytes, on a heap that may hold 2, with no instruction allocating anything
+    // meanwhile. The log tells that the polls kept up with it: the heap was collected several
+    // times for want of room, and never with as much as 3 megabytes on it. Left to the next
+    // instruction that allocates, it would have been collected once, with all of them on it.
+    let (logged, written) =
+        run_with_log(&["-Xmx2m", "-Xlog:gc", "samples.gc.GcVmAllocationExample"]);
+    assert_eq!(written, ["stack traces filled in: 8000"]);
+
+    for collection in &logged {
+        assert!(collection.before <= 2, "{} megabytes", collection.before);
+    }
+    if !under_stress() {
+        assert!(count_of(&logged, "Allocation Failure") >= 3);
+    }
+}
+
+#[test]
+fn should_not_log_collections_unless_asked() {
+    utils::assert_with_all_args(
+        &["-Xmx8m"],
+        "samples.gc.GcLogExample",
+        &[],
+        "allocated 25165824 bytes\n",
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+/// Whether the suite runs with a collection at every poll (see
+/// `should_give_every_vm_the_options_the_suite_runs_with`).
+fn under_stress() -> bool {
+    utils::extra_vm_options()
+        .iter()
+        .any(|option| option == "-XX:+GCStressAtSafepoints")
+}
+
 /// What the VM says of `GcStressExample` loading a native library, as HotSpot does.
 const LOAD_LIBRARY_WARNINGS: &str = r#"WARNING: A restricted method in java.lang.System has been called
 WARNING: java.lang.System::loadLibrary has been called by samples.gc.GcStressExample in an unnamed module
@@ -68,15 +245,16 @@ fn assert_fate_of_what_nothing_holds(jvm_options: &[&str], fate: &str) {
 #[rstest]
 #[case::not_without_the_option(&["-XX:-GCStressAtSafepoints"], "still there")]
 #[case::with_the_option(&["-XX:+GCStressAtSafepoints"], "gone")]
-fn should_collect_without_being_asked_only_under_stress(
+fn should_collect_with_room_on_the_heap_only_under_stress(
     #[case] jvm_options: &[&str],
     #[case] fate: &str,
 ) {
-    // Nothing collects by itself yet: an object only a weak global JNI reference refers to is
-    // still there after ten thousand turns of a loop, as it is on the reference JVM, which has
-    // no reason to collect that early. With -XX:+GCStressAtSafepoints the interpreter collects at
-    // its polls, and the object is gone without System.gc() ever being called. The option is
-    // given both ways, since the suite itself may run with it: see the next test.
+    // Nothing collects a heap that has room: an object only a weak global JNI reference refers
+    // to is still there after ten thousand turns of a loop that allocates nothing, as it is on
+    // the reference JVM, which has no reason to collect that early either. With
+    // -XX:+GCStressAtSafepoints the interpreter collects at its polls, and the object is gone
+    // without System.gc() ever being called. The option is given both ways, since the suite
+    // itself may run with it: see the next test.
     assert_fate_of_what_nothing_holds(jvm_options, fate);
 }
 
@@ -85,10 +263,12 @@ fn should_give_every_vm_the_options_the_suite_runs_with() {
     // The options in RUSTY_JVM_TEST_VM_OPTIONS go to every VM the tests start. With
     // -XX:+GCStressAtSafepoints among them the whole suite runs with a collection at every poll,
     // as the scheduled CI job does, and this VM, which is given no option of its own, collects
-    // without being asked. Without, it does not. So a run under stress that does not get the
+    // with room on its heap. Without, it does not. So a run under stress that does not get the
     // option through to the VM fails here, and does not pass for having tested nothing.
-    let under_stress = utils::extra_vm_options()
-        .iter()
-        .any(|option| option == "-XX:+GCStressAtSafepoints");
-    assert_fate_of_what_nothing_holds(&[], if under_stress { "gone" } else { "still there" });
+    let fate = if under_stress() {
+        "gone"
+    } else {
+        "still there"
+    };
+    assert_fate_of_what_nothing_holds(&[], fate);
 }

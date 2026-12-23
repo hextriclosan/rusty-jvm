@@ -188,6 +188,7 @@ impl MethodArea {
         let (id, _key, klass) = CLASSES.get_full(class_name)?;
         Ok(JavaInstance::Base(JavaInstanceBase::new(
             id,
+            klass.instance_size()?,
             klass.instance_fields_hierarchy()?.clone(),
         )))
     }
