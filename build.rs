@@ -30,6 +30,8 @@ fn main() -> anyhow::Result<()> {
         without_target
     };
     println!("cargo:rustc-env=JNI_TEST_LIB_PATH={}", path.display());
+    // for the tests to build the library for the profile they look for it in
+    println!("cargo:rustc-env=JNI_TEST_LIB_PROFILE={profile}");
 
     // the published crate comes without the tests, and so has no test classes to compile
     if !Path::new("tests/test_data").is_dir() {

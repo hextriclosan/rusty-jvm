@@ -234,6 +234,53 @@ jobs:
             ${{ steps.img.outputs.name }}:latest \
             cargo nextest run --workspace --locked --target s390x-unknown-linux-gnu --no-fail-fast --jobs 8
 
+  test-under-gc-stress:
+    needs:
+      - should-run
+      - build-and-test
+
+    if: |
+      always() &&
+      needs.build-and-test.result == 'success' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule'
+      )
+
+    name: build-and-test (GC stress)
+    runs-on: ubuntu-latest
+    # A VM that deadlocks under stress is killed by the test runner. This is for what gets past it.
+    timeout-minutes: 180
+    env:
+      # The test harness gives these to every VM a test starts, which then collects garbage at
+      # every safepoint poll: see docs/garbage_collection.md.
+      RUSTY_JVM_TEST_VM_OPTIONS: -XX:+GCStressAtSafepoints
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Run tests under GC stress
+        # On a release build: a debug one takes about an hour for the suite under stress.
+        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile gc-stress
+
   build-and-test-with-coverage:
     needs:
       - should-run

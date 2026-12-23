@@ -5,6 +5,7 @@
 * JNI local, global and weak global references: `NewLocalRef`, `NewGlobalRef`, `NewWeakGlobalRef` and their `Delete` counterparts, `PushLocalFrame`, `PopLocalFrame`, `EnsureLocalCapacity` and `GetObjectRefType`. The second part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * `System.gc()` stops every thread at a safepoint and starts them again, whether they run or are blocked in `sleep`, `wait`, `park`, a read or a write; nothing is collected yet. The third part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * `System.gc()` collects the garbage: a precise, non-moving mark and sweep collector takes the objects that nothing can reach off the heap, and clears weak global JNI references to them. `-XX:+GCStressAtSafepoints` collects at every safepoint poll, for testing. The fourth part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+* `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 
 
 # 0.6.0
