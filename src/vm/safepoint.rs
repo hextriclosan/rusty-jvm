@@ -413,7 +413,6 @@ pub(crate) fn lock_reentrant<T>(mutex: &ReentrantMutex<T>) -> ReentrantMutexGuar
 /// The world, stopped: every thread that runs Java is safe, and stays safe until this is dropped.
 pub(crate) struct StoppedWorld {
     /// Every reference the threads of the world hold, the `java.lang.Thread` of each included.
-    #[allow(dead_code)] // read by the collector added in a later step
     roots: Vec<i32>,
     /// What keeps the thread that stopped the world safe with the others. Its roots are on file
     /// like theirs, and it runs again once the world has started.
@@ -421,8 +420,8 @@ pub(crate) struct StoppedWorld {
 }
 
 impl StoppedWorld {
-    #[cfg(test)]
-    fn roots(&self) -> &[i32] {
+    /// Every object the threads of the world keep alive.
+    pub(crate) fn roots(&self) -> &[i32] {
         &self.roots
     }
 }

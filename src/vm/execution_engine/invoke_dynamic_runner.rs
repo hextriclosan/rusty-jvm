@@ -6,7 +6,7 @@ use crate::vm::execution_engine::ldc_resolution_manager::{
 use crate::vm::execution_engine::ops_reference_processor::prepare_invoke_context;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::clazz_ref;
+use crate::vm::helper::{arg_slots, clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
@@ -20,13 +20,24 @@ use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::BootstrapMethodInfo;
 use jdescriptor::MethodDescriptor;
+use std::sync::Arc;
 
 /// The `InvokeDynamicRunner` is responsible for handling the `invokedynamic` instruction in the JVM.
 /// It resolves the dynamic call site, caches the resolved method, and invokes it with the appropriate
 /// arguments.
 #[derive(Debug, Default)]
 pub(crate) struct InvokeDynamicRunner {
-    resolved_methods: DashMap<u16, ResolvedMethod>,
+    resolved_methods: DashMap<u16, Arc<ResolvedMethod>>,
+}
+
+impl InvokeDynamicRunner {
+    /// The call sites linked so far, each an object only this cache holds.
+    pub(crate) fn references(&self) -> Vec<i32> {
+        self.resolved_methods
+            .iter()
+            .map(|resolved| resolved.method_handle_dynamic_invoked_ref())
+            .collect()
+    }
 }
 
 #[derive(Debug, new, CopyGetters, Getters)]
@@ -121,18 +132,43 @@ impl InvokeDynamicRunner {
         current_class_name: &str,
         invokedynamic_index: u16,
     ) -> Result<()> {
-        let entry = &self
-            .resolved_methods
-            .entry(invokedynamic_index)
-            .or_try_insert_with(|| Self::resolve(current_class_name, invokedynamic_index))?;
-        let resolved_method = entry.value();
+        let resolved_method = self.resolved(current_class_name, invokedynamic_index)?;
 
         let method_handle_dynamic_invoked_ref =
             resolved_method.method_handle_dynamic_invoked_ref();
         let method_descriptor = resolved_method.invoke_dynamic_method_type_desc();
         let args_to_invoke_with = prepare_invoke_context(stack_frames, method_descriptor, false)?;
+        // The arguments are off the caller's operand stack and in no frame yet: the handle runs
+        // Java of its own, and may initialize a class, before its target's frame takes them.
+        let _roots = JavaThread::hold_temp_roots(arg_slots(
+            &ref_arg_chunks(method_descriptor, false)?,
+            &args_to_invoke_with,
+        )?);
 
         invoke_exact(method_handle_dynamic_invoked_ref, &args_to_invoke_with)
+    }
+
+    /// What the call site is linked to, linking it first if this is its first run.
+    ///
+    /// No part of the cache is locked while the call site is linked, nor while it runs: both are
+    /// Java code, which a thread can be stopped in for a garbage collection that has to read the
+    /// cache, and which can get to another call site of the class on the same thread. If several
+    /// threads link the call site at once, the first to finish wins and the others take its
+    /// result, as JVMS §5.4.3.6 has it.
+    fn resolved(
+        &self,
+        current_class_name: &str,
+        invokedynamic_index: u16,
+    ) -> Result<Arc<ResolvedMethod>> {
+        if let Some(resolved) = self.resolved_methods.get(&invokedynamic_index) {
+            return Ok(Arc::clone(&resolved));
+        }
+        let resolved = Arc::new(Self::resolve(current_class_name, invokedynamic_index)?);
+        let winner = self
+            .resolved_methods
+            .entry(invokedynamic_index)
+            .or_insert(resolved);
+        Ok(Arc::clone(&winner))
     }
 
     fn resolve(current_class_name: &str, invokedynamic_index: u16) -> Result<ResolvedMethod> {

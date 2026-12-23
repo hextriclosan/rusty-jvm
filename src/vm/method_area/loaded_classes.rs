@@ -43,6 +43,14 @@ impl LoadedClasses {
         self.loaded_classes.contains_key(fully_qualified_class_name)
     }
 
+    /// Every class loaded so far. None is ever unloaded.
+    pub(crate) fn all(&self) -> Vec<Arc<JavaClass>> {
+        self.id_index
+            .iter()
+            .map(|entry| Arc::clone(&entry.klass))
+            .collect()
+    }
+
     /// Gets class by its internal id
     pub fn get_by_id(&self, id: usize) -> Result<Arc<JavaClass>> {
         self.id_index

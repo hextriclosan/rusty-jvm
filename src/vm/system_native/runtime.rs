@@ -1,6 +1,6 @@
 use crate::vm::error::Result;
+use crate::vm::gc;
 use crate::vm::heap::heap_size::max_heap_size;
-use crate::vm::safepoint;
 
 /// The maximum heap size as a Java `long`, a size past what one holds being no limit at all.
 fn max_memory_bytes() -> i64 {
@@ -14,11 +14,9 @@ pub(crate) fn max_memory(_this: i32) -> Result<i64> {
 
 /// `java.lang.Runtime.gc()V`
 ///
-/// Stops the world, as a collection has to before anything else, and starts it again: there is no
-/// collector yet to run in between, so nothing is taken off the heap. Every thread still stops and
-/// puts its roots on file, which is the half of a collection the rest of the VM has to get right.
+/// Collects the garbage. See [`gc`].
 pub(crate) fn gc(_this: i32) -> Result<()> {
-    drop(safepoint::stop_the_world());
+    gc::collect()?;
     Ok(())
 }
 

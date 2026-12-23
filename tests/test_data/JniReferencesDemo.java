@@ -82,6 +82,24 @@ public class JniReferencesDemo {
         System.out.println("local on another thread, and on its own: "
                 + Arrays.toString(confined(object)));
 
+        // what only a weak global reference refers to is garbage, and the reference finds null
+        keep(new Object(), WEAK_GLOBAL);
+        System.gc();
+        System.out.println("weak global to garbage, after a collection: type=" + keptRefType()
+                + " null=" + keptIs(null));
+        deleteKept(WEAK_GLOBAL);
+        keep(object, WEAK_GLOBAL);
+        System.gc();
+        System.out.println("weak global to an object still held, after a collection: type="
+                + keptRefType() + " same=" + keptIs(object));
+        deleteKept(WEAK_GLOBAL);
+        // a global reference is enough to hold an object
+        keep(new Object(), GLOBAL);
+        System.gc();
+        System.out.println("global to an object nothing else holds, after a collection: type="
+                + keptRefType() + " null=" + keptIs(null));
+        deleteKept(GLOBAL);
+
         // a call starts with a clean frame, whatever the ones before it left behind
         System.out.println("after all that: " + Arrays.toString(refTypes(object)));
     }

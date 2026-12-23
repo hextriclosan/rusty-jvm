@@ -80,9 +80,9 @@ semantics. If `start0` fails to spawn the OS thread, the "started" markers
 ## 4. Object monitors (`vm/monitor.rs`)
 
 Every object can be a monitor. One is inflated lazily on first use and keyed by
-the object's heap reference in a `DashMap` (objects never move — no GC — so the
-`i32` key is stable). A monitor is a **reentrant** lock (owner `ThreadId` +
-recursion count) plus a condition queue:
+the object's heap reference in a `DashMap` (objects never move, so the `i32` key
+is stable; the monitor of an object that is collected goes with it). A monitor is
+a **reentrant** lock (owner `ThreadId` + recursion count) plus a condition queue:
 
 ```rust
 struct MonitorState { owner: Option<ThreadId>, count: u32, waiters: u32, to_wake: u32 }
@@ -239,9 +239,8 @@ happens at a time. A thread is known to the world from before it exists — its
 parent announces it in `Thread.start()`, with its `Thread` object as its root, so
 the object survives until the thread itself is up — until it ends.
 
-`System.gc()` (`Runtime.gc()`) stops the world and starts it again. There is no
-collector yet to run in between; this is the half of a collection that the rest of
-the VM has to get right first.
+`System.gc()` (`Runtime.gc()`) stops the world and collects the garbage, which
+[garbage_collection.md](garbage_collection.md) describes.
 
 **Stack traces.** `Thread.getStackTrace()` on another thread raises that thread's
 flag only. The target reaches the poll, **collects its own stack**, hands the

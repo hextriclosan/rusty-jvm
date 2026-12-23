@@ -8,6 +8,8 @@ use crate::vm::execution_engine::{
     ops_conversion_processor, ops_extended_processor, ops_load_processor, ops_math_processor,
     ops_reference_processor, ops_stack_processor, ops_store_processor,
 };
+use crate::vm::gc;
+use crate::vm::helper::is_reference;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::safepoint;
@@ -50,6 +52,16 @@ impl Engine {
         let result = last_frame_mut(&mut stack_frames)
             .and_then(|frame| enter_method_monitor(frame, java_method))
             .and_then(|()| Self::interpret(&mut stack_frames));
+        // The run hands an object it returns, or the exception it ended in, to the VM code that
+        // started it, which keeps it in a local and may well run more Java before it passes it
+        // on. With the frames of this run gone, nothing else is sure to hold it.
+        match &result {
+            Ok(value) if is_reference(java_method.get_method_descriptor().return_type()) => {
+                JavaThread::hold_in_flight(value.first().copied().unwrap_or(0));
+            }
+            Err(error) => JavaThread::hold_in_flight(error.throwable_ref().unwrap_or(0)),
+            Ok(_) => {}
+        }
         if result.is_err() {
             // An error discards this segment, frames and all, instead of unwinding it: an uncaught
             // exception coming out of a nested segment (a failing class initializer, say) or an
@@ -75,10 +87,26 @@ impl Engine {
         );
         let mut poll_counter: u32 = 0;
         let mut last_value = vec![];
+        // What VM code makes while it handles an instruction is held for it until the instruction
+        // is done: from the next one on, whatever is still needed is in a frame.
+        let in_flight = JavaThread::in_flight();
+        // A run that VM code started may block before it ever gets to a poll, on a monitor or in
+        // a read, and another thread may collect meanwhile. Under stress every run therefore
+        // starts with a collection, so that whatever its caller holds without rooting it is lost
+        // on the spot, not once a thread happens to collect at the wrong moment.
+        if gc::stress() {
+            gc::collect()?;
+        }
         while !stack_frames.is_empty() {
+            in_flight.release();
             poll_counter = poll_counter.wrapping_add(1);
             if poll_counter % SAFEPOINT_POLL_INTERVAL == 0 {
                 safepoint.poll();
+                // between two instructions every reference of the thread is in a frame or a
+                // temporary root scope, which makes this a place to collect at
+                if gc::stress() {
+                    gc::collect()?;
+                }
             }
             // Stamp the instruction's start pc so that, if this opcode raises an implicit
             // NullPointerException, the throwable's backtrace records the faulting bytecode index
@@ -152,6 +180,7 @@ impl Engine {
             }
         }
 
+        in_flight.release();
         Ok(last_value)
     }
 }

@@ -34,19 +34,22 @@ struct Availability {
 /// HotSpot's net library works this out when it's loaded.
 fn availability() -> Result<&'static Availability> {
     static AVAILABILITY: OnceCell<Availability> = OnceCell::new();
-    AVAILABILITY.get_or_try_init(|| {
-        let property_ref = StringPoolHelper::get_string("java.net.preferIPv4Stack")?;
-        let prefer_ipv4_stack = Executor::invoke_static_method(
-            "java/lang/Boolean",
-            "getBoolean:(Ljava/lang/String;)Z",
-            &[property_ref.into()],
-        )?[0]
-            != 0;
-        Ok(Availability {
-            ipv4: ipv4_supported(),
-            ipv6: ipv6_supported() && !prefer_ipv4_stack,
-        })
-    })
+    if let Some(availability) = AVAILABILITY.get() {
+        return Ok(availability);
+    }
+    // Worked out before the cell is touched, not inside it: it runs Java, and a thread that
+    // waited on the cell meanwhile could not be stopped for a garbage collection.
+    let property_ref = StringPoolHelper::get_string("java.net.preferIPv4Stack")?;
+    let prefer_ipv4_stack = Executor::invoke_static_method(
+        "java/lang/Boolean",
+        "getBoolean:(Ljava/lang/String;)Z",
+        &[property_ref.into()],
+    )?[0]
+        != 0;
+    Ok(AVAILABILITY.get_or_init(|| Availability {
+        ipv4: ipv4_supported(),
+        ipv6: ipv6_supported() && !prefer_ipv4_stack,
+    }))
 }
 
 #[cfg(unix)]

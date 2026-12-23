@@ -7,6 +7,7 @@ use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
 use crate::vm::heap::java_instance::JavaInstance::Class;
 use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
+use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
 use dashmap::mapref::one::{MappedRef, MappedRefMut, Ref, RefMut};
 use dashmap::DashMap;
@@ -33,8 +34,18 @@ impl Default for Heap {
 }
 
 impl Heap {
+    /// Puts `value` on the heap and returns its reference. The object is in flight from here
+    /// on: whoever made it holds its reference in a local, and it is not to be collected before
+    /// that code is done with the instruction it works on
+    /// ([`JavaThread::hold_in_flight`]).
+    fn place(&self, value: HeapValue) -> i32 {
+        let reference = self.data.insert_auto(value);
+        JavaThread::hold_in_flight(reference);
+        reference
+    }
+
     pub fn create_instance(&self, java_instance: JavaInstance) -> i32 {
-        self.data.insert_auto(Object(java_instance))
+        self.place(Object(java_instance))
     }
 
     pub fn set_object_field_value(
@@ -220,12 +231,11 @@ impl Heap {
     }
 
     pub(crate) fn create_array(&self, type_name: &str, len: i32) -> i32 {
-        self.data.insert_auto(Arr(Array::new(type_name, len)))
+        self.place(Arr(Array::new(type_name, len)))
     }
 
     pub(crate) fn create_array_with_values(&self, type_name: &str, array: &[i32]) -> i32 {
-        self.data
-            .insert_auto(Arr(Array::new_with_values(type_name, array)))
+        self.place(Arr(Array::new_with_values(type_name, array)))
     }
 
     /// Creates a `byte[]` holding `bytes`.
@@ -406,6 +416,41 @@ impl Heap {
 
         let result = self.get_array_len(arrayref)?;
         Ok(Some(result))
+    }
+
+    /// Runs `inspect` on the object `reference` refers to, `None` if there is no such object.
+    /// `inspect` must leave the heap alone: the object's part of it is locked meanwhile.
+    pub(crate) fn inspect<R>(
+        &self,
+        reference: i32,
+        inspect: impl FnOnce(&HeapValue) -> R,
+    ) -> Option<R> {
+        self.data.get(reference).map(|entry| inspect(entry.value()))
+    }
+
+    /// One past the largest reference given out so far: references only grow.
+    pub(crate) fn next_reference(&self) -> i32 {
+        self.data.next_key()
+    }
+
+    /// How many objects are on the heap.
+    pub(crate) fn object_count(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Takes every object off the heap that `is_live` does not vouch for. Its reference is never
+    /// given to another object, so whoever still had it would find nothing rather than a stranger.
+    pub(crate) fn sweep(&self, is_live: impl FnMut(i32) -> bool) {
+        self.data.retain(is_live);
+    }
+
+    /// The interned strings. Each stays for good: nothing tells whether it will be asked for
+    /// again, by a class loaded later or by `String.intern`.
+    pub(crate) fn interned_strings(&self) -> Vec<i32> {
+        self.ref_by_stringvalue
+            .iter()
+            .map(|entry| *entry.value())
+            .collect()
     }
 
     pub(crate) fn get_const_string_ref(&self, string: &str) -> Option<i32> {

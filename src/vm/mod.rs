@@ -3,6 +3,7 @@ mod commons;
 mod error;
 mod exception;
 mod execution_engine;
+mod gc;
 mod heap;
 mod helper;
 mod jni;
@@ -70,6 +71,7 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
     init_perf_file(arguments)?;
     thread_stack::init_stack_size(arguments.jvm_options())?;
     heap_size::init_max_heap_size(arguments.jvm_options())?;
+    gc::init(arguments.advanced_jvm_options());
 
     // Java's main thread runs on an OS thread of its own, as HotSpot's launcher has it, so that
     // its OS stack is sized after its Java stack like every other Java thread's.

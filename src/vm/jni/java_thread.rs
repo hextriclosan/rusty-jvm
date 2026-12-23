@@ -70,6 +70,21 @@ pub(crate) struct JavaThread {
     raising_stack_overflow: Cell<bool>,
     /// The local references native code holds on this thread. See [`LocalFrames`].
     jni_locals: RefCell<LocalFrames>,
+    /// The objects the VM made on this thread, or got back from Java, for the instruction it is
+    /// working on: roots until the instruction is done.
+    ///
+    /// VM code keeps what it makes in locals of its own, where no root scan looks, and often runs
+    /// Java before it hands the object on: the strings of an array it is filling, the parts of a
+    /// `Method` it is assembling, a lookup it needs for the next call. A collection in that run
+    /// of Java must not take the object. So every object a thread allocates is noted here, and so
+    /// is every reference a run of Java returns to VM code. The interpreter loop that handles the
+    /// instruction forgets them all when it gets to the next one, by which time whatever is still
+    /// needed is in a frame; nested loops only forget what was noted since they started. What VM
+    /// code makes outside any instruction, as the VM starts up, stays noted for good.
+    ///
+    /// What this does not cover is a reference that was neither made nor returned here: one popped
+    /// off an operand stack still needs a temporary root scope if Java runs while it is held.
+    in_flight: Rc<RefCell<Vec<i32>>>,
 }
 
 thread_local! {
@@ -85,6 +100,7 @@ thread_local! {
         native_stack_limit: Cell::new(0),
         raising_stack_overflow: Cell::new(false),
         jni_locals: RefCell::new(LocalFrames::new()),
+        in_flight: Rc::new(RefCell::new(Vec::new())),
     };
 }
 
@@ -136,6 +152,25 @@ impl TempRootsGuard {
 impl Drop for TempRootsGuard {
     fn drop(&mut self) {
         JAVA_THREAD.with(|t| t.temp_roots.borrow_mut().truncate(self.restore_to));
+    }
+}
+
+/// The objects noted as in flight on a thread since this was taken, with
+/// [`JavaThread::in_flight`]. Taken once by an interpreter loop and kept, so that forgetting them
+/// at every instruction does not have to find the thread's state again.
+pub(crate) struct InFlight {
+    held: Rc<RefCell<Vec<i32>>>,
+    mark: usize,
+}
+
+impl InFlight {
+    /// Forgets the objects noted since this was taken.
+    #[inline]
+    pub(crate) fn release(&self) {
+        let mut held = self.held.borrow_mut();
+        if held.len() > self.mark {
+            held.truncate(self.mark);
+        }
     }
 }
 
@@ -309,9 +344,27 @@ impl JavaThread {
         })
     }
 
+    /// Notes that the VM made the object `reference` refers to, or got it back from Java, for the
+    /// instruction it is working on. See the `in_flight` field.
+    pub(crate) fn hold_in_flight(reference: i32) {
+        if reference != 0 {
+            JAVA_THREAD.with(|t| t.in_flight.borrow_mut().push(reference));
+        }
+    }
+
+    /// The objects in flight on the calling thread from here on: what an interpreter loop takes
+    /// when it starts, to forget at every instruction what was noted since.
+    pub(crate) fn in_flight() -> InFlight {
+        JAVA_THREAD.with(|t| InFlight {
+            held: Rc::clone(&t.in_flight),
+            mark: t.in_flight.borrow().len(),
+        })
+    }
+
     /// Every object the calling thread keeps alive by itself, its roots: what its frames hold, in
     /// every segment of its stack, what its temporary root scopes and the local references of its
-    /// native code hold, its pending exception, its `java.lang.Thread` and its `ScopedValue` cache.
+    /// native code hold, what the VM made for the instruction in progress, its pending exception,
+    /// its `java.lang.Thread` and its `ScopedValue` cache.
     ///
     /// A thread puts these on file when it stops at a safepoint, for whoever stopped it to start
     /// from. Like its stack, it collects them of itself: nothing reaches into another thread.
@@ -326,6 +379,7 @@ impl JavaThread {
                 roots.extend(frames.iter().flat_map(StackFrame::roots));
             }
             roots.extend(t.jni_locals.borrow().targets());
+            roots.extend(t.in_flight.borrow().iter());
             roots.extend(t.exception_pending.get());
             roots.extend(t.current_thread.get());
             roots.push(t.scoped_value_cache.get());
@@ -490,5 +544,30 @@ mod temp_roots_tests {
 
         drop(outer);
         assert!(JavaThread::temp_root_refs().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod in_flight_tests {
+    use super::*;
+
+    #[test]
+    fn should_hold_what_is_in_flight_until_it_is_released() {
+        let outer = JavaThread::in_flight();
+        JavaThread::hold_in_flight(5);
+        JavaThread::hold_in_flight(0); // null refers to no object
+        assert_eq!(JavaThread::roots(), vec![5]);
+
+        // a nested interpreter loop forgets what was noted since it started, and no more
+        let inner = JavaThread::in_flight();
+        JavaThread::hold_in_flight(6);
+        assert_eq!(JavaThread::roots(), vec![5, 6]);
+        inner.release();
+        assert_eq!(JavaThread::roots(), vec![5]);
+        inner.release();
+        assert_eq!(JavaThread::roots(), vec![5]);
+
+        outer.release();
+        assert!(JavaThread::roots().is_empty());
     }
 }

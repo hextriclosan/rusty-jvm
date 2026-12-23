@@ -5720,9 +5720,11 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 fn should_keep_jni_references_as_native_code_makes_and_deletes_them() {
     // A local reference lasts until it is deleted, its frame is popped or its native method
     // returns, and only on its thread; a global or weak global one until it is deleted. Each is a
-    // token of its own, and one that is no more is JNIInvalidRefType. Output matches the reference
-    // JVM, the capacities refused without an exception included, but for the deleted local
-    // reference in the first and the last line, which HotSpot still takes for a local one.
+    // token of its own, and one that is no more is JNIInvalidRefType. A weak global reference does
+    // not keep its object from being collected, and refers to null once it is; a global one does.
+    // Output matches the reference JVM, the capacities refused without an exception included, but
+    // for the deleted local reference in the first and the last line, which HotSpot still takes
+    // for a local one.
     let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
     utils::assert_with_all_args(
         &[&lib_dir_path],
@@ -5741,6 +5743,9 @@ capacities: [0, 0, 0, -1, -1, -1, -1, -1, 0, 0]
 local references made in one call: 100000
 local of a call that came back three times: 1
 local on another thread, and on its own: [0, 1]
+weak global to garbage, after a collection: type=3 null=1
+weak global to an object still held, after a collection: type=3 same=1
+global to an object nothing else holds, after a collection: type=2 null=0
 after all that: [1, 1, 2, 3, 0, 0, 0]
 "#,
         r#"WARNING: A restricted method in java.lang.System has been called
