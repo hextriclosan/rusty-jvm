@@ -11,6 +11,7 @@
 //! after the Java stack, and a run that would start too close to its end raises
 //! `StackOverflowError` as well, rather than the process dying of the overflow.
 
+use crate::vm::commons::memory_size::parse_memory_size;
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::jni::java_thread::JavaThread;
@@ -63,7 +64,7 @@ pub(crate) fn init_stack_size(jvm_options: &[String]) -> Result<()> {
     let mut size = 0;
     for option in jvm_options {
         if let Some(value) = option.strip_prefix("-Xss") {
-            size = parse_size(value).ok_or_else(|| {
+            size = parse_memory_size(value).ok_or_else(|| {
                 Error::new_execution(&format!("Invalid thread stack size: {option}"))
             })?;
             if size > MAX_STACK_SIZE {
@@ -204,68 +205,9 @@ fn stack_pointer() -> usize {
     std::hint::black_box(&marker) as *const u8 as usize
 }
 
-/// `-Xss`'s value in bytes, as HotSpot reads it: `512k`, `1m`, `1048576`, `0x100000`, ... `None`
-/// for anything else, a size past what 64 bits hold included.
-fn parse_size(value: &str) -> Option<u64> {
-    let (digits, radix) = match value.strip_prefix("0x").or(value.strip_prefix("0X")) {
-        Some(hex) => (hex, 16),
-        None => (value, 10),
-    };
-    let end = digits
-        .find(|c: char| !c.is_digit(radix))
-        .unwrap_or(digits.len());
-    let (digits, suffix) = digits.split_at(end);
-    if digits.is_empty() {
-        return None;
-    }
-    let multiplier: u64 = match suffix {
-        "" => 1,
-        "k" | "K" => 1 << 10,
-        "m" | "M" => 1 << 20,
-        "g" | "G" => 1 << 30,
-        "t" | "T" => 1 << 40,
-        _ => return None,
-    };
-    u64::from_str_radix(digits, radix)
-        .ok()?
-        .checked_mul(multiplier)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn should_parse_sizes_as_hotspot_spells_them() {
-        assert_eq!(parse_size("1048576"), Some(1024 * 1024));
-        assert_eq!(parse_size("512k"), Some(512 * 1024));
-        assert_eq!(parse_size("512K"), Some(512 * 1024));
-        assert_eq!(parse_size("2m"), Some(2 * 1024 * 1024));
-        assert_eq!(parse_size("1G"), Some(1024 * 1024 * 1024));
-        assert_eq!(parse_size("1t"), Some(1 << 40));
-        assert_eq!(parse_size("0x100000"), Some(1024 * 1024));
-        assert_eq!(parse_size("0X1k"), Some(1024));
-        assert_eq!(parse_size("0x1b"), Some(27));
-        assert_eq!(parse_size("01m"), Some(1024 * 1024));
-        assert_eq!(parse_size("0"), Some(0));
-        assert_eq!(parse_size("18446744073709551615"), Some(u64::MAX));
-    }
-
-    #[test]
-    fn should_reject_what_is_not_a_size() {
-        assert_eq!(parse_size(""), None);
-        assert_eq!(parse_size("k"), None);
-        assert_eq!(parse_size("0x"), None);
-        assert_eq!(parse_size("abc"), None);
-        assert_eq!(parse_size("1x"), None);
-        assert_eq!(parse_size("1kk"), None);
-        assert_eq!(parse_size("1.5m"), None);
-        assert_eq!(parse_size("-1m"), None);
-        assert_eq!(parse_size("+1m"), None);
-        assert_eq!(parse_size(" 1m"), None);
-        assert_eq!(parse_size("18446744073709551616"), None);
-        assert_eq!(parse_size("99999999999999999k"), None);
-    }
 
     #[test]
     fn should_size_a_thread_as_its_constructor_asks() {

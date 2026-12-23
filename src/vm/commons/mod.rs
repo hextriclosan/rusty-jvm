@@ -1,1 +1,2 @@
 pub(crate) mod auto_dash_map;
+pub(crate) mod memory_size;

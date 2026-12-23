@@ -23,6 +23,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::execution_engine::thread_stack;
+use crate::vm::heap::heap_size;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::launcher::resolve_and_execute_main_method;
 use crate::vm::launcher::LaunchMode::{LmClass, LmJar};
@@ -68,6 +69,7 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
 
     init_perf_file(arguments)?;
     thread_stack::init_stack_size(arguments.jvm_options())?;
+    heap_size::init_max_heap_size(arguments.jvm_options())?;
 
     // Java's main thread runs on an OS thread of its own, as HotSpot's launcher has it, so that
     // its OS stack is sized after its Java stack like every other Java thread's.
