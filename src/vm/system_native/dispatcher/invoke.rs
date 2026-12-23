@@ -2,7 +2,9 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers::set_pending_unsatisfied_link_error_without_message;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::helper::clazz_ref;
+use crate::vm::jni::handles;
 use crate::vm::jni::jni_env::get_jni_env;
+use crate::vm::jni::local_frames::NativeFrame;
 use crate::vm::jni::native_registration_impl::{registered_native, RegisteredNative};
 use crate::vm::stack::stack_value::StackValue;
 use crate::vm::system_native::dispatcher::args::build_args;
@@ -10,6 +12,7 @@ use crate::vm::system_native::dispatcher::builtin_natives::find_builtin_native;
 use crate::vm::system_native::dispatcher::cif_cache::get_cif;
 use crate::vm::system_native::dispatcher::utils::get_symbol_address;
 use jdescriptor::{MethodDescriptor, TypeDescriptor};
+use jni_sys::jobject;
 use libffi::high::CodePtr;
 use libffi::middle::{Arg, Cif};
 use std::ffi::c_void;
@@ -32,30 +35,50 @@ pub(crate) fn invoke(method_signature: &str, args: &[i32], is_static: bool) -> R
     let clazz_ref = clazz_ref(class_name)?;
     let name_signature = format!("{method_name}:{descriptor}");
     // like HotSpot, a binding of RegisterNatives takes precedence
-    let symbol_address = match registered_native(class_name, &name_signature) {
-        Some(RegisteredNative::Function(address)) => address,
+    let (symbol_address, is_builtin) = match registered_native(class_name, &name_signature) {
+        Some(RegisteredNative::Function(address)) => (address, false),
         Some(RegisteredNative::Unlinked) => {
             set_pending_unsatisfied_link_error_without_message()?;
             return Ok(vec![]);
         }
         None => match find_builtin_native(method_signature) {
-            Some(address) => address,
-            None => resolve_library_symbol(clazz_ref, &short_name, &long_name)?,
+            Some(address) => (address, true),
+            None => (
+                resolve_library_symbol(clazz_ref, &short_name, &long_name)?,
+                false,
+            ),
         },
     };
 
     let fun_ptr: *mut c_void =
         std::ptr::with_exposed_provenance_mut::<c_void>(symbol_address as usize);
 
+    // A native of the VM's own is written against the heap, and takes its references as they are
+    // there: the frame of the call holds them for as long as it runs. Any other is native code
+    // proper, which gets local references, in a frame that lasts until it returns.
+    let _native_frame = (!is_builtin).then(NativeFrame::enter);
+    let to_reference = |reference: i32| -> *mut c_void {
+        if is_builtin {
+            reference as usize as *mut c_void
+        } else {
+            handles::new_local(reference).cast()
+        }
+    };
+
     let env = get_jni_env();
     let mut ffi_args = vec![Arg::new(&env)];
-    let clazz_handle = clazz_ref as usize as *mut c_void;
-    if is_static {
-        ffi_args.push(Arg::new(&clazz_handle));
+    let clazz_handle = is_static.then(|| to_reference(clazz_ref));
+    if let Some(clazz_handle) = &clazz_handle {
+        ffi_args.push(Arg::new(clazz_handle));
     }
 
     let method_descriptor: MethodDescriptor = descriptor.parse()?;
-    let storage = build_args(args, method_descriptor.parameter_types(), is_static);
+    let storage = build_args(
+        args,
+        method_descriptor.parameter_types(),
+        is_static,
+        to_reference,
+    );
     let ffi_args_from_descriptor = storage.iter().map(|s| s.as_arg()).collect::<Vec<_>>();
     ffi_args.extend(ffi_args_from_descriptor);
 
@@ -67,6 +90,7 @@ pub(crate) fn invoke(method_signature: &str, args: &[i32], is_static: bool) -> R
         code_ptr,
         &ffi_args,
         method_descriptor.return_type(),
+        is_builtin,
     )
 }
 
@@ -95,14 +119,22 @@ fn resolve_library_symbol(clazz_ref: i32, short_name: &str, long_name: &str) -> 
     }
 }
 
+/// Calls the native at `code_ptr` and returns its result as the VM holds it. One that is not
+/// `is_builtin` returns an object as a reference to it, of any kind, which is resolved here,
+/// while the frame the reference may be local to is still there.
 fn call_native(
     cif: &Cif,
     code_ptr: CodePtr,
     args: &[Arg],
     ret: &TypeDescriptor,
+    is_builtin: bool,
 ) -> Result<Vec<i32>> {
     unsafe {
         match ret {
+            TypeDescriptor::Array(_, _) | TypeDescriptor::Object(_) if !is_builtin => {
+                let result: jobject = cif.call(code_ptr, args);
+                Ok(handles::resolve(result).to_vec())
+            }
             TypeDescriptor::Byte
             | TypeDescriptor::Char
             | TypeDescriptor::Integer

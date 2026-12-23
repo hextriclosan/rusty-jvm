@@ -114,6 +114,14 @@ Polymorphic-signature intrinsics (`MethodHandle.invoke*`, `VarHandle.*`) are the
 one exception: their descriptor varies per call site, so they have no C-name and
 are dispatched by a small dedicated matcher (`dispatcher/polymorphic.rs`).
 
+What the two kinds of native do not share is what a reference argument is.
+Third-party native code gets JNI references: a `jobject` is an opaque token for
+one local, global or weak global reference, which the VM resolves on every use
+(`jni/handles.rs`, `jni/local_frames.rs`). That is how the VM knows which objects
+native code still holds. A built-in is part of the VM and is written against the
+heap, so it takes and returns the `i32` key of the object itself, and the frame
+of the call keeps its arguments reachable while it runs.
+
 ---
 
 ## 5. Separate sub-crates for reusable components

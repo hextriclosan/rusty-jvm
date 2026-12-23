@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
+use crate::vm::jni::handles;
 use crate::vm::jni::utils::{
     encode_method_id, resolve_method_id, set_pending_from_error, set_pending_internal_error,
 };
@@ -17,7 +18,7 @@ pub(super) extern "system" fn from_reflected_field(
     _env: *mut JNIEnv,
     reflected: jobject,
 ) -> jfieldID {
-    match from_reflected_field_impl(reflected as i32) {
+    match from_reflected_field_impl(handles::resolve(reflected)) {
         Ok(field) => field,
         Err(error) => {
             set_pending_from_error(&error, "Failed to convert reflected field");
@@ -62,7 +63,7 @@ pub(super) extern "system" fn to_reflected_field(
                 .new_reflection_ref()
         })
     } else {
-        klass(target as i32).and_then(|class| {
+        klass(handles::resolve(target)).and_then(|class| {
             let (owner, name) =
                 class.get_field_name_by_offset(object_fields_impl::decode_field_id(field_id))?;
             let owner = CLASSES.get(&owner)?;
@@ -75,7 +76,7 @@ pub(super) extern "system" fn to_reflected_field(
         })
     };
     match result {
-        Ok(reference) => reference as jobject,
+        Ok(reference) => handles::new_local(reference),
         Err(error) => {
             set_pending_from_error(&error, "Failed to create reflected field");
             null_mut()
@@ -87,12 +88,13 @@ pub(super) extern "system" fn from_reflected_method(
     _env: *mut JNIEnv,
     reflected: jobject,
 ) -> jmethodID {
+    let reflected_ref = handles::resolve(reflected);
     let result = HEAP
-        .get_instance_name(reflected as i32)
+        .get_instance_name(reflected_ref)
         .and_then(|class_name| {
             let declaring_class =
-                HEAP.get_object_field_value(reflected as i32, &class_name, "clazz")?;
-            let slot = HEAP.get_object_field_value(reflected as i32, &class_name, "slot")?;
+                HEAP.get_object_field_value(reflected_ref, &class_name, "clazz")?;
+            let slot = HEAP.get_object_field_value(reflected_ref, &class_name, "slot")?;
             Ok(encode_method_id(declaring_class[0], slot[0] as usize) as jmethodID)
         });
     match result {
@@ -114,7 +116,7 @@ pub(super) extern "system" fn to_reflected_method(
         return null_mut();
     };
     match method.reflection_ref() {
-        Ok(reference) => reference as jobject,
+        Ok(reference) => handles::new_local(reference),
         Err(error) => {
             set_pending_internal_error(&format!("Failed to create reflected method: {error}"));
             null_mut()

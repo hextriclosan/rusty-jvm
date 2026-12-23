@@ -5697,6 +5697,45 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 }
 
 #[test]
+fn should_keep_jni_references_as_native_code_makes_and_deletes_them() {
+    // A local reference lasts until it is deleted, its frame is popped or its native method
+    // returns, and only on its thread; a global or weak global one until it is deleted. Each is a
+    // token of its own, and one that is no more is JNIInvalidRefType. Output matches the reference
+    // JVM, the capacities refused without an exception included, but for the deleted local
+    // reference in the first and the last line, which HotSpot still takes for a local one.
+    let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
+    utils::assert_with_all_args(
+        &[&lib_dir_path],
+        "samples.javacore.loadlibrary.references.JniReferencesDemo",
+        &[],
+        r#"argument, local, global, weak global, and those deleted: [1, 1, 2, 3, 0, 0, 0]
+each its own, all to the object, none to another, none to nothing, null is null: [1, 1, 1, 1, 1]
+global kept: type=2 same=1 other=0 returned=true
+global deleted: type=0
+weak global kept: type=3 same=1 other=0 returned=true
+weak global deleted: type=0
+local kept past its call: type=0
+global to null: type=0 returned=null
+frames: [1, 1, 0, 1, 0, 1, 1, 1, 0]
+capacities: [0, 0, 0, -1, -1, -1, -1, -1, 0, 0]
+local references made in one call: 100000
+local of a call that came back three times: 1
+local on another thread, and on its own: [0, 1]
+after all that: [1, 1, 2, 3, 0, 0, 0]
+"#,
+        r#"WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by samples.javacore.loadlibrary.references.JniReferencesDemo in an unnamed module
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+"#,
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
 fn should_construct_objects_with_jni_new_object_a() {
     let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
     utils::assert_with_all_args(

@@ -1,6 +1,7 @@
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::array_operations_impl::{new_char_array, set_char_array_region};
+use crate::vm::jni::handles;
 use crate::vm::jni::jni_invoke::jni_invoke_scalar;
 use crate::vm::jni::utils::{
     set_pending_null_pointer_exception, set_pending_string_index_out_of_bounds_exception,
@@ -129,7 +130,7 @@ fn encode_codepoint_to_mutf8(codepoint: u32, buf: &mut Vec<u8>) {
 }
 
 pub(super) extern "system" fn get_string_length(_env: *mut JNIEnv, input: jstring) -> jint {
-    let string_ref = input as i32;
+    let string_ref = handles::resolve(input);
 
     if string_ref == 0 {
         set_pending_null_pointer_exception("String is null");
@@ -155,14 +156,16 @@ pub(super) extern "system" fn new_string(
         set_pending_null_pointer_exception("Buffer is null");
         return ptr::null_mut();
     }
-    let arr_ref = new_char_array(env, len);
-    set_char_array_region(env, arr_ref, 0, len, unicode);
+    let array = new_char_array(env, len);
+    set_char_array_region(env, array, 0, len, unicode);
     let result = Executor::invoke_args_constructor(
         "java/lang/String",
         "<init>:([C)V",
-        &[(arr_ref as i32).into()],
+        &[handles::resolve(array).into()],
         Some(""),
     );
+    // the caller never sees the array, so its reference would only be in the way
+    handles::delete_local(array);
     jni_invoke_scalar(result, "NewString")
 }
 
@@ -171,7 +174,7 @@ pub(super) extern "system" fn get_string_chars(
     from: jstring,
     is_copy: *mut jboolean,
 ) -> *const jchar {
-    let string_ref = from as i32;
+    let string_ref = handles::resolve(from);
     if string_ref == 0 {
         set_pending_null_pointer_exception("String is null");
         return ptr::null();
@@ -222,7 +225,7 @@ pub(super) extern "system" fn release_string_chars(
     str: jstring,
     chars: *const jchar,
 ) {
-    let string_ref = str as i32;
+    let string_ref = handles::resolve(str);
     if string_ref == 0 {
         panic!("Invalid string reference: null");
     }
@@ -263,7 +266,7 @@ pub(super) extern "system" fn get_string_utf_length_as_long(
     _env: *mut JNIEnv,
     input: jstring,
 ) -> jlong {
-    let string_ref = input as i32;
+    let string_ref = handles::resolve(input);
 
     if string_ref == 0 {
         set_pending_null_pointer_exception("String is null");
@@ -283,7 +286,7 @@ pub(super) extern "system" fn get_string_utf_chars(
     from: jstring,
     is_copy: *mut jboolean,
 ) -> *const c_char {
-    let string_ref = from as i32;
+    let string_ref = handles::resolve(from);
     if string_ref == 0 {
         set_pending_null_pointer_exception("String is null");
         return ptr::null();
@@ -308,7 +311,7 @@ pub(super) extern "system" fn release_string_utf_chars(
     str: jstring,
     chars: *const c_char,
 ) {
-    let string_ref = str as i32;
+    let string_ref = handles::resolve(str);
     if string_ref == 0 {
         panic!("Invalid string reference: null");
     }
@@ -389,12 +392,13 @@ pub(super) extern "system" fn get_string_utf_region(
 /// Returns the UTF-16 code units of the requested string region,
 /// or sets a pending exception and returns `None` if the string is null or the range is invalid.
 fn get_string_region_data(str: jstring, start: jsize, len: jsize) -> Option<Vec<jchar>> {
-    if str.is_null() {
+    let string_ref = handles::resolve(str);
+    if string_ref == 0 {
         set_pending_null_pointer_exception("String is null");
         return None;
     }
 
-    let raw_data = get_string_raw_data(str as i32);
+    let raw_data = get_string_raw_data(string_ref);
     let string_len = raw_data.len() as jsize;
 
     // Check bounds (using overflow-safe comparison)
