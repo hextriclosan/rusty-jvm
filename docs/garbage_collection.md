@@ -121,14 +121,36 @@ collector's own report of a reference that leads nowhere — instead of once in 
 
 A program must behave the same with the option as without it. It runs a few times slower.
 
+The whole test suite runs under it when the `RUSTY_JVM_TEST_VM_OPTIONS` environment variable
+says so. The test harness gives the options in that variable to every VM a test starts, before
+the test's own, and never to the reference JVM:
+
+```sh
+RUSTY_JVM_TEST_VM_OPTIONS=-XX:+GCStressAtSafepoints \
+  cargo nextest run --workspace --release --profile gc-stress
+```
+
+It is a release build because a debug one takes about an hour for it, and a release one about
+ten minutes. A VM that holds a lock across a collection never finishes, so the `gc-stress`
+profile of the test runner kills a VM that is still running after an hour, reports the test as
+timed out, and goes on with the others. CI runs the suite this way in the
+`build-and-test (GC stress)` job, on the daily schedule and when the workflow is started by
+hand.
+
 ## 6. Testing
 
 `tests/integration_tests_gc.rs` runs `GcRootsExample`, which holds objects in each of the
 ways §2 lists, collects, and reads them back — once collecting when asked, once under
-`-XX:+GCStressAtSafepoints`. One of its sections has four threads make garbage and collect at the
-same time, each reading a list that only its own frame still holds. `JniReferencesDemo` checks that a weak global reference does not
-keep its object from being collected and a global one does. The outputs match the reference
-JVM.
+`-XX:+GCStressAtSafepoints`. One of its sections has four threads make garbage and collect at
+the same time, each reading a list that only its own frame still holds. `JniReferencesDemo`
+checks that a weak global reference does not keep its object from being collected and a global
+one does. The outputs match the reference JVM.
+
+`GcStressExample` checks the option itself: an object that only a weak global reference refers
+to is still there after a loop without the option, and gone with it, though `System.gc()` is
+never called. One of its tests gives the VM no option of its own and expects what the options
+the suite runs with make of it. A run of the suite under stress that does not get the option
+through to the VMs fails there, and does not pass for having tested nothing.
 
 ## 7. What is not there yet
 

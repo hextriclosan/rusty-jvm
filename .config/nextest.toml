@@ -3,3 +3,9 @@
 filter = 'test(slowtest)'
 # Set a high priority so they start as soon as possible
 priority = 100
+
+# For a run of the whole suite under -XX:+GCStressAtSafepoints (RUSTY_JVM_TEST_VM_OPTIONS), where
+# a VM that holds a lock across a collection never finishes: it is killed and reported as timed
+# out, and the other tests still run.
+[profile.gc-stress]
+slow-timeout = { period = "60s", terminate-after = 60 }

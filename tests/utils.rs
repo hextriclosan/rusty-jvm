@@ -33,6 +33,22 @@ pub const US_LOCALE: [&str; 2] = ["-Duser.language=en", "-Duser.country=US"];
 /// page.
 pub const UTF8_OUTPUT: [&str; 2] = ["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"];
 
+static EXTRA_VM_OPTIONS: Lazy<Vec<String>> = Lazy::new(|| {
+    env::var("RUSTY_JVM_TEST_VM_OPTIONS")
+        .map(|options| options.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default()
+});
+
+/// JVM arguments every VM the tests start gets, whatever the test: those in the
+/// `RUSTY_JVM_TEST_VM_OPTIONS` environment variable, separated by whitespace, and none unless it
+/// is set. That is how the whole suite runs with a garbage collection at every safepoint poll,
+/// with `-XX:+GCStressAtSafepoints` in it: see `docs/garbage_collection.md`. They go before the
+/// arguments of the test, so that a test can still turn off what they turn on. The reference JVM
+/// never gets them.
+pub fn extra_vm_options() -> &'static [String] {
+    &EXTRA_VM_OPTIONS
+}
+
 pub fn is_bigendian() -> bool {
     cfg!(target_endian = "big")
 }
@@ -326,7 +342,18 @@ pub fn assert_same_as_reference_jvm_with_stdin(
     stdin: fn() -> Stdio,
 ) {
     let reference = run_jvm(&reference_java(), &[], entry, &[], envs, stdin());
-    let actual = run_jvm(cargo_bin!("rusty-jvm"), &[], entry, &[], envs, stdin());
+    let vm_options = extra_vm_options()
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let actual = run_jvm(
+        cargo_bin!("rusty-jvm"),
+        &vm_options,
+        entry,
+        &[],
+        envs,
+        stdin(),
+    );
     assert_eq!(actual.stdout, reference.stdout);
     assert_eq!(actual.stderr, reference.stderr);
     assert_eq!(actual.exit_code, reference.exit_code);
@@ -431,6 +458,7 @@ pub fn assert_file_with_args(
 pub fn get_output_with_idle_stdin(args: &[&str], timeout: Duration) -> String {
     let mut child = std::process::Command::new(cargo_bin!("rusty-jvm"))
         .current_dir(TEST_PATH.as_path())
+        .args(extra_vm_options())
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -463,9 +491,24 @@ pub fn get_output_with_idle_stdin(args: &[&str], timeout: Duration) -> String {
         .replace("\r\n", "\n") // normalize line endings for windows
 }
 
+/// Builds the library of native methods the JNI tests load, for the profile the tests are built
+/// for themselves, which is where `JNI_TEST_LIB_PATH` points. A test binary with such tests calls
+/// it before they run.
+pub fn ensure_jni_test_lib_is_built() {
+    let mut build = std::process::Command::new("cargo");
+    build.args(["build", "-p", "jni_test_lib"]);
+    if env!("JNI_TEST_LIB_PROFILE") == "release" {
+        build.arg("--release");
+    }
+    let status = build.status().expect("failed to run cargo build");
+
+    assert!(status.success(), "failed to build jni_test_lib");
+}
+
 fn get_command(arguments: &[&str], envs: HashMap<String, String>) -> Command {
     let mut cmd = cargo_bin_cmd!("rusty-jvm");
     cmd.current_dir(TEST_PATH.as_path())
+        .args(extra_vm_options())
         .args(arguments)
         .envs(&envs);
     cmd

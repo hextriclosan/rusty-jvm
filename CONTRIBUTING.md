@@ -54,6 +54,9 @@ cargo nextest run should_print_hello_world
 
 # Run with the standard test runner
 cargo test --workspace
+
+# Run all tests with a garbage collection at every safepoint poll (see docs/garbage_collection.md)
+RUSTY_JVM_TEST_VM_OPTIONS=-XX:+GCStressAtSafepoints cargo nextest run --workspace --release --profile gc-stress
 ```
 
 > **Note:** The integration tests require the JDK to be on `PATH` (for `javac`) and

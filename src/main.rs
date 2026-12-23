@@ -34,11 +34,30 @@ fn main() -> ExitCode {
         }
     };
 
+    // clap serves --help and --version only as the first argument. After another option they are
+    // among the arguments it hands over, and are served here: `java` serves them wherever they
+    // are before the main class.
+    if asks_for(&args, "--help", "-h") {
+        print!("{}", help_msg());
+        return ExitCode::SUCCESS;
+    }
+    if asks_for(&args, "--version", "-V") {
+        println!("rusty-jvm {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+
     if let Err(msg) = handle_execution(args) {
         eprintln!("{msg}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// Whether `long` or `short` is among the options before the main class.
+fn asks_for(arguments: &Arguments, long: &str, short: &str) -> bool {
+    let is_among = |options: &[String], asked: &str| options.iter().any(|option| option == asked);
+    is_among(arguments.java_launcher_options(), long)
+        || is_among(arguments.java_standard_options(), short)
 }
 
 fn handle_execution(arguments: Arguments) -> Result<(), String> {

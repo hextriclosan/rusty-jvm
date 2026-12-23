@@ -5,12 +5,12 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use utils::assert_success;
 
 #[ctor::ctor(unsafe)]
 fn before_tests() {
-    ensure_jni_test_lib_is_built();
+    utils::ensure_jni_test_lib_is_built();
 }
 
 #[test]
@@ -3793,8 +3793,12 @@ fn should_handle_advanced_thread_edge_cases() {
     );
 }
 
-#[test]
-fn should_print_help_message() {
+#[rstest]
+#[case::alone(&["--help"])]
+#[case::after_other_options(&["-Dsome.property=value", "-Xmx64m", "--help"])]
+#[case::by_its_short_name_after_another_option(&["-Xmx64m", "-h"])]
+fn should_print_help_message(#[case] options: &[&str]) {
+    // wherever it is among the options before the main class, as `java` has it
     let expected_stdout = r#"Usage: rusty-jvm [options] <mainclass> [args...]
 
 Options:
@@ -3807,7 +3811,7 @@ Options:
     -V, --version     Show version information
 "#;
     utils::assert_with_all_args(
-        &["--help"],
+        options,
         "",
         &[],
         expected_stdout,
@@ -3818,11 +3822,15 @@ Options:
     );
 }
 
-#[test]
-fn should_print_version_message() {
+#[rstest]
+#[case::alone(&["--version"])]
+#[case::after_other_options(&["-Dsome.property=value", "-Xmx64m", "--version"])]
+#[case::by_its_short_name_after_another_option(&["-Xmx64m", "-V"])]
+fn should_print_version_message(#[case] options: &[&str]) {
+    // wherever it is among the options before the main class, as `java` has it
     let expected_stdout = "rusty-jvm 0.6.0\n";
     utils::assert_with_all_args(
-        &["--version"],
+        options,
         "",
         &[],
         expected_stdout,
@@ -4877,15 +4885,6 @@ LoadMe4 instance constructed
 Hello from LoadMe4!
 "#,
     );
-}
-
-fn ensure_jni_test_lib_is_built() {
-    let status = Command::new("cargo")
-        .args(["build", "-p", "jni_test_lib"])
-        .status()
-        .expect("failed to run cargo build");
-
-    assert!(status.success(), "failed to build jni_test_lib");
 }
 
 #[test]
