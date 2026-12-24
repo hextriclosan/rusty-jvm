@@ -3,6 +3,7 @@ use crate::vm::execution_engine::common::{last_frame_mut, push_typed};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::execution_engine::static_init::StaticInit;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
@@ -293,6 +294,9 @@ fn mimic_new(class_name: &str, method_args: &[i32]) -> Result<Vec<i32>> {
         method_area.create_instance_with_default_fields(class_name)
     })?;
 
+    // Like `new`, with room made on the heap first, which may collect: the arguments of the
+    // call are held by whoever called the handle, in a frame or a temporary root scope.
+    gc::make_room(instance_with_default_fields.size())?;
     let instanceref = HEAP.create_instance(instance_with_default_fields);
 
     JavaThread::with_top_frames_mut(|stack_frames| {

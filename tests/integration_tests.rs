@@ -3205,6 +3205,78 @@ fn should_reject_an_invalid_maximum_heap_size(#[case] option: &str, #[case] mess
     );
 }
 
+#[rstest]
+#[case::xms(&["-Xms16m", "-Xmx64m"], 16 << 20, 64 << 20)]
+#[case::the_last_of_them(&["-Xms1m", "-Xmx64m", "-Xms0x1000000"], 16 << 20, 64 << 20)]
+#[case::xms_as_much_as_xmx(&["-Xms32m", "-Xmx32m"], 32 << 20, 32 << 20)]
+#[case::no_xms(&["-Xmx64m"], 8 << 20, 64 << 20)]
+#[case::an_xms_of_zero(&["-Xms16m", "-Xms0", "-Xmx64m"], 8 << 20, 64 << 20)]
+#[case::no_xms_and_a_smaller_xmx(&["-Xmx4m"], 4 << 20, 4 << 20)]
+fn should_start_the_heap_with_what_xms_says(
+    #[case] jvm_options: &[&str],
+    #[case] initial: u64,
+    #[case] maximum: u64,
+) {
+    // `-Xms` sets what the heap starts with, which `Runtime.totalMemory()` reports, as on
+    // HotSpot: the last of them counts, and one of zero is as good as none. Without one the heap
+    // starts with 8 megabytes, or with its maximum if that is less. Whatever it starts with, a
+    // collection never leaves it with less: it grows with what the program keeps, up to the
+    // maximum, and comes back to where it started.
+    let stays_and_grows = !(initial == maximum);
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.runtime.maxmemory.InitialHeapSizeExample",
+        &[],
+        &format!(
+            "starts with {initial} of at most {maximum}\n\
+             stays there with nothing to keep: true\n\
+             grows with what is kept: {stays_and_grows}\n\
+             and comes back, to no less than it started with: true\n"
+        ),
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_raise_the_default_maximum_heap_to_xms() {
+    // An `-Xms` above the maximum the heap has by default raises that maximum, as on HotSpot:
+    // the heap starts at a terabyte here, which no machine this runs on has four of.
+    utils::assert_with_all_args(
+        &["-Xms1t"],
+        MAX_HEAP_SIZE_EXAMPLE,
+        &[],
+        "1099511627776\n",
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[rstest]
+#[case::not_a_size(&["-Xms1x"], "Invalid initial heap size: -Xms1x")]
+#[case::too_small(&["-Xms512k"], "Too small initial heap")]
+#[case::above_the_maximum(
+    &["-Xms64m", "-Xmx32m"],
+    "Initial heap size set to a larger value than the maximum heap size"
+)]
+fn should_reject_an_invalid_initial_heap_size(#[case] options: &[&str], #[case] message: &str) {
+    // HotSpot's messages
+    utils::assert_with_all_args(
+        options,
+        MAX_HEAP_SIZE_EXAMPLE,
+        &[],
+        "",
+        &format!("VM execution failed: Execution Error: {message}\n"),
+        utils::ExecutionResult::Failure,
+        1,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_work_with_records() {
     assert_success(

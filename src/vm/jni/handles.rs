@@ -80,14 +80,23 @@ fn target(reference: jobject) -> Option<i32> {
 /// The object `reference` refers to, as the heap knows it: zero for null. Zero as well, with an
 /// `InternalError` pending, for a token that is no reference of the current thread's, which
 /// HotSpot would crash on or, worse, take for another object.
+///
+/// A weak global reference does not keep its object on the heap, and whoever asks for the object
+/// goes on to work with it, which may run Java or make room on the heap. So the object is held
+/// in flight from here on, until the function of the JNI that asked returns, or the instruction
+/// is done whose native method returned the reference.
 pub(crate) fn resolve(reference: jobject) -> i32 {
     if reference.is_null() {
         return 0;
     }
-    target(reference).unwrap_or_else(|| {
+    let target = target(reference).unwrap_or_else(|| {
         set_pending_internal_error(&format!("Invalid JNI reference {:#x}", reference as usize));
         0
-    })
+    });
+    if parts(reference).0 == WEAK_GLOBAL {
+        JavaThread::hold_in_flight(target);
+    }
+    target
 }
 
 /// A new local reference to `target` in the current thread's innermost frame, null for no object.
@@ -313,10 +322,37 @@ mod tests {
     }
 
     #[test]
+    fn should_hold_in_flight_what_a_weak_global_reference_is_resolved_to() {
+        let roots = || JavaThread::roots(JavaThread::frame_roots());
+        let _frame = NativeFrame::enter();
+        let in_flight = JavaThread::in_flight();
+        let (local, global, weak) = (new_local(9101), new_global(9102), new_weak_global(9103));
+
+        // what a local or a global reference refers to is held by the reference
+        assert_eq!(resolve(local), 9101);
+        assert_eq!(resolve(global), 9102);
+        assert!(!roots().contains(&9101) && !roots().contains(&9102));
+
+        // what a weak one refers to is held by nothing but whoever is working with it
+        assert_eq!(resolve(weak), 9103);
+        assert!(roots().contains(&9103));
+        in_flight.release();
+        assert!(!roots().contains(&9103));
+
+        delete_global(global);
+        delete_weak_global(weak);
+    }
+
+    #[test]
     fn should_not_take_a_number_for_a_reference() {
-        // an object's place on the heap, which a `jobject` was before
-        assert_eq!(target(7 as jobject), None);
-        // no kind bits
+        // no kind bits: an object's place on the heap, say, which a `jobject` was before
+        assert_eq!(target(8 as jobject), None);
         assert_eq!(target((7usize << KIND_BITS) as jobject), None);
+        // the bits of a kind, and an id no reference of that kind has: other tests make
+        // references of their own meanwhile, so it is one that is given out to nobody here
+        let id = next_id();
+        for kind in [LOCAL, GLOBAL, WEAK_GLOBAL] {
+            assert_eq!(target(token(kind, id)), None);
+        }
     }
 }

@@ -1,6 +1,7 @@
 use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::jni::handles;
@@ -112,6 +113,8 @@ fn alloc_object_impl(clazz_ref: i32) -> Result<i32> {
     let instance = with_method_area(|method_area| {
         method_area.create_instance_with_default_fields(target.this_class_name())
     })?;
+    // held to the limit of the heap like what `new` makes, which this is for native code
+    gc::make_room(instance.size())?;
     Ok(HEAP.create_instance(instance))
 }
 

@@ -27,7 +27,7 @@ Objects that are no longer reachable are reclaimed by a mark and sweep garbage c
 - Program arguments ([JLS §12.1.4][jls-12.1.4])
 - Assertions ([JLS §14.10][jls-14.10])
 - [Multithreading][java.lang.thread-api]
-- Garbage collection, with the heap limit `-Xmx` sets and weak, soft and phantom references ([implementation details](docs/garbage_collection.md))
+- Garbage collection, with the heap sizes `-Xms` and `-Xmx` set and weak, soft and phantom references ([implementation details](docs/garbage_collection.md))
 - [Dynamic Language Support][java.lang.invoke-api] (partially)
 - [Stream API][java.util.stream-api] (partially)
 - [Reflection][java.lang.reflect-api] (some features)

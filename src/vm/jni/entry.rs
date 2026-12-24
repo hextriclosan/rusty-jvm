@@ -9,8 +9,45 @@
 //!
 //! Since the table takes nothing but functions of the platform's calling convention, and the
 //! functions of the JNI are none, a function cannot get into the table without its entry.
+//!
+//! A call from native code is also a poll for the collector ([`from_native`]), as an instruction
+//! is for the interpreter. Native code may call into the VM in a loop with no Java in between,
+//! and what the VM puts on the heap for it meanwhile would be collected at no instruction.
 
-use crate::vm::safepoint;
+use crate::vm::gc;
+use crate::vm::jni::utils::set_pending_internal_error;
+use crate::vm::safepoint::{self, InVm};
+use std::cell::Cell;
+
+/// Of how many calls from native code one polls for the collector, as the interpreter polls
+/// every so many instructions. A power of two so the modulo is a cheap mask. Under
+/// `-XX:+GCStressAtSafepoints` every poll is a collection, and one at every call would have a
+/// test that makes half a million calls take a quarter of an hour.
+const POLL_INTERVAL: u32 = 64;
+
+thread_local! {
+    /// How many calls native code has made into the VM on this thread.
+    static CALLS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// What every way from native code into the VM starts with: gets the thread running for as long
+/// as what is returned lives ([`safepoint::in_vm`]), and every [`POLL_INTERVAL`] calls has the
+/// collector collect if it is due ([`gc::poll`]), starting with the first call of the thread. At
+/// this point a thread that comes from native code holds nothing but what its frames and the
+/// references of that code hold: a function of the JNI has taken no object out of a reference
+/// yet.
+pub(super) fn from_native() -> InVm {
+    let in_vm = safepoint::in_vm();
+    if in_vm.came_from_native() {
+        let calls = CALLS.replace(CALLS.get().wrapping_add(1));
+        if calls % POLL_INTERVAL == 0 {
+            if let Err(error) = gc::poll() {
+                set_pending_internal_error(&error.to_string());
+            }
+        }
+    }
+    in_vm
+}
 
 /// A Rust function that takes `Arguments` and returns `Returned`, as a function of the JNI is
 /// written.
@@ -35,7 +72,7 @@ macro_rules! impl_function {
                 where
                     F: Fn($($type),+) -> Returned + Copy,
                 {
-                    let _in_vm = safepoint::in_vm();
+                    let _in_vm = from_native();
                     // SAFETY: `F` is the type of a function, as the check below has it: a type
                     // of no size, whose one value has nothing to it.
                     let function: F = unsafe { std::mem::zeroed() };

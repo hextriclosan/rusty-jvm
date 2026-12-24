@@ -1,10 +1,12 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::Array;
 use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::stack_value::{StackValue, StackValueKind};
 use jdescriptor::TypeDescriptor;
 use std::sync::Arc;
@@ -78,8 +80,13 @@ pub(super) fn box_primitive(
 }
 
 /// `jdk.internal.reflect.DirectConstructorHandleAccessor$NativeAccessor.newInstance0(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;`
+///
+/// The object is one Java asks for, and held to the limit of the heap like what `new` makes.
+/// Making room may collect: the frame of the native method holds the constructor and its
+/// arguments meanwhile.
 pub(crate) fn new_instance0(constructor_ref: i32, args_ref: i32) -> Result<i32> {
     let (method, args) = resolve_method_and_args(constructor_ref, args_ref)?;
+    gc::make_room(CLASSES.get(method.class_name())?.instance_size()?)?;
 
     Executor::invoke_args_constructor(
         method.class_name(),

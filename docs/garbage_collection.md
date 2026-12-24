@@ -139,18 +139,21 @@ Two numbers bound the heap.
 - The **maximum** is what `-Xmx` sets and `Runtime.maxMemory()` reports; without the option,
   a quarter of the physical memory, as on HotSpot (`vm/heap/heap_size.rs`).
 - The **capacity** is how much the heap may hold before it is collected, and what
-  `Runtime.totalMemory()` reports. It starts at 8 MB, or at the maximum if that is less. After
-  every collection it is set to **twice what survived**, never below what it started with and
-  never above the maximum.
+  `Runtime.totalMemory()` reports. It starts at what `-Xms` sets; without one at 8 MB, or at
+  the maximum if that is less. After every collection it is set to **twice what survived**,
+  never below what it started with and never above the maximum.
+
+An `-Xms` above the maximum an `-Xmx` sets is refused, as on HotSpot; one above the default
+maximum raises it.
 
 `Runtime.freeMemory()` is what is left of the capacity.
 
 Twice what survived: the next collection then comes when the program has allocated as much
 again as it keeps. A collection takes time in proportion to what is on the heap, so the time
 spent collecting stays in proportion to what the program allocates, whether it keeps a
-megabyte or a gigabyte. The heap starts low, where HotSpot starts with 1/64 of the physical
-memory, because of what its objects really take: 8 MB of small objects are a quarter of a
-gigabyte of the process.
+megabyte or a gigabyte. Without an `-Xms` the heap starts low, where HotSpot starts with 1/64
+of the physical memory, because of what its objects really take: 8 MB of small objects are a
+quarter of a gigabyte of the process.
 
 ### When a collection runs, and when there is no room
 
@@ -162,8 +165,10 @@ hold is collected as well (§3), and if that makes no room either, the instructi
 `java.lang.OutOfMemoryError: Java heap space`.
 
 - `multianewarray` makes room for all of its arrays at once, and makes all of them or none.
-- `Object.clone()` and `Array.newInstance()` do as the instructions do. They are the native
-  methods that allocate whatever size Java asks for.
+- Whatever else makes an object for Java does as the instructions do: `Object.clone()` and
+  `Array.newInstance()`, a constructor called by reflection or through a method handle, and
+  the functions of the JNI by which native code allocates (`AllocObject`, `NewObject`,
+  `NewObjectArray`, `New<Type>Array`, `NewString`), which return null with the error pending.
 - An array of more than `Integer.MAX_VALUE - 2` elements is an
   `OutOfMemoryError: Requested array size exceeds VM limit` whatever room there is, as on
   HotSpot, whose longest array that is.
@@ -176,10 +181,12 @@ memory in turn. (HotSpot keeps a few of them ready made instead.)
 
 ### What the VM allocates for itself
 
-A stack trace, the `Method` reflection asks for, the array a native method returns: what VM
-code puts on the heap by itself goes there whatever the capacity. Such code is in no position
-to collect (§5), nor to throw. If it takes the heap past its capacity, the interpreter
-collects at its next poll. The heap can therefore be past its maximum for a while; the next
+A stack trace, the `Method` reflection asks for, the `Field` a function of the JNI returns:
+what VM code puts on the heap by itself goes there whatever the capacity. Such code is in no
+position to collect (§5), nor to throw. If it takes the heap past its capacity, the
+interpreter collects at its next poll. Native code polls as well, at every 64th call it makes
+into the VM: it may call in a loop with no Java in between, or with too little of it for the
+interpreter to get to a poll. The heap can therefore be past its maximum for a while; the next
 object Java allocates finds no room then, and gets the error.
 
 Where the VM runs Java code for what it makes, as it does for a `String`, the instructions of
@@ -192,9 +199,12 @@ Only where every reference a thread holds is in one of the places §2 lists. Tha
 - at a **poll of the interpreter**, between two instructions, which is also where every other
   thread stops;
 - in an **instruction that allocates**, before it makes its object: all it has in hand by then
-  is the lengths it popped; and
-- in a call of **`System.gc()`**, **`Object.clone()`** or **`Array.newInstance()`**, with the
-  frame of the native method on the stack, which holds the arguments.
+  is the lengths it popped;
+- in a call of **`System.gc()`**, or of a native method that allocates for Java
+  (`Object.clone()`, `Array.newInstance()`, the constructor call of reflection), with the
+  frame of the native method on the stack, which holds the arguments; and
+- at a **call from native code into the VM**, before the function called has taken an object
+  out of a reference: native code holds what it has by references, which are roots.
 
 It is *not* the case inside most VM code, which keeps the reference of what it just made in a
 local of its own. So **what the VM allocates for itself never collects**. VM code may allocate
@@ -244,7 +254,8 @@ stopped, and a third from where it runs:
 ## 7. Finding the mistakes: `-XX:+GCStressAtSafepoints`
 
 With this option the interpreter collects at **every** poll and at the start of **every**
-run of Java that VM code starts, not only when the heap is full. The second matters because such a run
+run of Java that VM code starts, not only when the heap is full, and so does native code at
+every poll of its own (§4). The second matters because such a run
 may block before it ever polls, and another thread may collect meanwhile. A reference that is
 held across a safepoint without being rooted then meets a collection at the first chance, and
 the program fails right there — with an object that is no longer on the heap, or with the
@@ -324,6 +335,15 @@ another thread collects all the time, with arrays in hand that only its local re
 hold. It also has native code make and drop twice the heap in arrays, and sees them collected
 while that code still runs.
 
+`GcNativeAllocationExample` has native code make and drop twice the heap in arrays with no
+Java in between, and looks whether the heap was collected under it. It asks the JNI for
+arrays and a string there is no room for. With the heap all but full it has the VM make
+`Field`s for native code, which are refused to nobody, and looks for the collection again:
+that one comes from the poll of native code. Then it fills a heap that is a megabyte short of
+full with objects made by `AllocObject`, `NewObjectA`, reflection and a method handle, each
+until the `OutOfMemoryError`. `InitialHeapSizeExample` (`tests/integration_tests.rs`) reads what `-Xms`
+makes of `Runtime.totalMemory()`, and sees the heap grow past it and come back.
+
 `GcResourcesExample` leaves files open, mapped buffers mapped and native memory taken, drops
 the objects, and counts the files the process has open until they are closed again.
 
@@ -342,11 +362,8 @@ tested nothing.
   its reference until it is written again or the method returns. HotSpot knows a variable to
   be dead once it is out of scope; here the object of a variable declared in a loop, say, is
   held until the method is over, and a weak reference to it is not cleared before.
-- **A limit on what native code allocates.** Only `Object.clone()` and `Array.newInstance()`
-  make room first. What the VM allocates for itself, the object of a constructor called by
-  reflection or through a method handle included, and what third-party native code allocates
-  through JNI, is collected at the next poll at the earliest, and never refused (§4).
-- **The other options that size the heap.** `-Xms` is not read: the heap starts at 8 MB.
+- **A limit on what the VM allocates for itself.** It is collected at the next poll at the
+  earliest, and never refused (§4).
 - **A bound on the memory of the process.** `-Xmx` bounds the heap in the sizes its objects
   have on HotSpot (§4), which is several times less than they take here.
 - **Reuse of references.** A reference is 31 bits and never given out twice, so a program
