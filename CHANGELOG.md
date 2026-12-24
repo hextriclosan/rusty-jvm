@@ -10,6 +10,7 @@
 * The heap is collected while a thread is in the native code of a library, or blocked in a read or a write through a file channel on Windows: such a thread no longer keeps every other thread waiting for it. The seventh part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * `-Xms` sets what the heap starts with, which `Runtime.totalMemory()` reports and no collection takes it below
 * What native code allocates through the JNI, and the objects reflection and method handles make with a constructor, are held to the limit of the heap like what `new` makes: the heap is collected when it is full of them, and an `OutOfMemoryError` is thrown when there is no room. The eighth part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
+* A frame no longer holds the object a local variable left behind in its slot: what a variable declared in a loop, a branch or a try block referred to is collected once the method is past it, as HotSpot's interpreter has it
 * An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 

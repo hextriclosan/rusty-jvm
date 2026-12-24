@@ -78,6 +78,58 @@ soft references: still there after a collection true, cleared before Java heap s
     );
 }
 
+#[rstest]
+#[case::when_asked(&[])]
+#[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]
+fn should_not_hold_what_a_local_variable_left_behind(#[case] jvm_options: &[&str]) {
+    // A frame holds what its local variables refer to only where the method has them set on
+    // every way there, as HotSpot's interpreter has it. A variable declared in a loop, a branch,
+    // a case of a switch or a try block is set on one way past it and not on another: the object
+    // it leaves behind in its slot is collected, in the frame of a caller and of a thread that
+    // waits as much as in the one that runs. In the next round of a loop it is collected before
+    // the variable is set again.
+    //
+    // It is not when a variable is last used. In scope and never used again, it holds its object;
+    // so does one whose block there is but one way through, a parameter, and a variable that is
+    // set before anything in its try block may throw, in the handler. Two variables in one slot
+    // are one to the frame: past a try statement, the slot its variable shares with the
+    // handler's exception holds whichever of the two was stored last.
+    //
+    // Output matches the reference JVM, on which the lines are the same with -Xint.
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.gc.GcDeadLocalsExample",
+        &[],
+        r#"declared in a loop, after the loop: true
+declared in a loop, in the next round before it is set: true
+the variable of a for-each loop, after the loop: true
+declared in a branch, after it: true
+declared in a case of a switch, after it: true
+declared in a block there is one way through, after it: false
+its place taken by an int: true
+in scope and never used again: false
+in scope and used later: false
+set to null: true
+declared in a try block, in its handler: true
+set in a try block before anything there may throw, in its handler: false
+declared before a try block and set in it, in its handler: false
+declared in a try block, after the statement: true
+declared in a try block, after the statement that threw: true
+its place the handler's exception takes as well, after the statement: false
+its place the handler's exception takes as well, after the statement that threw: true
+a parameter never used again: false
+a parameter set anew on the way: true
+a parameter left as it was on the way: false
+the caller's, declared in a loop that is over: true
+of a thread that waits, declared in a loop that is over: true
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_collect_while_a_thread_is_in_native_code() {
     // A thread that is in the native code of a library is not waited for: it counts as stopped

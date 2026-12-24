@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack::Stack;
@@ -47,6 +48,10 @@ pub(crate) struct StackFrame {
     current_class_name: Arc<String>,
     line_numbers: Arc<BTreeMap<u16, u16>>,
     exception_table: Arc<ExceptionTable>,
+    /// Which of the locals the method still holds a reference in at each of its instructions,
+    /// for [`Self::ref_slots`]. `None` for a frame with no code to tell by, which goes by what its
+    /// slots say alone.
+    reference_locals: Option<Arc<ReferenceLocals>>,
 }
 
 #[derive(Debug, new)]
@@ -55,6 +60,11 @@ pub struct ExceptionTable {
 }
 
 impl ExceptionTable {
+    /// The entries of the table, in the order a handler is looked for.
+    pub(crate) fn records(&self) -> &[ExceptionTableRecord] {
+        &self.table
+    }
+
     pub fn find_exception_handler(
         &self,
         exception_name: &str,
@@ -229,7 +239,17 @@ impl StackFrame {
             current_class_name,
             line_numbers,
             exception_table,
+            reference_locals: None,
         }
+    }
+
+    /// The frame, listing its locals by `reference_locals` from here on: those of its method.
+    pub(crate) fn with_reference_locals(
+        mut self,
+        reference_locals: Option<Arc<ReferenceLocals>>,
+    ) -> Self {
+        self.reference_locals = reference_locals;
+        self
     }
 
     /// A bare frame with no bytecode, for tests that exercise slot handling rather than execution.
@@ -277,6 +297,7 @@ impl StackFrame {
             current_class_name,
             line_numbers: Arc::new(BTreeMap::new()),
             exception_table: Arc::new(ExceptionTable::new(Vec::new())),
+            reference_locals: None,
         }
     }
 
@@ -290,7 +311,8 @@ impl StackFrame {
     }
 
     /// Records the start pc of the instruction about to be dispatched. Called by the interpreter
-    /// loop before the opcode's operands are read.
+    /// loop before the opcode's operands are read, and before it polls: whoever lists the roots
+    /// of the frame goes by the instruction it is at ([`Self::ref_slots`]).
     pub fn set_bci(&mut self, bci: usize) {
         self.bci = bci;
     }
@@ -495,9 +517,26 @@ impl StackFrame {
     ///
     /// Only slots the interpreter tagged are reported, so an `int` that happens to equal a live
     /// reference is not mistaken for one.
+    ///
+    /// Of the locals, only those the method still holds a reference in at the instruction it is
+    /// at ([`ReferenceLocals`]). A variable that went out of scope leaves its reference behind in
+    /// its slot, and the object is not held for that.
     pub(crate) fn ref_slots(&self) -> impl Iterator<Item = i32> + '_ {
-        self.locals
+        let held = self.reference_locals.as_ref().and_then(|locals| {
+            locals.at(
+                self.bci,
+                &self.bytecode_ref,
+                &self.exception_table,
+                self.locals.len(),
+            )
+        });
+        let locals = self
+            .locals
             .iter()
+            .enumerate()
+            .filter(move |(index, _)| held.map_or(true, |held| held.holds(*index)))
+            .map(|(_, slot)| slot);
+        locals
             .chain(self.operand_stack.iter())
             .filter(|slot| slot.is_ref())
             .map(|slot| slot.value())
@@ -570,6 +609,67 @@ mod tests {
 
         // The untagged `7` and `9` are ordinary ints that merely look like references.
         assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7, 9]);
+    }
+
+    /// A frame of a method that declares an object in a loop, in local 1:
+    /// `while (argument != 0) { Object o = null; }`.
+    fn frame_of_a_loop() -> StackFrame {
+        use crate::vm::execution_engine::opcode::*;
+        #[rustfmt::skip]
+        let code = vec![
+            ILOAD_0,           // 0: the head of the loop
+            IFEQ, 0, 8,        // 1: to 9
+            ACONST_NULL,       // 4
+            ASTORE_1,          // 5
+            GOTO, 0xff, 0xfa,  // 6: to 0
+            RETURN,            // 9
+        ];
+        StackFrame::new(
+            Arc::new("loop:(I)V".to_string()),
+            2,
+            2,
+            Arc::new(code),
+            Arc::new("Test".to_string()),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        )
+        .with_reference_locals(Some(Arc::new(ReferenceLocals::new(&[false]))))
+    }
+
+    #[test]
+    fn should_report_a_local_only_where_the_method_still_holds_it() {
+        let mut frame = frame_of_a_loop();
+        frame.set_local(1, Slot::Ref(7));
+
+        // right after the store, in the round the object was made in
+        frame.set_bci(6);
+        assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7]);
+        // at the head of the loop, which the first round gets to without it
+        frame.set_bci(0);
+        assert_eq!(frame.ref_slots().count(), 0);
+        // and after the loop, though the slot holds the reference as before
+        frame.set_bci(9);
+        assert_eq!(frame.ref_slots().count(), 0);
+        assert_eq!(frame.get_local_slot(1), Slot::Ref(7));
+    }
+
+    #[test]
+    fn should_report_the_operand_stack_wherever_the_method_is() {
+        let mut frame = frame_of_a_loop();
+        frame.push(Slot::Ref(9)).unwrap();
+        for bci in [0, 4, 9] {
+            frame.set_bci(bci);
+            assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![9]);
+        }
+    }
+
+    #[test]
+    fn should_go_by_the_slots_alone_where_the_code_tells_nothing() {
+        let mut frame = frame_of_a_loop();
+        frame.set_local(1, Slot::Ref(7));
+        // no instruction of the method is there
+        frame.set_bci(40);
+        assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7]);
     }
 
     #[test]

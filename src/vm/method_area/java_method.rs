@@ -3,6 +3,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
+use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{ExceptionTable, StackFrame};
 use derive_new::new;
@@ -34,6 +35,10 @@ pub(crate) struct JavaMethod {
     slot: i32,
     /// Which of this method's argument chunks are references — see [`JavaMethod::arg_ref_chunks`].
     arg_ref_chunks: OnceCell<Vec<bool>>,
+    /// Which of this method's locals hold a reference at each of its instructions, for its
+    /// frames to list their roots by. Made at the first call; `None` inside if there is no telling
+    /// what a call sets the locals to.
+    reference_locals: OnceCell<Option<Arc<ReferenceLocals>>>,
 }
 
 #[derive(Debug, new, Getters, CopyGetters)]
@@ -86,20 +91,28 @@ impl JavaMethod {
             signature,
             slot,
             arg_ref_chunks: OnceCell::new(),
+            reference_locals: OnceCell::new(),
         }
     }
 
     pub fn new_stack_frame(&self) -> Result<StackFrame> {
         match &self.code_context {
-            Some(context) => Ok(StackFrame::new(
-                Arc::clone(&self.name_signature),
-                context.max_locals() as usize,
-                context.max_stack() as usize,
-                Arc::clone(context.bytecode()),
-                Arc::clone(&self.class_name),
-                Arc::clone(context.line_numbers()),
-                Arc::clone(context.exception_table()),
-            )),
+            Some(context) => {
+                let reference_locals = self.reference_locals.get_or_init(|| {
+                    let arguments = self.arg_ref_chunks().ok()?;
+                    Some(Arc::new(ReferenceLocals::new(arguments)))
+                });
+                let frame = StackFrame::new(
+                    Arc::clone(&self.name_signature),
+                    context.max_locals() as usize,
+                    context.max_stack() as usize,
+                    Arc::clone(context.bytecode()),
+                    Arc::clone(&self.class_name),
+                    Arc::clone(context.line_numbers()),
+                    Arc::clone(context.exception_table()),
+                );
+                Ok(frame.with_reference_locals(reference_locals.clone()))
+            }
             None => Err(Error::new_execution(&format!(
                 "Code context is missing for {}.{}",
                 self.class_name, self.name_signature
