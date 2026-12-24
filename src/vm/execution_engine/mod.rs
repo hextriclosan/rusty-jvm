@@ -1,3 +1,4 @@
+pub(crate) mod bytecode;
 pub(crate) mod common;
 mod engine;
 pub(crate) mod executor;

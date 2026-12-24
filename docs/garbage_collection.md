@@ -42,8 +42,8 @@ refers to is taken for garbage once nothing on the heap refers to it.
 
 **Per thread**, listed by the thread itself when it stops (`JavaThread::roots`):
 
-- the tagged slots of every frame in every segment of its stack, and the objects whose
-  monitors its frames hold;
+- the tagged slots of every frame in every segment of its stack, less the locals the method
+  no longer holds (below), and the objects whose monitors its frames hold;
 - its temporary root scopes, and the objects the VM made for the instruction in progress (§6);
 - its pending exception, its `java.lang.Thread`, its `ScopedValue` cache.
 
@@ -68,6 +68,46 @@ its parent announces it.
 
 No class is ever unloaded and no interned string is ever dropped, so these two grow with the
 program.
+
+### The locals a method no longer holds
+
+A slot keeps the reference that was stored in it until something else is stored there. A
+variable declared in a loop leaves its last object behind in its slot when the loop is over,
+and the frame would hold that object until the method returns.
+
+So a frame does not go by its slots alone. For each instruction of a method there is a map
+of the locals that hold a reference **on every way to that instruction**
+(`vm/method_area/reference_locals.rs`): the references among the arguments, and whatever an
+`astore` wrote, until another store writes there. Where two ways meet, a local is on the map
+only if it is on it on both. A local that is set on one way and not on the other is one the
+method cannot read there, by the rules of verification (JVMS §4.10), and what it happens to
+refer to is not a root.
+
+| The variable is | and the frame is | Its object is |
+|---|---|---|
+| declared in a loop, a branch or a case | past it, or in the next round before the variable is set | collected |
+| declared in a try block, after something there that may throw | in a handler | collected |
+| in scope, and never read again | anywhere | held |
+| declared in a block there is one way through | past it | held |
+| a parameter | anywhere, until it is set anew | held |
+
+Two variables that take the same slot count as one: where a way with the one meets a way
+with the other, the slot holds a reference on both, and whichever object is in it is held.
+
+HotSpot's interpreter finds the roots of its frames the same way (`GenerateOopMap`), and
+the outcomes are the same, down to the handler of a try block: it is got to with the locals
+as they are at the instructions that may throw, and at no others. It is not liveness. HotSpot's
+compiled code lets go of a variable after its last use; the interpreter does not, and neither
+does this VM.
+
+- **Where a frame is.** The map is read at the instruction the frame is at: the one it is in
+  the middle of, a call for every frame but the top one, or the one it is about to run. The
+  interpreter notes that instruction before it polls, since the last one may be the store that
+  made a local a reference.
+- **When it is made.** The map of a method is worked out when a frame of it is first on a stack
+  as roots are listed. Most methods never are.
+- **Where there is none.** Code with `jsr` and `ret`, which no compiler has emitted since
+  Java 6, is not followed, and a native method has no code: such frames go by their slots.
 
 ## 3. Reference objects
 
@@ -344,6 +384,11 @@ full with objects made by `AllocObject`, `NewObjectA`, reflection and a method h
 until the `OutOfMemoryError`. `InitialHeapSizeExample` (`tests/integration_tests.rs`) reads what `-Xms`
 makes of `Runtime.totalMemory()`, and sees the heap grow past it and come back.
 
+`GcDeadLocalsExample` makes an object that only a local variable refers to, in some twenty
+shapes, and tells whether a collection takes it: declared in a loop, a branch, a case, a
+block or a try block, a parameter, set to null, in a slot another variable takes, in the
+frame of a caller and of a thread that waits.
+
 `GcResourcesExample` leaves files open, mapped buffers mapped and native memory taken, drops
 the objects, and counts the files the process has open until they are closed again.
 
@@ -358,10 +403,9 @@ tested nothing.
 
 - **Finalization.** `finalize()` never runs, as on HotSpot with `--finalization=disabled`:
   no object is registered for it, and the Finalizer thread is not started.
-- **The death of a local variable.** A frame holds what its slots refer to, and a slot keeps
-  its reference until it is written again or the method returns. HotSpot knows a variable to
-  be dead once it is out of scope; here the object of a variable declared in a loop, say, is
-  held until the method is over, and a weak reference to it is not cleared before.
+- **Letting go of a variable after its last use.** A variable that is in scope holds its
+  object whether it is read again or not (§2). HotSpot's compiled code does not hold it; its
+  interpreter does.
 - **A limit on what the VM allocates for itself.** It is collected at the next poll at the
   earliest, and never refused (§4).
 - **A bound on the memory of the process.** `-Xmx` bounds the heap in the sizes its objects

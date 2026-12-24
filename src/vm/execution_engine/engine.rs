@@ -101,6 +101,12 @@ impl Engine {
             in_flight.release();
             poll_counter = poll_counter.wrapping_add(1);
             if poll_counter % SAFEPOINT_POLL_INTERVAL == 0 {
+                // The frame is at its next instruction from here on, and no longer at the one
+                // it has done: its roots are listed by where it is, and the last instruction
+                // may be the one that stored to a local.
+                if let Some(frame) = stack_frames.last_mut() {
+                    frame.set_bci(frame.pc());
+                }
                 safepoint.poll();
                 // between two instructions every reference of the thread is in a frame or a
                 // temporary root scope, which makes this a place to collect at
