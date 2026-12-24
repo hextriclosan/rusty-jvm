@@ -19,7 +19,7 @@ use jclassmodel::modifiers::ClassModifier;
 use jni_sys::{jboolean, jclass, jmethodID, jobject, jobjectRefType, jvalue, JNIEnv};
 use std::ptr::null_mut;
 
-pub(super) extern "system" fn get_object_class(_env: *mut JNIEnv, obj: jobject) -> jclass {
+pub(super) fn get_object_class(_env: *mut JNIEnv, obj: jobject) -> jclass {
     let obj_ref = handles::resolve(obj);
     if obj_ref == 0 {
         set_pending_null_pointer_exception("Object is null");
@@ -35,26 +35,15 @@ pub(super) extern "system" fn get_object_class(_env: *mut JNIEnv, obj: jobject) 
 
 /// Whether the two references are to the same object, or both to none: a weak global reference
 /// whose object is gone is the same as null.
-pub(super) extern "system" fn is_same_object(
-    _env: *mut JNIEnv,
-    first: jobject,
-    second: jobject,
-) -> jboolean {
+pub(super) fn is_same_object(_env: *mut JNIEnv, first: jobject, second: jobject) -> jboolean {
     (handles::resolve(first) == handles::resolve(second)) as jboolean
 }
 
-pub(super) extern "system" fn get_object_ref_type(
-    _env: *mut JNIEnv,
-    object: jobject,
-) -> jobjectRefType {
+pub(super) fn get_object_ref_type(_env: *mut JNIEnv, object: jobject) -> jobjectRefType {
     handles::ref_type(object)
 }
 
-pub(super) extern "system" fn is_instance_of(
-    _env: *mut JNIEnv,
-    obj: jobject,
-    clazz: jclass,
-) -> jboolean {
+pub(super) fn is_instance_of(_env: *mut JNIEnv, obj: jobject, clazz: jclass) -> jboolean {
     let obj_ref = handles::resolve(obj);
     if obj_ref == 0 {
         return true as jboolean;
@@ -69,7 +58,7 @@ pub(super) extern "system" fn is_instance_of(
     }
 }
 
-pub(super) extern "system" fn is_virtual_thread(_env: *mut JNIEnv, thread: jobject) -> jboolean {
+pub(super) fn is_virtual_thread(_env: *mut JNIEnv, thread: jobject) -> jboolean {
     let thread_ref = handles::resolve(thread);
     if thread_ref == 0 {
         return false as jboolean;
@@ -86,7 +75,7 @@ pub(super) extern "system" fn is_virtual_thread(_env: *mut JNIEnv, thread: jobje
     }
 }
 
-pub(super) extern "system" fn alloc_object(_env: *mut JNIEnv, clazz: jclass) -> jobject {
+pub(super) fn alloc_object(_env: *mut JNIEnv, clazz: jclass) -> jobject {
     let class_ref = handles::resolve(clazz);
     if class_ref == 0 {
         set_pending_null_pointer_exception("Class is null");
@@ -126,7 +115,7 @@ fn alloc_object_impl(clazz_ref: i32) -> Result<i32> {
     Ok(HEAP.create_instance(instance))
 }
 
-pub(super) extern "system" fn new_object_a(
+pub(super) fn new_object_a(
     env: *mut JNIEnv,
     clazz: jclass,
     method_id: jmethodID,

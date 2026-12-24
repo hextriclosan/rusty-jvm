@@ -129,7 +129,7 @@ fn encode_codepoint_to_mutf8(codepoint: u32, buf: &mut Vec<u8>) {
     }
 }
 
-pub(super) extern "system" fn get_string_length(_env: *mut JNIEnv, input: jstring) -> jint {
+pub(super) fn get_string_length(_env: *mut JNIEnv, input: jstring) -> jint {
     let string_ref = handles::resolve(input);
 
     if string_ref == 0 {
@@ -144,11 +144,7 @@ pub(super) extern "system" fn get_string_length(_env: *mut JNIEnv, input: jstrin
     raw[0] as jint
 }
 
-pub(super) extern "system" fn new_string(
-    env: *mut JNIEnv,
-    unicode: *const jchar,
-    len: jsize,
-) -> jstring {
+pub(super) fn new_string(env: *mut JNIEnv, unicode: *const jchar, len: jsize) -> jstring {
     if len < 0 {
         panic!("negative array size"); // todo throw NegativeArraySizeException here
     }
@@ -169,7 +165,7 @@ pub(super) extern "system" fn new_string(
     jni_invoke_scalar(result, "NewString")
 }
 
-pub(super) extern "system" fn get_string_chars(
+pub(super) fn get_string_chars(
     _env: *mut JNIEnv,
     from: jstring,
     is_copy: *mut jboolean,
@@ -220,11 +216,7 @@ fn get_string_raw_data(string_ref: i32) -> Vec<jchar> {
     raw_data
 }
 
-pub(super) extern "system" fn release_string_chars(
-    _env: *mut JNIEnv,
-    str: jstring,
-    chars: *const jchar,
-) {
+pub(super) fn release_string_chars(_env: *mut JNIEnv, str: jstring, chars: *const jchar) {
     let string_ref = handles::resolve(str);
     if string_ref == 0 {
         panic!("Invalid string reference: null");
@@ -247,10 +239,7 @@ pub(super) extern "system" fn release_string_chars(
     }
 }
 
-pub(super) extern "system" fn new_string_utf8(
-    env: *mut JNIEnv,
-    mutf8_bytes: *const c_char,
-) -> jstring {
+pub(super) fn new_string_utf8(env: *mut JNIEnv, mutf8_bytes: *const c_char) -> jstring {
     if mutf8_bytes.is_null() {
         // HotSpot returns null without an exception here
         return ptr::null_mut();
@@ -262,10 +251,7 @@ pub(super) extern "system" fn new_string_utf8(
     new_string(env, utf16.as_ptr(), utf16.len() as jsize)
 }
 
-pub(super) extern "system" fn get_string_utf_length_as_long(
-    _env: *mut JNIEnv,
-    input: jstring,
-) -> jlong {
+pub(super) fn get_string_utf_length_as_long(_env: *mut JNIEnv, input: jstring) -> jlong {
     let string_ref = handles::resolve(input);
 
     if string_ref == 0 {
@@ -277,11 +263,11 @@ pub(super) extern "system" fn get_string_utf_length_as_long(
     encode_utf16_to_modified_utf8(&raw_data).len() as jlong
 }
 
-pub(super) extern "system" fn get_string_utf_length(_env: *mut JNIEnv, input: jstring) -> jint {
+pub(super) fn get_string_utf_length(_env: *mut JNIEnv, input: jstring) -> jint {
     get_string_utf_length_as_long(_env, input) as jint
 }
 
-pub(super) extern "system" fn get_string_utf_chars(
+pub(super) fn get_string_utf_chars(
     _env: *mut JNIEnv,
     from: jstring,
     is_copy: *mut jboolean,
@@ -306,11 +292,7 @@ pub(super) extern "system" fn get_string_utf_chars(
     raw_ptr
 }
 
-pub(super) extern "system" fn release_string_utf_chars(
-    env: *mut JNIEnv,
-    str: jstring,
-    chars: *const c_char,
-) {
+pub(super) fn release_string_utf_chars(env: *mut JNIEnv, str: jstring, chars: *const c_char) {
     let string_ref = handles::resolve(str);
     if string_ref == 0 {
         panic!("Invalid string reference: null");
@@ -328,7 +310,7 @@ pub(super) extern "system" fn release_string_utf_chars(
 
 /// GetStringRegion: Copies a region of the string into the provided buffer.
 /// Throws StringIndexOutOfBoundsException if the range is invalid.
-pub(super) extern "system" fn get_string_region(
+pub(super) fn get_string_region(
     _env: *mut JNIEnv,
     str: jstring,
     start: jsize,
@@ -356,7 +338,7 @@ pub(super) extern "system" fn get_string_region(
 
 /// GetStringUTFRegion: Copies a region of the string as modified UTF-8 into the provided buffer.
 /// Throws StringIndexOutOfBoundsException if the range is invalid.
-pub(super) extern "system" fn get_string_utf_region(
+pub(super) fn get_string_utf_region(
     _env: *mut JNIEnv,
     str: jstring,
     start: jsize,
@@ -417,7 +399,7 @@ fn get_string_region_data(str: jstring, start: jsize, len: jsize) -> Option<Vec<
 ///   1. Pin the string object to prevent it from being moved during collection
 ///   2. Disable GC for the duration of the critical section
 ///   3. Return a direct pointer to the string's internal char array (no copy) when possible
-pub(super) extern "system" fn get_string_critical(
+pub(super) fn get_string_critical(
     env: *mut JNIEnv,
     str: jstring,
     is_copy: *mut jboolean,
@@ -434,11 +416,7 @@ pub(super) extern "system" fn get_string_critical(
 ///   2. Re-enable GC
 ///   3. Must NOT be called between GetStringCritical and ReleaseStringCritical:
 ///      - NewString, NewCharArray, SetCharArrayRegion (any allocating JNI function)
-pub(super) extern "system" fn release_string_critical(
-    env: *mut JNIEnv,
-    str: jstring,
-    carray: *const jchar,
-) {
+pub(super) fn release_string_critical(env: *mut JNIEnv, str: jstring, carray: *const jchar) {
     // No GC yet, so this is equivalent to ReleaseStringChars
     // TODO(GC): Unpin object and re-enable GC here
     release_string_chars(env, str, carray);

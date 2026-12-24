@@ -452,6 +452,17 @@ pub fn assert_file_with_args(
     );
 }
 
+/// How long a test gives a VM that a bug would leave running for good before it kills it and
+/// fails: five minutes, which is many times what such a test takes. An hour where the VM runs
+/// under an emulator, as the big-endian one does in CI, and takes minutes to as much as start.
+pub fn patience() -> Duration {
+    Duration::from_secs(if cfg!(target_arch = "s390x") {
+        3600
+    } else {
+        300
+    })
+}
+
 /// The standard output of the VM running with `args` and a standard input that stays open and
 /// never has anything to read, like a terminal nobody types at. A VM still running after `timeout`
 /// is killed, and the test fails.

@@ -14,10 +14,7 @@ use crate::vm::system_native::object_offset::offset_utils::{
 use jni_sys::{jboolean, jclass, jfieldID, jmethodID, jobject, JNIEnv};
 use std::ptr::null_mut;
 
-pub(super) extern "system" fn from_reflected_field(
-    _env: *mut JNIEnv,
-    reflected: jobject,
-) -> jfieldID {
+pub(super) fn from_reflected_field(_env: *mut JNIEnv, reflected: jobject) -> jfieldID {
     match from_reflected_field_impl(handles::resolve(reflected)) {
         Ok(field) => field,
         Err(error) => {
@@ -47,7 +44,7 @@ fn from_reflected_field_impl(reflected: i32) -> Result<jfieldID> {
 
 /// `is_static` is a byte, not the `bool` that `jni_sys` makes `jboolean`, as C may pass any
 /// nonzero value for true, such as `(jboolean)(modifiers & ACC_STATIC)`.
-pub(super) extern "system" fn to_reflected_field(
+pub(super) fn to_reflected_field(
     _env: *mut JNIEnv,
     target: jclass,
     field_id: jfieldID,
@@ -84,10 +81,7 @@ pub(super) extern "system" fn to_reflected_field(
     }
 }
 
-pub(super) extern "system" fn from_reflected_method(
-    _env: *mut JNIEnv,
-    reflected: jobject,
-) -> jmethodID {
+pub(super) fn from_reflected_method(_env: *mut JNIEnv, reflected: jobject) -> jmethodID {
     let reflected_ref = handles::resolve(reflected);
     let result = HEAP
         .get_instance_name(reflected_ref)
@@ -106,7 +100,7 @@ pub(super) extern "system" fn from_reflected_method(
     }
 }
 
-pub(super) extern "system" fn to_reflected_method(
+pub(super) fn to_reflected_method(
     _env: *mut JNIEnv,
     _clazz: jclass,
     method_id: jmethodID,

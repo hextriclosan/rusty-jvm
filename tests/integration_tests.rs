@@ -3788,7 +3788,7 @@ fn should_stop_the_world_under_running_and_blocked_threads() {
     // Output matches the reference JVM.
     let output = utils::get_output_with_idle_stdin(
         &["samples.concurrency.threads.StopTheWorldExample"],
-        Duration::from_secs(300),
+        utils::patience(),
     );
     assert_eq!(
         output,

@@ -15,7 +15,8 @@ The collector (`vm/gc/mod.rs`) is a **precise, non-moving, stop-the-world mark a
 
 - **Stop-the-world.** It does all of its work with every thread stopped at a safepoint
   ([threading.md](threading.md) §11). Nothing changes under it, so it needs no barriers on
-  reads or writes.
+  reads or writes. A thread that is blocked, or in the native code of a library, counts as
+  stopped where it is, and is not waited for.
 - **Mark.** It starts from the *roots*, the objects something outside the heap refers to (§2),
   follows every reference from there, and marks each object it finds in a bitmap with one bit
   per reference ever given out.
@@ -44,8 +45,11 @@ refers to is taken for garbage once nothing on the heap refers to it.
 - the tagged slots of every frame in every segment of its stack, and the objects whose
   monitors its frames hold;
 - its temporary root scopes, and the objects the VM made for the instruction in progress (§6);
-- the local references of its native code;
 - its pending exception, its `java.lang.Thread`, its `ScopedValue` cache.
+
+The local references of a thread's native code are roots as well. The thread does not list
+them: the world reads them off the table the thread keeps them in, since native code makes and
+deletes them far too often for the thread to hand them over each time.
 
 The `Thread` object of a thread that was started but is not up yet is a root from the moment
 its parent announces it.
@@ -313,6 +317,12 @@ objects it drops, collects, and tells what became of them: which were cleared, w
 their queues, what a `WeakHashMap` and a `Cleaner` made of it, with thousands of references
 and from four threads at once. It fills the heap to see the soft references go before the
 `OutOfMemoryError`. It runs with `-Xmx32m`, both ways, and its output is the reference JVM's.
+
+`GcNativeCodeExample` has a thread stay in native code while the heap is collected, when
+asked and as it fills, and has native code call back into the VM two hundred times while
+another thread collects all the time, with arrays in hand that only its local references
+hold. It also has native code make and drop twice the heap in arrays, and sees them collected
+while that code still runs.
 
 `GcResourcesExample` leaves files open, mapped buffers mapped and native memory taken, drops
 the objects, and counts the files the process has open until they are closed again.

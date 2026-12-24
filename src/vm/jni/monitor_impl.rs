@@ -3,7 +3,7 @@ use crate::vm::jni::handles;
 use crate::vm::monitor;
 use jni_sys::{jint, jobject, JNIEnv, JNI_ERR, JNI_OK};
 
-pub(super) extern "system" fn monitor_enter(_env: *mut JNIEnv, object: jobject) -> jint {
+pub(super) fn monitor_enter(_env: *mut JNIEnv, object: jobject) -> jint {
     let object_ref = handles::resolve(object);
     if object_ref == 0 {
         set_pending_null_pointer_exception_with_message("monitor object is null")
@@ -14,7 +14,7 @@ pub(super) extern "system" fn monitor_enter(_env: *mut JNIEnv, object: jobject) 
     JNI_OK
 }
 
-pub(super) extern "system" fn monitor_exit(_env: *mut JNIEnv, object: jobject) -> jint {
+pub(super) fn monitor_exit(_env: *mut JNIEnv, object: jobject) -> jint {
     let object_ref = handles::resolve(object);
     if object_ref == 0 {
         set_pending_null_pointer_exception_with_message("monitor object is null")

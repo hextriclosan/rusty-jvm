@@ -1,7 +1,10 @@
 use crate::vm::error::Result;
 use crate::vm::exception::pending_helpers::set_pending_io_exception;
 use crate::vm::helper::get_handle;
-use crate::vm::system_native::platform_native_dispatcher::windows_helpers::get_last_error;
+use crate::vm::safepoint;
+use crate::vm::system_native::platform_native_dispatcher::windows_helpers::{
+    error_message, get_last_error,
+};
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use winapi::shared::minwindef::{DWORD, FALSE, LPCVOID, LPVOID};
@@ -43,18 +46,21 @@ pub(crate) fn write0(fd_ref: i32, address: i64, len: i32, append: bool) -> Resul
     } else {
         null_mut()
     };
-    let result = unsafe {
-        WriteFile(
+    // The write may block, into a pipe nobody reads from: the thread is safe meanwhile. What
+    // went wrong is asked for right after it, before anything else the thread does changes it.
+    let (result, error_code) = safepoint::blocking(|| unsafe {
+        let result = WriteFile(
             handle,             /* File handle to write */
             address as LPCVOID, /* pointer to the buffer */
             len as DWORD,       /* number of bytes to write */
             &mut written,       /* receives number of bytes written */
             lp_ov,              /* overlapped struct */
-        )
-    };
+        );
+        (result, if result == 0 { GetLastError() } else { 0 })
+    });
 
     if result == 0 {
-        let error_msg = get_last_error()?;
+        let error_msg = error_message(error_code)?;
         set_pending_io_exception(&format!("Write failed: {}", error_msg))?;
         return Ok(0);
     }
@@ -71,24 +77,26 @@ pub(crate) fn read0(fd_ref: i32, address: i64, len: i32) -> Result<i32> {
     }
 
     let mut read: DWORD = 0;
-    let result = unsafe {
-        ReadFile(
+    // The read may block, on a pipe nobody writes to: the thread is safe meanwhile. What went
+    // wrong is asked for right after it, before anything else the thread does changes it.
+    let (result, error_code) = safepoint::blocking(|| unsafe {
+        let result = ReadFile(
             handle,
             address as LPVOID,
             len as DWORD,
             &mut read,
             0 as *mut OVERLAPPED,
-        )
-    };
+        );
+        (result, if result == 0 { GetLastError() } else { 0 })
+    });
     if result == 0 {
-        let error_code = unsafe { GetLastError() };
         if error_code == ERROR_BROKEN_PIPE {
             return Ok(IOS_EOF);
         }
         if error_code == ERROR_NO_DATA {
             return Ok(IOS_UNAVAILABLE);
         }
-        let error_msg = get_last_error()?;
+        let error_msg = error_message(error_code)?;
         set_pending_io_exception(&format!("Read failed: {}", error_msg))?;
         return Ok(0);
     }
@@ -120,17 +128,20 @@ pub(crate) fn pread0(fd_ref: i32, address: i64, len: i32, offset: i64) -> Result
     }
 
     let mut read: DWORD = 0;
-    let ret = unsafe { ReadFile(handle, address as LPVOID, len as DWORD, &mut read, &mut ov) };
+    // as in `read0`
+    let (ret, error_code) = safepoint::blocking(|| unsafe {
+        let ret = ReadFile(handle, address as LPVOID, len as DWORD, &mut read, &mut ov);
+        (ret, if ret == 0 { GetLastError() } else { 0 })
+    });
 
     if ret == 0 {
-        let error_code = unsafe { GetLastError() };
         if error_code == ERROR_BROKEN_PIPE {
             return Ok(IOS_EOF);
         }
         if error_code == ERROR_NO_DATA {
             return Ok(IOS_UNAVAILABLE);
         }
-        let error_msg = get_last_error()?;
+        let error_msg = error_message(error_code)?;
         set_pending_io_exception(&format!("Read failed: {}", error_msg))?;
         return Ok(0);
     }

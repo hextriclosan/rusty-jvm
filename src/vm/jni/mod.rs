@@ -1,6 +1,7 @@
 mod array_operations_impl;
 mod class_operations_impl;
 mod direct_buffer_impl;
+mod entry;
 mod exception_impl;
 mod global_and_local_references_impl;
 pub(crate) mod handles;

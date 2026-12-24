@@ -9,7 +9,7 @@ use jni_sys::{jlong, jobject, JNIEnv};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-pub(super) extern "system" fn new_direct_byte_buffer(
+pub(super) fn new_direct_byte_buffer(
     _env: *mut JNIEnv,
     address: *mut c_void,
     capacity: jlong,
@@ -27,20 +27,14 @@ pub(super) extern "system" fn new_direct_byte_buffer(
 
 /// Returns null for anything but a direct buffer: a heap buffer's `address` field holds the array
 /// base offset, not a native address.
-pub(super) extern "system" fn get_direct_buffer_address(
-    _env: *mut JNIEnv,
-    buffer: jobject,
-) -> *mut c_void {
+pub(super) fn get_direct_buffer_address(_env: *mut JNIEnv, buffer: jobject) -> *mut c_void {
     direct_buffer_field(buffer, "address")
         .map(|value| vec_to_i64(&value) as usize as *mut c_void)
         .unwrap_or(null_mut())
 }
 
 /// Returns -1 for anything but a direct buffer, like HotSpot.
-pub(super) extern "system" fn get_direct_buffer_capacity(
-    _env: *mut JNIEnv,
-    buffer: jobject,
-) -> jlong {
+pub(super) fn get_direct_buffer_capacity(_env: *mut JNIEnv, buffer: jobject) -> jlong {
     direct_buffer_field(buffer, "capacity")
         .and_then(|value| value.first().copied())
         .map(jlong::from)

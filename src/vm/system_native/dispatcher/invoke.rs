@@ -6,6 +6,7 @@ use crate::vm::jni::handles;
 use crate::vm::jni::jni_env::get_jni_env;
 use crate::vm::jni::local_frames::NativeFrame;
 use crate::vm::jni::native_registration_impl::{registered_native, RegisteredNative};
+use crate::vm::safepoint;
 use crate::vm::stack::stack_value::StackValue;
 use crate::vm::system_native::dispatcher::args::build_args;
 use crate::vm::system_native::dispatcher::builtin_natives::find_builtin_native;
@@ -129,10 +130,15 @@ fn call_native(
     ret: &TypeDescriptor,
     is_builtin: bool,
 ) -> Result<Vec<i32>> {
+    // A native of the VM's own is VM code, and runs as such. Any other is none of the VM's
+    // business for as long as it runs: it may block, or take its time, and the thread is safe
+    // meanwhile, with what the call was given on file. It is running again by the time the
+    // result is read.
+    let in_native = !is_builtin;
     unsafe {
         match ret {
             TypeDescriptor::Array(_, _) | TypeDescriptor::Object(_) if !is_builtin => {
-                let result: jobject = cif.call(code_ptr, args);
+                let result: jobject = call(cif, code_ptr, args, in_native);
                 Ok(handles::resolve(result).to_vec())
             }
             TypeDescriptor::Byte
@@ -142,25 +148,39 @@ fn call_native(
             | TypeDescriptor::Boolean
             | TypeDescriptor::Array(_, _)
             | TypeDescriptor::Object(_) => {
-                let result: i32 = cif.call(code_ptr, args); // look like cif correctly truncates result to the corresponding return type, so no need to cast
+                let result: i32 = call(cif, code_ptr, args, in_native); // look like cif correctly truncates result to the corresponding return type, so no need to cast
                 Ok(result.to_vec())
             }
             TypeDescriptor::Float => {
-                let result: f32 = cif.call(code_ptr, args);
+                let result: f32 = call(cif, code_ptr, args, in_native);
                 Ok(result.to_vec())
             }
             TypeDescriptor::Long => {
-                let result: i64 = cif.call(code_ptr, args);
+                let result: i64 = call(cif, code_ptr, args, in_native);
                 Ok(result.to_vec())
             }
             TypeDescriptor::Double => {
-                let result: f64 = cif.call(code_ptr, args);
+                let result: f64 = call(cif, code_ptr, args, in_native);
                 Ok(result.to_vec())
             }
             TypeDescriptor::Void => {
-                cif.call::<()>(code_ptr, args);
+                call::<()>(cif, code_ptr, args, in_native);
                 Ok(vec![])
             }
         }
+    }
+}
+
+/// Calls the function at `code_ptr` with `args`, with the thread safe for as long as the call
+/// takes if `in_native` says that the function is native code that is none of the VM's own.
+///
+/// # Safety
+///
+/// As for [`Cif::call`]: the function is of the signature `cif` describes, and returns an `R`.
+unsafe fn call<R>(cif: &Cif, code_ptr: CodePtr, args: &[Arg], in_native: bool) -> R {
+    if in_native {
+        safepoint::in_native(|| unsafe { cif.call(code_ptr, args) })
+    } else {
+        unsafe { cif.call(code_ptr, args) }
     }
 }

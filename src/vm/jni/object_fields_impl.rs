@@ -15,7 +15,7 @@ use jni_sys::{
 use std::ffi::c_char;
 use std::ptr::null_mut;
 
-pub(super) extern "system" fn get_field_id(
+pub(super) fn get_field_id(
     _env: *mut JNIEnv,
     clazz: jclass,
     name_mutf8: *const c_char,
@@ -57,11 +57,7 @@ pub(super) extern "system" fn get_field_id(
 
 macro_rules! get_field_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
-            obj: jobject,
-            field_id: jfieldID,
-        ) -> $jni_ty {
+        pub(super) fn $name(env: *mut JNIEnv, obj: jobject, field_id: jfieldID) -> $jni_ty {
             get_field::<$jni_ty>(env, obj, field_id)
         }
     };
@@ -75,11 +71,7 @@ get_field_impl!(get_int_field, jint);
 get_field_impl!(get_long_field, jlong);
 get_field_impl!(get_float_field, jfloat);
 get_field_impl!(get_double_field, jdouble);
-pub(super) extern "system" fn get_field<T: JNIValue>(
-    _env: *mut JNIEnv,
-    obj: jobject,
-    field_id: jfieldID,
-) -> T {
+pub(super) fn get_field<T: JNIValue>(_env: *mut JNIEnv, obj: jobject, field_id: jfieldID) -> T {
     let obj_ref = handles::resolve(obj);
     let instance_name = HEAP
         .get_instance_name(obj_ref)
@@ -99,12 +91,7 @@ pub(super) extern "system" fn get_field<T: JNIValue>(
 
 macro_rules! set_field_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
-            obj: jobject,
-            field_id: jfieldID,
-            value: $jni_ty,
-        ) {
+        pub(super) fn $name(env: *mut JNIEnv, obj: jobject, field_id: jfieldID, value: $jni_ty) {
             set_field::<$jni_ty>(env, obj, field_id, value)
         }
     };
@@ -118,7 +105,7 @@ set_field_impl!(set_int_field, jint);
 set_field_impl!(set_long_field, jlong);
 set_field_impl!(set_float_field, jfloat);
 set_field_impl!(set_double_field, jdouble);
-pub(super) extern "system" fn set_field<T: JNIValue>(
+pub(super) fn set_field<T: JNIValue>(
     _env: *mut JNIEnv,
     obj: jobject,
     field_id: jfieldID,

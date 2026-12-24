@@ -219,10 +219,11 @@ itself ever crosses threads — never a live pointer into another thread's frame
 *world*, the registry of such threads, as either
 
 - **running**: it interprets bytecode or runs VM code, and may use the heap; or
-- **safe**: it is blocked, or waits for the world to start. It stays away from the
-  heap, and has put its *roots* on file — every reference it holds: in its frames,
-  its temporary root scopes, the local references of its native code, its pending
-  exception, its `Thread` object.
+- **safe**: it is blocked, is in the native code of a library, or waits for the
+  world to start. It stays away from the heap, and has put its *roots* on file —
+  every reference it holds: in its frames, its temporary root scopes, its pending
+  exception, its `Thread` object. The local references of its native code it does
+  not put on file: the world reads them off the table the thread keeps them in.
 
 A thread only ever changes its own state. It becomes safe before it blocks —
 `sleep`, `park`, `Object.wait`, waiting to enter a monitor or for a class another
@@ -230,6 +231,23 @@ thread is initializing, a read or a write that may not return — and running ag
 once that is over. A blocked thread never reaches a poll, and it does not have to:
 it is safe where it is. If it comes back while the world is stopped, it waits for
 the world to start before it runs again.
+
+**Native code.** A native method of a loaded library is none of the VM's business
+for as long as it runs: it may block, or compute for minutes, and tells nobody.
+The thread is safe from the call to the return (`safepoint::in_native`). Such code
+knows nothing of the heap but the references it was handed, and has no way to it
+but the functions of the JNI. Each of those gets the thread running again for as
+long as it takes (`safepoint::in_vm`), after waiting for the world to start if it
+is stopped, and makes it safe again when it returns.
+
+That happens at every call native code makes, so little is done for it. The roots
+of the frames are kept from the call of the native method: the frames of a thread
+do not change while it is in native code. What the VM noted as in flight for the
+function is forgotten when it returns, so that what native code drops is garbage
+then, not only when the native method is over. And the local references, by which
+native code keeps what it was given, are not copied anywhere: that is why the
+world reads them itself. A call from native code into the VM costs some sixty
+nanoseconds more for all this than it would without.
 
 **Stopping the world.** `safepoint::stop_the_world()` raises every thread's flag
 and waits until none is running: the running ones reach a poll, put their roots on
@@ -252,7 +270,7 @@ The current thread collects directly.
 ## 12. Writing VM code that can be stopped
 
 A stop of the world only works if every thread either gets to a poll or is safe.
-VM code keeps that true by four rules:
+VM code keeps that true by five rules:
 
 1. **Whatever may block goes in `safepoint::blocking(|| ...)`**: a read from a
    pipe, a sleep, a join. Whatever waits on a condition variable uses
@@ -272,6 +290,11 @@ VM code keeps that true by four rules:
 4. **No lock that whoever stops the world may need is held across any of the
    above** — a guard on an entry of the heap above all. Take such a guard, use it,
    and drop it before calling into Java or blocking.
+5. **Whatever native code can call of the VM starts with `safepoint::in_vm()`.**
+   A function of the JNI is written as an ordinary Rust function, and gets into
+   the function table by `jni::entry::entry`, which makes it one of the platform's
+   calling convention and starts it that way; the table takes nothing else. The
+   one way in besides, the C code behind the variadic functions, calls it itself.
 
 A native method of the VM's own runs as *running* unless it says otherwise, so a
 new native that can block needs rule 1. `StopTheWorldExample` blocks a thread in
@@ -286,10 +309,6 @@ there too.
   are on file, not its stack. `Thread.getAllStackTraces` / `dumpThreads`
   (all-thread enumeration) are likewise not wired up yet. Dumping running threads
   and the current thread works.
-- **Third-party native code runs as *running*.** A native from a loaded library
-  that blocks, or computes for long without calling back into Java, delays a stop
-  of the world until it returns. So do reads and writes through an NIO file
-  channel on Windows, whose natives are not in a `blocking` yet.
 - **Parallel streams / `ForkJoinPool`** are *correct* (atomic CAS fixed the
   coordination) but too slow to run reliably under interpretation — the pool
   over-provisions one busy-spinning worker per core. The `should_support_java_streams`

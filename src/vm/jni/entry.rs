@@ -1,0 +1,64 @@
+//! The way from native code into the VM.
+//!
+//! A function of the JNI is written as an ordinary Rust function. What native code gets to call
+//! through the function table is its [`entry`]: the same function with the calling convention of
+//! the platform, which gets the thread running again before the function touches anything
+//! ([`safepoint::in_vm`]). A thread that is in native code counts as stopped, and the heap may be
+//! collected under it; it has to wait for that to be over, and be counted as running, before it
+//! reads or writes the heap.
+//!
+//! Since the table takes nothing but functions of the platform's calling convention, and the
+//! functions of the JNI are none, a function cannot get into the table without its entry.
+
+use crate::vm::safepoint;
+
+/// A Rust function that takes `Arguments` and returns `Returned`, as a function of the JNI is
+/// written.
+pub(super) trait Function<Arguments, Returned>: Copy {
+    /// What the function table holds for such a function.
+    type Entry;
+    /// The entry of this function.
+    const ENTRY: Self::Entry;
+}
+
+macro_rules! impl_function {
+    ($($argument:ident: $type:ident),+) => {
+        impl<F, $($type,)+ Returned> Function<($($type,)+), Returned> for F
+        where
+            F: Fn($($type),+) -> Returned + Copy,
+        {
+            type Entry = unsafe extern "system" fn($($type),+) -> Returned;
+            const ENTRY: Self::Entry = {
+                unsafe extern "system" fn entry<F, $($type,)+ Returned>(
+                    $($argument: $type),+
+                ) -> Returned
+                where
+                    F: Fn($($type),+) -> Returned + Copy,
+                {
+                    let _in_vm = safepoint::in_vm();
+                    // SAFETY: `F` is the type of a function, as the check below has it: a type
+                    // of no size, whose one value has nothing to it.
+                    let function: F = unsafe { std::mem::zeroed() };
+                    function($($argument),+)
+                }
+                assert!(size_of::<F>() == 0, "an entry is that of a function, not of a pointer to one");
+                entry::<F, $($type,)+ Returned>
+            };
+        }
+    };
+}
+impl_function!(a: A);
+impl_function!(a: A, b: B);
+impl_function!(a: A, b: B, c: C);
+impl_function!(a: A, b: B, c: C, d: D);
+impl_function!(a: A, b: B, c: C, d: D, e: E);
+impl_function!(a: A, b: B, c: C, d: D, e: E, g: G);
+
+/// What the function table holds for `function`: the function as native code calls it, which
+/// gets the thread running again first, and leaves it as it was.
+pub(super) const fn entry<F, Arguments, Returned>(_function: F) -> F::Entry
+where
+    F: Function<Arguments, Returned>,
+{
+    F::ENTRY
+}
