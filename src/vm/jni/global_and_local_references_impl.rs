@@ -21,7 +21,7 @@ fn status(done: bool) -> jint {
     }
 }
 
-pub(super) extern "system" fn push_local_frame(_env: *mut JNIEnv, capacity: jint) -> jint {
+pub(super) fn push_local_frame(_env: *mut JNIEnv, capacity: jint) -> jint {
     status(
         local_capacity(capacity)
             .is_some_and(|capacity| JavaThread::with_jni_locals(|locals| locals.push(capacity))),
@@ -30,7 +30,7 @@ pub(super) extern "system" fn push_local_frame(_env: *mut JNIEnv, capacity: jint
 
 /// Like HotSpot's, it does nothing, and returns `result` as it is, where there is no frame that
 /// `PushLocalFrame` started.
-pub(super) extern "system" fn pop_local_frame(_env: *mut JNIEnv, result: jobject) -> jobject {
+pub(super) fn pop_local_frame(_env: *mut JNIEnv, result: jobject) -> jobject {
     if !JavaThread::with_jni_locals(|locals| locals.in_pushed_frame()) {
         return result;
     }
@@ -40,36 +40,36 @@ pub(super) extern "system" fn pop_local_frame(_env: *mut JNIEnv, result: jobject
     handles::new_local(target)
 }
 
-pub(super) extern "system" fn ensure_local_capacity(_env: *mut JNIEnv, capacity: jint) -> jint {
+pub(super) fn ensure_local_capacity(_env: *mut JNIEnv, capacity: jint) -> jint {
     status(local_capacity(capacity).is_some_and(|capacity| {
         JavaThread::with_jni_locals(|locals| locals.ensure_capacity(capacity))
     }))
 }
 
 /// Null for a null reference, and for a weak global one whose object is gone.
-pub(super) extern "system" fn new_local_ref(_env: *mut JNIEnv, reference: jobject) -> jobject {
+pub(super) fn new_local_ref(_env: *mut JNIEnv, reference: jobject) -> jobject {
     handles::new_local(handles::resolve(reference))
 }
 
-pub(super) extern "system" fn delete_local_ref(_env: *mut JNIEnv, reference: jobject) {
+pub(super) fn delete_local_ref(_env: *mut JNIEnv, reference: jobject) {
     handles::delete_local(reference);
 }
 
 /// Null for a null reference, and for a weak global one whose object is gone.
-pub(super) extern "system" fn new_global_ref(_env: *mut JNIEnv, reference: jobject) -> jobject {
+pub(super) fn new_global_ref(_env: *mut JNIEnv, reference: jobject) -> jobject {
     handles::new_global(handles::resolve(reference))
 }
 
-pub(super) extern "system" fn delete_global_ref(_env: *mut JNIEnv, reference: jobject) {
+pub(super) fn delete_global_ref(_env: *mut JNIEnv, reference: jobject) {
     handles::delete_global(reference);
 }
 
 /// Null for a null reference, and for a weak global one whose object is gone.
-pub(super) extern "system" fn new_weak_global_ref(_env: *mut JNIEnv, reference: jobject) -> jweak {
+pub(super) fn new_weak_global_ref(_env: *mut JNIEnv, reference: jobject) -> jweak {
     handles::new_weak_global(handles::resolve(reference))
 }
 
-pub(super) extern "system" fn delete_weak_global_ref(_env: *mut JNIEnv, reference: jweak) {
+pub(super) fn delete_weak_global_ref(_env: *mut JNIEnv, reference: jweak) {
     handles::delete_weak_global(reference);
 }
 

@@ -13,7 +13,7 @@ use jni_sys::{
 use std::ffi::c_char;
 use std::ptr::null_mut;
 
-pub(super) extern "system" fn get_static_field_id(
+pub(super) fn get_static_field_id(
     _env: *mut JNIEnv,
     clazz: jclass,
     name_mutf8: *const c_char,
@@ -54,11 +54,7 @@ pub(super) extern "system" fn get_static_field_id(
 
 macro_rules! get_static_field_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
-            clazz: jclass,
-            field_id: jfieldID,
-        ) -> $jni_ty {
+        pub(super) fn $name(env: *mut JNIEnv, clazz: jclass, field_id: jfieldID) -> $jni_ty {
             get_static_field::<$jni_ty>(env, clazz, field_id)
         }
     };
@@ -72,7 +68,7 @@ get_static_field_impl!(get_static_int_field, jint);
 get_static_field_impl!(get_static_long_field, jlong);
 get_static_field_impl!(get_static_float_field, jfloat);
 get_static_field_impl!(get_static_double_field, jdouble);
-pub(super) extern "system" fn get_static_field<T: JNIValue>(
+pub(super) fn get_static_field<T: JNIValue>(
     _env: *mut JNIEnv,
     _clazz: jclass,
     field_id: jfieldID,
@@ -91,12 +87,7 @@ pub(super) extern "system" fn get_static_field<T: JNIValue>(
 
 macro_rules! set_static_field_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
-            clazz: jclass,
-            field_id: jfieldID,
-            value: $jni_ty,
-        ) {
+        pub(super) fn $name(env: *mut JNIEnv, clazz: jclass, field_id: jfieldID, value: $jni_ty) {
             set_static_field::<$jni_ty>(env, clazz, field_id, value)
         }
     };
@@ -110,7 +101,7 @@ set_static_field_impl!(set_static_int_field, jint);
 set_static_field_impl!(set_static_long_field, jlong);
 set_static_field_impl!(set_static_float_field, jfloat);
 set_static_field_impl!(set_static_double_field, jdouble);
-pub(super) extern "system" fn set_static_field<T: JNIValue>(
+pub(super) fn set_static_field<T: JNIValue>(
     _env: *mut JNIEnv,
     _clazz: jclass,
     field_id: jfieldID,

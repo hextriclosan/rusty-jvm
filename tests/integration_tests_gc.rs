@@ -79,6 +79,38 @@ soft references: still there after a collection true, cleared before Java heap s
 }
 
 #[test]
+fn should_collect_while_a_thread_is_in_native_code() {
+    // A thread that is in the native code of a library is not waited for: it counts as stopped
+    // where it is, with what it was handed on file. One thread stays in native code until it is
+    // told to return, and meanwhile the heap is collected five times when asked and many more
+    // as twice its 32 megabytes are allocated. A VM that waited for that thread would never
+    // finish. Then native code calls back into the VM two hundred times over, making arrays it
+    // holds by local references alone, running Java and reading the arrays back, while another
+    // thread collects all the time: a call that comes while the heap is being collected waits
+    // for that to be over, and finds the arrays as they were. The same goes for an array native
+    // code holds through a nap. What native code drops is garbage at once, not only when it
+    // returns: it makes twice the heap in arrays it deletes its references to, and no collection
+    // in between finds more than a few megabytes in use. Output matches the reference JVM.
+    let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
+    let output = utils::get_output_with_idle_stdin(
+        &[
+            lib_dir_path.as_str(),
+            "-Xmx32m",
+            "samples.gc.GcNativeCodeExample",
+        ],
+        utils::patience(),
+    );
+    assert_eq!(
+        output,
+        "collected with a thread in native code: five times when asked, and as 64 megabytes were \
+         allocated, with it still there true\n\
+         native code that calls back while another thread collects: 200 rounds came to 98310, \
+         and what it held through a nap to 506500\n\
+         64 megabytes that native code made and dropped, with never more than 8 in use: true\n"
+    );
+}
+
+#[test]
 fn should_give_back_what_collected_objects_held_outside_the_heap() {
     // The cleaners of the class library run once the collector has cleared their phantom
     // references. A program opens a file as a stream, a RandomAccessFile and a channel, maps

@@ -32,7 +32,7 @@ static REGISTERED_NATIVES: LazyLock<DashMap<(String, String), RegisteredNative>>
 
 /// `RegisterNatives`. Like HotSpot, binds the methods one by one: those before a failing one stay
 /// bound.
-pub(crate) unsafe extern "system" fn register_natives(
+pub(crate) fn register_natives(
     _env: *mut JNIEnv,
     clazz: jclass,
     methods: *const JNINativeMethod,
@@ -171,7 +171,7 @@ fn external_type(descriptor: &str) -> Option<(String, &str)> {
 
 /// `UnregisterNatives`. Like HotSpot, unbinds the native methods declared in the class, not those
 /// of its superclasses, which are then linked by their JNI symbol names again.
-pub(crate) unsafe extern "system" fn unregister_natives(_env: *mut JNIEnv, clazz: jclass) -> jint {
+pub(crate) fn unregister_natives(_env: *mut JNIEnv, clazz: jclass) -> jint {
     // HotSpot crashes on this
     if clazz.is_null() {
         let _ = set_pending_null_pointer_exception();

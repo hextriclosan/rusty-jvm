@@ -17,7 +17,7 @@ use jni_sys::{
 use std::ffi::c_char;
 use std::sync::Arc;
 
-pub(super) extern "system" fn get_method_id(
+pub(super) fn get_method_id(
     _env: *mut JNIEnv,
     clazz: jclass,
     name: *const c_char,
@@ -28,7 +28,7 @@ pub(super) extern "system" fn get_method_id(
 
 macro_rules! call_method_a_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
+        pub(super) fn $name(
             _env: *mut JNIEnv,
             this: jobject,
             method_id: jmethodID,
@@ -94,7 +94,7 @@ pub(super) fn call_method<T: JNIValue>(
 
 macro_rules! call_non_virtual_method_a_impl {
     ($name:ident, $jni_ty:ty) => {
-        pub(super) extern "system" fn $name(
+        pub(super) fn $name(
             _env: *mut JNIEnv,
             this: jobject,
             _target: jclass,

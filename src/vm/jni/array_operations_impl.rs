@@ -14,7 +14,7 @@ use jni_sys::{
 };
 use std::ffi::c_void;
 
-pub(super) extern "system" fn get_array_length(_env: *mut JNIEnv, input: jarray) -> jint {
+pub(super) fn get_array_length(_env: *mut JNIEnv, input: jarray) -> jint {
     let array_ref = handles::resolve(input);
     if array_ref == 0 {
         set_pending_null_pointer_exception("Array is null");
@@ -24,7 +24,7 @@ pub(super) extern "system" fn get_array_length(_env: *mut JNIEnv, input: jarray)
     HEAP.get_array_len(array_ref).unwrap_or(0) as jint // OpenJDK returns 0 for non-arrays
 }
 
-pub(super) extern "system" fn new_object_array(
+pub(super) fn new_object_array(
     _env: *mut JNIEnv,
     len: jsize,
     clazz: jclass,
@@ -68,7 +68,7 @@ pub(super) extern "system" fn new_object_array(
     handles::new_local(arr_ref)
 }
 
-pub(super) extern "system" fn get_object_array_element(
+pub(super) fn get_object_array_element(
     env: *mut JNIEnv,
     array: jobjectArray,
     index: jsize,
@@ -91,7 +91,7 @@ pub(super) extern "system" fn get_object_array_element(
     handles::new_local(raw[0])
 }
 
-pub(super) extern "system" fn set_object_array_element(
+pub(super) fn set_object_array_element(
     env: *mut JNIEnv,
     array: jobjectArray,
     index: jsize,
@@ -132,35 +132,35 @@ pub(super) extern "system" fn set_object_array_element(
         .expect("Failed to set array element");
 }
 
-pub(super) extern "system" fn new_boolean_array(_env: *mut JNIEnv, len: jsize) -> jbooleanArray {
+pub(super) fn new_boolean_array(_env: *mut JNIEnv, len: jsize) -> jbooleanArray {
     new_primitive_type_array_impl(len, "[Z") as jbooleanArray
 }
 
-pub(super) extern "system" fn new_byte_array(_env: *mut JNIEnv, len: jsize) -> jbyteArray {
+pub(super) fn new_byte_array(_env: *mut JNIEnv, len: jsize) -> jbyteArray {
     new_primitive_type_array_impl(len, "[B") as jbyteArray
 }
 
-pub(super) extern "system" fn new_char_array(_env: *mut JNIEnv, len: jsize) -> jcharArray {
+pub(super) fn new_char_array(_env: *mut JNIEnv, len: jsize) -> jcharArray {
     new_primitive_type_array_impl(len, "[C") as jcharArray
 }
 
-pub(super) extern "system" fn new_short_array(_env: *mut JNIEnv, len: jsize) -> jshortArray {
+pub(super) fn new_short_array(_env: *mut JNIEnv, len: jsize) -> jshortArray {
     new_primitive_type_array_impl(len, "[S") as jshortArray
 }
 
-pub(super) extern "system" fn new_int_array(_env: *mut JNIEnv, len: jsize) -> jintArray {
+pub(super) fn new_int_array(_env: *mut JNIEnv, len: jsize) -> jintArray {
     new_primitive_type_array_impl(len, "[I") as jintArray
 }
 
-pub(super) extern "system" fn new_long_array(_env: *mut JNIEnv, len: jsize) -> jlongArray {
+pub(super) fn new_long_array(_env: *mut JNIEnv, len: jsize) -> jlongArray {
     new_primitive_type_array_impl(len, "[J") as jlongArray
 }
 
-pub(super) extern "system" fn new_float_array(_env: *mut JNIEnv, len: jsize) -> jfloatArray {
+pub(super) fn new_float_array(_env: *mut JNIEnv, len: jsize) -> jfloatArray {
     new_primitive_type_array_impl(len, "[F") as jfloatArray
 }
 
-pub(super) extern "system" fn new_double_array(_env: *mut JNIEnv, len: jsize) -> jdoubleArray {
+pub(super) fn new_double_array(_env: *mut JNIEnv, len: jsize) -> jdoubleArray {
     new_primitive_type_array_impl(len, "[D") as jdoubleArray
 }
 
@@ -175,7 +175,7 @@ fn new_primitive_type_array_impl(len: jsize, type_name: &str) -> jarray {
 
 macro_rules! impl_get_array {
     ($name:ident, $jni_ty:ty, $array_ty:ty) => {
-        pub(super) extern "system" fn $name(
+        pub(super) fn $name(
             _env: *mut JNIEnv,
             array: $array_ty,
             is_copy: *mut jboolean,
@@ -216,12 +216,7 @@ fn get_primitive_type_array_elements<T: Copy>(array_ref: i32, is_copy: *mut jboo
 
 macro_rules! impl_release_array {
     ($name:ident, $jni_ty:ty, $array_ty:ty) => {
-        pub(super) extern "system" fn $name(
-            env: *mut JNIEnv,
-            array: $array_ty,
-            elems: *mut $jni_ty,
-            mode: jint,
-        ) {
+        pub(super) fn $name(env: *mut JNIEnv, array: $array_ty, elems: *mut $jni_ty, mode: jint) {
             release_primitive_type_array_elements::<$jni_ty>(env, array as jarray, elems, mode)
         }
     };
@@ -263,7 +258,7 @@ fn release_primitive_type_array_elements<T>(
     };
 }
 
-pub(super) extern "system" fn get_primitive_array_critical(
+pub(super) fn get_primitive_array_critical(
     _env: *mut JNIEnv,
     array: jarray,
     is_copy: *mut jboolean,
@@ -273,7 +268,7 @@ pub(super) extern "system" fn get_primitive_array_critical(
     get_primitive_type_array_elements::<u8>(handles::resolve(array), is_copy).cast()
 }
 
-pub(super) extern "system" fn release_primitive_array_critical(
+pub(super) fn release_primitive_array_critical(
     _env: *mut JNIEnv,
     array: jarray,
     elements: *mut c_void,
@@ -300,7 +295,7 @@ pub(super) extern "system" fn release_primitive_array_critical(
 
 macro_rules! impl_set_array_region {
     ($name:ident, $jni_ty:ty, $array_ty:ty) => {
-        pub(super) extern "system" fn $name(
+        pub(super) fn $name(
             env: *mut JNIEnv,
             array: $array_ty,
             start: jsize,
@@ -346,7 +341,7 @@ fn set_primitive_type_array_region<T>(
 
 macro_rules! impl_get_array_region {
     ($name:ident, $jni_ty:ty, $array_ty:ty) => {
-        pub(super) extern "system" fn $name(
+        pub(super) fn $name(
             env: *mut JNIEnv,
             array: $array_ty,
             start: jsize,

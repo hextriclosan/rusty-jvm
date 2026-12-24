@@ -11,7 +11,7 @@ use std::ffi::{c_char, CStr};
 use std::ptr::null_mut;
 use tracing::warn;
 
-pub(super) extern "system" fn throw(_env: *mut JNIEnv, throwable: jthrowable) -> jint {
+pub(super) fn throw(_env: *mut JNIEnv, throwable: jthrowable) -> jint {
     let throwable_ref = handles::resolve(throwable);
     if throwable_ref == 0 {
         return JNI_ERR;
@@ -21,11 +21,7 @@ pub(super) extern "system" fn throw(_env: *mut JNIEnv, throwable: jthrowable) ->
     JNI_OK
 }
 
-pub(super) extern "system" fn throw_new(
-    _env: *mut JNIEnv,
-    clazz: jclass,
-    msg_mutf8: *const c_char,
-) -> jint {
+pub(super) fn throw_new(_env: *mut JNIEnv, clazz: jclass, msg_mutf8: *const c_char) -> jint {
     let clazz_ref = handles::resolve(clazz);
     if clazz_ref == 0 {
         return JNI_ERR;
@@ -67,25 +63,25 @@ pub(super) extern "system" fn throw_new(
     JNI_OK
 }
 
-pub(super) extern "system" fn exception_occurred(_env: *mut JNIEnv) -> jthrowable {
+pub(super) fn exception_occurred(_env: *mut JNIEnv) -> jthrowable {
     match JavaThread::get_pending_exception() {
         Some(throwable_ref) => handles::new_local(throwable_ref),
         None => null_mut(),
     }
 }
 
-pub(super) extern "system" fn exception_describe(_env: *mut JNIEnv) {
+pub(super) fn exception_describe(_env: *mut JNIEnv) {
     if let Some(exception_ref) = JavaThread::take_pending_exception() {
         invoke_uncaught_exception_handler(exception_ref)
             .expect("Failed to invoke uncaught exception handler");
     }
 }
 
-pub(super) extern "system" fn exception_clear(_env: *mut JNIEnv) {
+pub(super) fn exception_clear(_env: *mut JNIEnv) {
     JavaThread::take_pending_exception();
 }
 
-pub(super) extern "system" fn fatal_error(_env: *mut JNIEnv, msg: *const c_char) -> ! {
+pub(super) fn fatal_error(_env: *mut JNIEnv, msg: *const c_char) -> ! {
     if !msg.is_null() {
         let msg_str = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
         eprintln!("FATAL ERROR in native method: {msg_str}");
@@ -95,7 +91,7 @@ pub(super) extern "system" fn fatal_error(_env: *mut JNIEnv, msg: *const c_char)
     std::process::abort()
 }
 
-pub(super) extern "system" fn exception_check(_env: *mut JNIEnv) -> jboolean {
+pub(super) fn exception_check(_env: *mut JNIEnv) -> jboolean {
     let pending = JavaThread::get_pending_exception();
     if pending.is_some() {
         JNI_TRUE

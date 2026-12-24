@@ -1,12 +1,17 @@
 use crate::vm::error::Result;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use std::ptr::null_mut;
+use winapi::shared::minwindef::DWORD;
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::winbase::{FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM};
 use winapi::um::winnt::WCHAR;
 
 pub fn get_last_error() -> Result<String> {
-    let error_code = unsafe { GetLastError() };
+    error_message(unsafe { GetLastError() })
+}
+
+/// What the system says of the error `error_code`, with the code after it.
+pub fn error_message(error_code: DWORD) -> Result<String> {
     let mut message = [0 as WCHAR; 256];
 
     let msg_len = unsafe {

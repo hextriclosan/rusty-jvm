@@ -18,7 +18,7 @@ use std::ffi::{c_char, CStr};
 use std::ptr::null_mut;
 use tracing::warn;
 
-pub(super) extern "system" fn find_class(_env: *mut JNIEnv, name_mutf8: *const c_char) -> jclass {
+pub(super) fn find_class(_env: *mut JNIEnv, name_mutf8: *const c_char) -> jclass {
     if name_mutf8.is_null() {
         set_pending_no_class_def_found_error("Failed to find class: null pointer for class name");
         return null_mut();
@@ -51,7 +51,7 @@ pub(super) extern "system" fn find_class(_env: *mut JNIEnv, name_mutf8: *const c
 
 /// Defines a class from raw classfile bytes, like HotSpot's `jni_DefineClass`: the class name is
 /// taken from the bytes, and a non-null `name_mutf8` must match it.
-pub(super) extern "system" fn define_class(
+pub(super) fn define_class(
     _env: *mut JNIEnv,
     name_mutf8: *const c_char,
     loader: jobject,
@@ -147,7 +147,7 @@ fn is_valid_internal_class_name(name: &str) -> bool {
             .all(|part| !part.is_empty() && !part.contains(['.', ';', '[']))
 }
 
-pub(super) extern "system" fn get_superclass(_env: *mut JNIEnv, sub: jclass) -> jclass {
+pub(super) fn get_superclass(_env: *mut JNIEnv, sub: jclass) -> jclass {
     let sub_ref = handles::resolve(sub);
     if sub_ref == 0 {
         set_pending_null_pointer_exception("Class is null");
@@ -166,11 +166,7 @@ pub(super) extern "system" fn get_superclass(_env: *mut JNIEnv, sub: jclass) -> 
     handles::new_local(parent_ref)
 }
 
-pub(super) extern "system" fn is_assignable_from(
-    _env: *mut JNIEnv,
-    sub: jclass,
-    sup: jclass,
-) -> jboolean {
+pub(super) fn is_assignable_from(_env: *mut JNIEnv, sub: jclass, sup: jclass) -> jboolean {
     let (sub_ref, sup_ref) = (handles::resolve(sub), handles::resolve(sup));
     if sub_ref == 0 || sup_ref == 0 {
         set_pending_null_pointer_exception("Class is null");
@@ -192,7 +188,7 @@ pub(super) extern "system" fn is_assignable_from(
     }
 }
 
-pub(super) extern "system" fn get_module(_env: *mut JNIEnv, clazz: jclass) -> jobject {
+pub(super) fn get_module(_env: *mut JNIEnv, clazz: jclass) -> jobject {
     let module_ref = HEAP
         .get_object_field_value(handles::resolve(clazz), "java/lang/Class", "module")
         .expect("Failed to get module from class")
