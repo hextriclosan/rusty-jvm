@@ -21,12 +21,15 @@
 //!
 //! Only where every reference a thread holds is in a place its roots are listed from: a frame, a
 //! temporary root scope, a JNI reference. That is the case at a poll of the interpreter, between
-//! two instructions; in an instruction that allocates, before it has made its object; and in a
-//! call of `System.gc()`, with the frame of the native method on the stack. Every other thread
-//! stops at a poll or where it blocks. It is *not* the case inside most VM code, which keeps the
-//! reference of what it just made in a local of its own. So what the VM allocates for itself
-//! never collects and is never refused, and VM code may allocate object after object without
-//! rooting the ones before. If that takes the heap past its capacity, the next poll collects.
+//! two instructions; in an instruction that allocates, before it has made its object; in a call
+//! of `System.gc()` or of a native method that allocates for Java, with the frame of the native
+//! method on the stack; and at a call native code makes into the VM, before the function called
+//! has taken an object out of a reference. Every other thread stops at a poll or where it
+//! blocks. It is *not* the case inside most VM code, which keeps the reference of what it just
+//! made in a local of its own. So what the VM allocates for itself never collects and is never
+//! refused, and VM code may allocate object after object without rooting the ones before. If
+//! that takes the heap past its capacity, the next poll collects, or the next call from native
+//! code.
 //!
 //! VM code does get to safepoints of its own, though: whenever it runs Java, which polls, and
 //! whenever it blocks or waits for a monitor. What it made up to then is held for it: every

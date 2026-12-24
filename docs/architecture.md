@@ -139,7 +139,8 @@ classDiagram
 
 Every object has a size in bytes, the one it would have on HotSpot, and the heap counts what its
 objects take against a capacity. When the heap is full, a stop-the-world mark and sweep collector
-takes the objects nothing can reach off it; `-Xmx` sets the most the heap may ever hold.
+takes the objects nothing can reach off it; `-Xms` sets what the heap starts with, and `-Xmx`
+the most it may ever hold.
 See [garbage_collection.md](garbage_collection.md) for the full design.
 
 ---

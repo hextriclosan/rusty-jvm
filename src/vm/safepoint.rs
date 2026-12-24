@@ -435,6 +435,13 @@ pub(crate) struct InVm {
     _not_send: PhantomData<Rc<()>>,
 }
 
+impl InVm {
+    /// Whether this is what made the thread running: it was safe, as a thread in native code is.
+    pub(crate) fn came_from_native(&self) -> bool {
+        self.resume.is_some()
+    }
+}
+
 /// Gets the current thread running for as long as what it returns lives, if it is safe: what a
 /// function of the VM does first when native code may be what calls it ([`in_native`]). It waits
 /// for the world to start, if it is stopped.

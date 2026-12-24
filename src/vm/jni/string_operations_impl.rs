@@ -153,6 +153,9 @@ pub(super) fn new_string(env: *mut JNIEnv, unicode: *const jchar, len: jsize) ->
         return ptr::null_mut();
     }
     let array = new_char_array(env, len);
+    if array.is_null() {
+        return ptr::null_mut(); // no room for it: the `OutOfMemoryError` is pending
+    }
     set_char_array_region(env, array, 0, len, unicode);
     let result = Executor::invoke_args_constructor(
         "java/lang/String",

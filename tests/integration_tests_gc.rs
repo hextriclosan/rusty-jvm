@@ -111,6 +111,51 @@ fn should_collect_while_a_thread_is_in_native_code() {
 }
 
 #[test]
+fn should_hold_what_native_code_and_reflection_allocate_to_the_limit() {
+    // What is allocated for Java by other means than an instruction is held to the limit of the
+    // heap as well. Native code that makes and drops twice the heap in arrays, with no Java in
+    // between, has the heap collected under it. An array or a string there is no room for, or an
+    // array longer than one may be, is an OutOfMemoryError for native code too, as a negative
+    // length is a NegativeArraySizeException.
+    //
+    // Then the heap is filled up. Into the last quarter of a megabyte native code has the VM
+    // make ten thousand `Field`s, which it does by itself and refuses to nobody: the heap is
+    // collected under that as well, since a call native code makes into the VM is a poll for the
+    // collector. And with a megabyte of room, objects of half a kilobyte are made and kept until
+    // there is room for no more, by AllocObject, by NewObjectA, by Constructor.newInstance() and
+    // by a method handle of the constructor: each ends in the OutOfMemoryError, after some
+    // objects, and with the objects dropped there is room again.
+    //
+    // Output matches the reference JVM's when it runs with its serial collector. With G1 a heap
+    // this full has no room for the report itself, and the parallel collector has room for the
+    // `Field`s without collecting.
+    let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
+    utils::assert_with_all_args(
+        &[lib_dir_path.as_str(), "-Xmx32m"],
+        "samples.gc.GcNativeAllocationExample",
+        &[],
+        r#"native code made and dropped megabytes with no word to Java: 64, and the heap was collected under it: true
+more bytes than there is room for: OutOfMemoryError: Java heap space
+a string there is no room for: OutOfMemoryError: Java heap space
+more ints than an array may have: OutOfMemoryError: Requested array size exceeds VM limit
+more references than an array may have: OutOfMemoryError: Requested array size exceeds VM limit
+an array of less than none: NegativeArraySizeException: -1
+the heap filled up to: OutOfMemoryError: Java heap space
+and collected under native code when the VM made more for it: true
+objects native code allocated until: OutOfMemoryError: Java heap space, after some true
+objects native code constructed until: OutOfMemoryError: Java heap space, after some true
+objects made by reflection until: OutOfMemoryError: Java heap space, after some true
+objects made by a method handle until: OutOfMemoryError: Java heap space, after some true
+and with the objects dropped, there is room again: true
+"#,
+        &LOAD_LIBRARY_WARNINGS.replace("GcStressExample", "GcNativeAllocationExample"),
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
 fn should_give_back_what_collected_objects_held_outside_the_heap() {
     // The cleaners of the class library run once the collector has cleared their phantom
     // references. A program opens a file as a stream, a RandomAccessFile and a channel, maps

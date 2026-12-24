@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
+use crate::vm::gc;
 use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::jni::handles;
 use crate::vm::jni::java_thread::JavaThread;
@@ -172,9 +173,12 @@ pub(crate) fn set_pending_internal_error(message: &str) {
 }
 
 /// Leaves a Java exception that `error` carries pending as it is, such as the
-/// `ExceptionInInitializerError` of a class that failed to initialize, and any other failure, the
-/// VM's own, as an `InternalError` that `context` describes.
+/// `ExceptionInInitializerError` of a class that failed to initialize. An allocation the heap
+/// had no room for is raised as its `OutOfMemoryError` first. Any other failure, the VM's own,
+/// is left pending as an `InternalError` that `context` describes.
 pub(super) fn set_pending_from_error(error: &Error, context: &str) {
+    let raised = error.out_of_memory_message().map(gc::out_of_memory_error);
+    let error = raised.as_ref().unwrap_or(error);
     match error.throwable_ref() {
         Some(throwable_ref) => {
             if let Err(e) = JavaThread::try_set_pending_exception(throwable_ref) {

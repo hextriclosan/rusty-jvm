@@ -3,10 +3,10 @@ use crate::vm::jni::utils::{
     resolve_method_id, resolve_stack_kind_value, set_pending_internal_error,
 };
 use crate::vm::jni::{
-    instance_methods_impl as instance, object_operations_impl, static_methods_impl as static_,
+    entry, instance_methods_impl as instance, object_operations_impl,
+    static_methods_impl as static_,
 };
 use crate::vm::method_area::java_method::JavaMethod;
-use crate::vm::safepoint;
 use crate::vm::stack::stack_value::StackValueKind;
 use jdescriptor::TypeDescriptor;
 use jni_sys::{
@@ -41,7 +41,7 @@ unsafe extern "C" fn rusty_jvm_invoke_variadic(
     kind: jint,
 ) -> jvalue {
     // what native code calls of the table for a variadic function is C, which calls this
-    let _in_vm = safepoint::in_vm();
+    let _in_vm = entry::from_native();
     let Ok(kind) = InvocationKind::try_from(kind) else {
         set_pending_internal_error("Unknown JNI invocation kind");
         return jvalue { j: 0 };

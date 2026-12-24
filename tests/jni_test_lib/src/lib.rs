@@ -5,6 +5,7 @@ mod class_operations_demo;
 mod define_class_demo;
 mod direct_buffer_demo;
 mod exception_demo;
+mod gc_native_allocation_demo;
 mod gc_native_code_demo;
 mod gc_stress_demo;
 mod get_module_demo;
