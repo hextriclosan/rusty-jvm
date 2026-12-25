@@ -3,6 +3,8 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
+use crate::vm::method_area::field_refs::FieldRefs;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{ExceptionTable, StackFrame};
@@ -42,6 +44,10 @@ pub(crate) struct JavaMethod {
     /// Whether this is the constructor of `java.lang.Object`, at whose return an object is
     /// registered for finalization.
     object_constructor: bool,
+    /// The fields the instructions of this method's class were found to mean, for its frames to
+    /// look them up in ([`FieldRefs`]). Fetched at the first call; `None` inside if the class is
+    /// not to be had by its name.
+    field_refs: OnceCell<Option<&'static FieldRefs>>,
 }
 
 #[derive(Debug, new, Getters, CopyGetters)]
@@ -96,6 +102,7 @@ impl JavaMethod {
             arg_ref_chunks: OnceCell::new(),
             reference_locals: OnceCell::new(),
             object_constructor: class_name == "java/lang/Object" && name == "<init>",
+            field_refs: OnceCell::new(),
         }
     }
 
@@ -115,7 +122,13 @@ impl JavaMethod {
                     Arc::clone(context.line_numbers()),
                     Arc::clone(context.exception_table()),
                 );
-                let frame = frame.with_reference_locals(reference_locals.clone());
+                let field_refs = self.field_refs.get_or_init(|| {
+                    let class = CLASSES.get(&self.class_name).ok()?;
+                    Some(class.field_refs())
+                });
+                let frame = frame
+                    .with_reference_locals(reference_locals.clone())
+                    .with_field_refs(*field_refs);
                 Ok(if self.object_constructor {
                     frame.of_the_object_constructor()
                 } else {

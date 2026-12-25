@@ -493,6 +493,40 @@ fn should_support_inherited_instance_fields() {
 }
 
 #[test]
+fn should_mean_the_same_field_in_instances_of_every_subclass() {
+    // An instruction that reads or writes a field meets instances of the class it names and of
+    // those below it, some of which declare a field of the same name again, and means the same
+    // field in each: a Parent's count and name in a GrandChild that has its own, read as a
+    // Parent's. The methods are run on the three classes by turns, and a few thousand times, so
+    // that the field each instruction found the first time is the right one every time after.
+    // Fields of every width, a null object, and writes as well as reads. Output matches the
+    // reference JVM.
+    assert_success(
+        "samples.fields.subclasses.FieldsOfSubclassesExample",
+        r#"Parent as a Parent: 1 10 parent 0.5 true p
+Child as a Parent: 1 10 parent 0.5 true p
+Child as a Child: child 20 1 10
+GrandChild as a Parent: 1 10 parent 0.5 true p
+GrandChild as a Child: child 20 1 10
+GrandChild as itself: grandchild 3 7 1.5 20 true
+Parent as a Parent: 2 -4999999990 parent1 1.0 false 1
+Child as a Parent: 2 -4999999990 parent1 1.0 false 1
+Child as a Child: child+1 21 2 -4999999990
+GrandChild as a Parent: 2 -4999999990 parent1 1.0 false 1
+GrandChild as a Child: child+1 21 2 -4999999990
+GrandChild as itself: GRANDCHILD 30 8 2.5 21 false
+Parent in the end: 4 -14999999990 parent12 2.0 true 2
+Child in the end: 4 -14999999990 parent12 2.0 true 2
+GrandChild in the end: 4 -14999999990 parent12 2.0 true 2
+GrandChild in the end: child+1+2 23 4 -14999999990 | GRANDCHILD 300 10 4.5 23 true
+summed over three thousand rounds: -44998496956500
+of no object: NullPointerException
+into no object: NullPointerException
+"#,
+    );
+}
+
+#[test]
 fn should_support_inherited_static_fields() {
     assert_success(
         "samples.inheritance.staticfield.InheritanceStaticField",

@@ -148,28 +148,79 @@ classDiagram
 
 ## 4. Reading and writing a field
 
-The heap's functions take a reference, a class and a name
-(`HEAP.get_object_field_value`, `set_object_field_value`,
-`compare_and_exchange_object_field`), and are what the interpreter and the natives call.
+There are two ways to a field: by its word, and by its name.
+
+### By its word: `getfield` and `putfield`
+
+An instruction names its field by a constant of its class: the name of a class, the name of a
+field, and its type. It finds the field by those names the first time it runs, and never
+again. What it found, the word and the kind, is kept by the index of the constant in the
+`FieldRefs` of the class (`vm/method_area/field_refs.rs`), where every later run of any
+instruction of the class that means the same field looks it up.
 
 ```mermaid
 sequenceDiagram
     participant I as getfield
+    participant R as the FieldRefs of its class
+    participant L as the Layout of the class it names
+    participant H as the heap
+
+    I->>R: the field of constant 17?
+    alt the first time
+        R-->>I: not found yet
+        I->>L: field(class, name)
+        L-->>I: word 2, a reference
+        I->>R: constant 17 is word 2, a reference
+    else every time after
+        R-->>I: word 2, a reference
+    end
+    I->>H: get_object_field_word(reference, 2)
+    H-->>I: what the word holds
+```
+
+That works because the word of a field is the same in every instance the instruction can
+come by. It may meet a `Parent` or a `Child`, and a `Child` has the words of a `Parent` where
+a `Parent` has them (§2).
+
+```text
+ getfield Parent.name            word 0     word 1     word 2     word 3
+                               ┌──────────┬──────────┬──────────┬──────────┐
+ run on a Parent               │ header   │ count    │ name  ◀  │ stamp    │
+                               └──────────┴──────────┴──────────┴──────────┘
+                               ┌──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐
+ run on a Child                │ header   │ count    │ name  ◀  │ stamp    │ name     │ ratio    │
+                               └──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘
+```
+
+A frame has the `FieldRefs` of its method's class at hand, so finding a field again is one
+look into a table.
+
+### By its name: natives and the rest of the VM
+
+The heap's functions that take a reference, a class and a name
+(`HEAP.get_object_field_value`, `set_object_field_value`,
+`compare_and_exchange_object_field`) are what natives and the VM's own code call. They look
+the name up in the layout each time.
+
+```mermaid
+sequenceDiagram
+    participant N as a native
     participant H as the heap
     participant J as the instance
     participant L as the Layout of its class
 
-    I->>H: get_object_field_value(reference, class, name)
-    H->>H: find the entry, its part of the map locked for reading
+    N->>H: get_object_field_value(reference, class, name)
     H->>J: get_field_value(class, name)
     J->>L: field(class, name)
     L-->>J: word 2, a reference
-    J->>J: load word 2, atomically
-    J-->>I: the value, as one or two 32-bit chunks
+    J-->>N: the value, as one or two 32-bit chunks
 ```
 
-- **Values travel as chunks of 32 bits**, as they do on the operand stack: one for a narrow
-  field or a reference, two for a `long` or a `double`, the upper one first.
+Values travel as chunks of 32 bits this way, as they do on the operand stack: one for a
+narrow field or a reference, two for a `long` or a `double`, the upper one first.
+
+### Either way
+
 - **No lock per field, and none for writing.** Every access finds its object under the lock
   for reading of one part of the heap's map, which any number of threads hold at once. The
   field itself is an atomic word: a write is one store, and a compare and swap one
@@ -282,9 +333,8 @@ to twice its size at worst.
 
 ## 8. What is not there yet
 
-- **A field found once.** `getfield` and `putfield` find their field by the names of its
-  class and of itself each time they run, and its type again. The word and the kind could be
-  kept with the instruction's constant after the first time.
+- **A static field found once.** `getstatic` and `putstatic` still find their field by the
+  names of its class and of itself each time they run, as `getfield` and `putfield` did.
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
 - **Reference numbers used again.** A number is never given out twice, so a program can make
   two billion objects in its life, and the collector's marks are a bit for every number ever

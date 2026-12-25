@@ -129,6 +129,43 @@ impl Heap {
             .ok_or_else(|| Error::new_execution(&format!("error setting field value: objectref={objectref} class_name={class_name}, field_name_type={field_name_type}, value={value:?}")))
     }
 
+    /// What the word `word` of the instance `objectref` refers to holds: a field, for an
+    /// instruction that knows which one is there ([`JavaInstance::load`]).
+    pub(crate) fn get_object_field_word(&self, objectref: i32, word: usize) -> Result<u64> {
+        self.data
+            .get(objectref)
+            .and_then(|entry| match entry.value() {
+                Object(instance) => instance.load(word),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                Error::new_execution(&format!(
+                    "error getting the field in word {word} of the object {objectref}"
+                ))
+            })
+    }
+
+    /// Sets the word `word` of the instance `objectref` refers to, a field, to `value`
+    /// ([`JavaInstance::store`]).
+    pub(crate) fn set_object_field_word(
+        &self,
+        objectref: i32,
+        word: usize,
+        value: u64,
+    ) -> Result<()> {
+        self.data
+            .get(objectref)
+            .and_then(|entry| match entry.value() {
+                Object(instance) => instance.store(word, value),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                Error::new_execution(&format!(
+                    "error setting the field in word {word} of the object {objectref}"
+                ))
+            })
+    }
+
     /// Atomically compares an object field's raw value against `expected` and, if they match, stores
     /// `new`. Returns `(old_value, swapped)`. The field is one atomic word, so this is a genuine
     /// compare-and-swap with respect to other threads — unlike a separate get followed by set,
@@ -213,39 +250,6 @@ impl Heap {
                 }
             })
             .ok_or_else(|| Error::new_execution(&format!("error getting field value: objectref={objectref} class_name={class_name}, field_name_type={field_name_type}")))
-    }
-
-    pub fn get_object_field_value_throwing(
-        &self,
-        objectref: i32,
-        class_name: &str,
-        field_name_type: &str,
-        stack_frames: &mut StackFrames,
-    ) -> Throws<Vec<i32>> {
-        if objectref == 0 {
-            bail_thrown!(throw_null_pointer_exception(stack_frames));
-        }
-
-        let result = self.get_object_field_value(objectref, class_name, field_name_type)?;
-        Ok(Some(result))
-    }
-
-    /// [`Heap::set_object_field_value`] for `putfield`: a null `objectref` throws a
-    /// `NullPointerException` on `stack_frames` and yields `None`, like the getter above.
-    pub fn set_object_field_value_throwing(
-        &self,
-        objectref: i32,
-        class_name: &str,
-        field_name_type: &str,
-        value: Vec<i32>,
-        stack_frames: &mut StackFrames,
-    ) -> Throws<()> {
-        if objectref == 0 {
-            bail_thrown!(throw_null_pointer_exception(stack_frames));
-        }
-
-        self.set_object_field_value(objectref, class_name, field_name_type, value)?;
-        Ok(Some(()))
     }
 
     pub fn get_instance_name(&self, objectref: i32) -> Result<String> {

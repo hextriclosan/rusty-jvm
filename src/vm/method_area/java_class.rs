@@ -5,6 +5,7 @@ use crate::vm::heap::layout::{Layout, WORD_BYTES};
 use crate::vm::heap::object_size;
 use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
+use crate::vm::method_area::field_refs::FieldRefs;
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
@@ -71,6 +72,9 @@ pub(crate) struct JavaClass {
 
     /// Where the fields of the instances of this class are. See [`JavaClass::layout`].
     layout: OnceCell<&'static Layout>,
+    /// The fields the instructions of this class were found to mean. See
+    /// [`JavaClass::field_refs`].
+    field_refs: OnceCell<&'static FieldRefs>,
     instance_size: OnceCell<u64>,
     /// Whether the instances of this class are finalized. See [`JavaClass::has_finalizer`].
     has_finalizer: OnceCell<bool>,
@@ -341,6 +345,7 @@ impl JavaClass {
             nested_class_modifiers,
             static_fields_init_state: Arc::default(),
             layout: OnceCell::new(),
+            field_refs: OnceCell::new(),
             instance_size: OnceCell::new(),
             has_finalizer: OnceCell::new(),
             vtable: OnceCell::new(),
@@ -595,6 +600,14 @@ impl JavaClass {
                 Ok(&*Box::leak(Box::new(layout)))
             })
             .copied()
+    }
+
+    /// The fields the `getfield` and `putfield` instructions of this class were found to mean,
+    /// by the index of the constant that names each: kept for as long as the VM runs, as the
+    /// class is.
+    pub(crate) fn field_refs(&self) -> &'static FieldRefs {
+        self.field_refs
+            .get_or_init(|| Box::leak(Box::new(FieldRefs::new(self.constant_pool.len()))))
     }
 
     /// The instance fields this class declares, each with its type, in the order of the class

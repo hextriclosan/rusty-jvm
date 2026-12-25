@@ -1,4 +1,5 @@
 pub(crate) mod field;
+pub(crate) mod field_refs;
 pub(crate) mod instance_checker;
 pub(crate) mod java_class;
 pub(crate) mod java_method;
