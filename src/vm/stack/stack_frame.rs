@@ -52,6 +52,9 @@ pub(crate) struct StackFrame {
     /// for [`Self::ref_slots`]. `None` for a frame with no code to tell by, which goes by what its
     /// slots say alone.
     reference_locals: Option<Arc<ReferenceLocals>>,
+    /// Whether the frame is one of the constructor of `java.lang.Object`. See
+    /// [`Self::constructed_object`].
+    object_constructor: bool,
 }
 
 #[derive(Debug, new)]
@@ -240,7 +243,22 @@ impl StackFrame {
             line_numbers,
             exception_table,
             reference_locals: None,
+            object_constructor: false,
         }
+    }
+
+    /// The frame, as one of the constructor of `java.lang.Object`.
+    pub(crate) fn of_the_object_constructor(mut self) -> Self {
+        self.object_constructor = true;
+        self
+    }
+
+    /// The object this frame constructs, if it is one of the constructor of `java.lang.Object`:
+    /// when that returns, the object is constructed as far as finalization goes, whatever the
+    /// constructors of its own class go on to do.
+    pub(crate) fn constructed_object(&self) -> Option<i32> {
+        self.object_constructor
+            .then(|| self.locals.first().map_or(0, Slot::value))
     }
 
     /// The frame, listing its locals by `reference_locals` from here on: those of its method.
@@ -298,6 +316,7 @@ impl StackFrame {
             line_numbers: Arc::new(BTreeMap::new()),
             exception_table: Arc::new(ExceptionTable::new(Vec::new())),
             reference_locals: None,
+            object_constructor: false,
         }
     }
 

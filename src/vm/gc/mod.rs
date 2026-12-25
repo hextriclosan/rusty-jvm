@@ -44,12 +44,14 @@
 //!
 //! A `WeakReference`, a `SoftReference` or a `PhantomReference` does not keep its referent on
 //! the heap as a field of any other object would. What the collector does with them instead is
-//! in [`references`].
+//! in [`references`]. An object of a class with a finalizer is not taken before its `finalize()`
+//! has run: see [`finalization`].
 //!
 //! # What it does not do yet
 //!
-//! No object is finalized. No class is ever unloaded, and no interned string is ever dropped.
+//! No class is ever unloaded, and no interned string is ever dropped.
 
+pub(crate) mod finalization;
 mod log;
 pub(crate) mod references;
 mod room;
@@ -66,7 +68,7 @@ use crate::vm::jni::handles;
 use crate::vm::safepoint::StoppedWorld;
 use crate::vm::{monitor, safepoint};
 use parking_lot::Mutex;
-use references::{Referent, Strength};
+use references::{Referent, ReferentField, Strength};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -138,7 +140,7 @@ struct Layout {
     fields: Box<[(usize, usize)]>,
     /// For a class of reference objects, how they hold their referents and where the field is
     /// ([`references::referent_field`]).
-    referent: Option<(references::Strength, (usize, usize))>,
+    referent: Option<ReferentField>,
 }
 
 impl Layout {
@@ -146,7 +148,7 @@ impl Layout {
     fn of(instance: &JavaInstance) -> Result<Self> {
         let mut fields = instance.reference_fields()?;
         let referent = references::referent_field(instance);
-        if let Some((_, place)) = referent {
+        if let Some(ReferentField { place, .. }) = referent {
             fields.retain(|field| *field != place);
         }
         Ok(Self {
@@ -237,11 +239,18 @@ fn collect_stopped(
             marks.reach(reference, Origin::Root(kind));
         }
     }
-    let used = marks.follow(&mut LAYOUTS.lock())?;
-    // Everything that can be reached without the help of a weak reference is found. A referent
-    // that is not among it is garbage, and its reference is cleared.
-    let cleared = marks.references_to_garbage();
+    let layouts = &mut LAYOUTS.lock();
+    let mut used = marks.follow(layouts)?;
+    // Everything that can be reached without the help of a reference object is found. A referent
+    // that is not among it is garbage, and its weak reference is cleared.
+    let mut cleared = marks.garbage_of(&marks.weak);
+    // Garbage with a finalizer is not taken yet. It stays for its `finalize()` to be called, with
+    // all it refers to, and only what is garbage even so loses its phantom references.
+    let to_finalize = marks.keep_for_finalization();
+    used += marks.follow(layouts)?;
+    cleared.extend(marks.garbage_of(&marks.phantom));
     references::clear(&cleared)?;
+    references::hand_to_finalizer(&to_finalize)?;
 
     // Nothing was taken off up to here, and nothing from here on can fail.
     HEAP.sweep(|reference| marks.has(reference));
@@ -275,9 +284,17 @@ struct Marks {
     pending: Vec<(i32, Origin)>,
     /// What this collection makes of soft references.
     soft: SoftReferences,
-    /// The reference objects found whose referents were set aside instead of followed, each
-    /// with its referent.
+    /// Whether the referents of reference objects are set aside as they are found. They are not
+    /// once the collector goes on from the objects to be finalized: a reference object that
+    /// only such an object refers to holds its referent like any object holds a field.
+    setting_aside: bool,
+    /// The weak references found whose referents were set aside instead of followed, each with
+    /// its referent, and the soft ones if soft references do not keep their referents.
     weak: Vec<(i32, i32)>,
+    /// The same for the references of objects with a finalizer that were not handed over yet.
+    to_finalize: Vec<(i32, i32)>,
+    /// The same for phantom references.
+    phantom: Vec<(i32, i32)>,
     /// How many soft references were found whose referents were followed.
     soft_kept: usize,
 }
@@ -290,7 +307,10 @@ impl Marks {
             found: vec![0; next_reference.max(0) as usize / 64 + 1],
             pending: Vec::new(),
             soft,
+            setting_aside: true,
             weak: Vec::new(),
+            to_finalize: Vec::new(),
+            phantom: Vec::new(),
             soft_kept: 0,
         }
     }
@@ -338,29 +358,69 @@ impl Marks {
             for &found in &references {
                 self.reach(found, Origin::Object(reference));
             }
-            match referent {
-                Some(referent) if referent.object == 0 => {} // cleared, or made of nothing
+            let set_aside = match referent {
+                None => continue,
+                Some(referent) if referent.object == 0 => continue, // cleared, or made of nothing
+                Some(referent) if !self.setting_aside => {
+                    self.reach(referent.object, Origin::Object(reference));
+                    continue;
+                }
                 Some(Referent {
                     strength: Strength::Soft,
                     object,
                 }) if self.soft == SoftReferences::Kept => {
                     self.soft_kept += 1;
                     self.reach(object, Origin::Object(reference));
+                    continue;
                 }
-                Some(referent) => self.weak.push((reference, referent.object)),
-                None => {}
-            }
+                Some(Referent {
+                    strength: Strength::Soft | Strength::Weak,
+                    ..
+                }) => &mut self.weak,
+                Some(Referent {
+                    strength: Strength::Final,
+                    ..
+                }) => &mut self.to_finalize,
+                Some(Referent {
+                    strength: Strength::Phantom,
+                    ..
+                }) => &mut self.phantom,
+            };
+            set_aside.push((reference, referent.map_or(0, |referent| referent.object)));
         }
         Ok(size)
     }
 
-    /// The reference objects whose referents were set aside and not found any other way: with
-    /// everything followed, those referents are garbage.
-    fn references_to_garbage(&self) -> Vec<i32> {
-        self.weak
+    /// Those of the reference objects `set_aside`, each with its referent, whose referents were
+    /// not found any other way: with everything followed, those referents are garbage.
+    fn garbage_of(&self, set_aside: &[(i32, i32)]) -> Vec<i32> {
+        set_aside
             .iter()
             .filter(|(_, referent)| !self.has(*referent))
             .map(|(reference, _)| *reference)
+            .collect()
+    }
+
+    /// Finds the objects with a finalizer that nothing but their final references refer to, and
+    /// marks them as found after all, for [`follow`](Self::follow) to go on from: they stay on
+    /// the heap until they are finalized, with what they refer to. Returns their final
+    /// references.
+    ///
+    /// Which objects those are is settled before any of them is gone on from. Of two that refer
+    /// to each other, both are to be finalized.
+    fn keep_for_finalization(&mut self) -> Vec<i32> {
+        let to_finalize = std::mem::take(&mut self.to_finalize);
+        let garbage: Vec<(i32, i32)> = to_finalize
+            .into_iter()
+            .filter(|(_, referent)| !self.has(*referent))
+            .collect();
+        self.setting_aside = false;
+        for &(reference, referent) in &garbage {
+            self.reach(referent, Origin::Object(reference));
+        }
+        garbage
+            .into_iter()
+            .map(|(reference, _)| reference)
             .collect()
     }
 }
@@ -387,15 +447,20 @@ fn references_of(
                 }
             };
             instance.references(&layout.fields, found)?;
-            layout
-                .referent
-                .map(|(strength, place)| {
-                    Ok(Referent {
-                        strength,
-                        object: instance.reference_at(place)?,
-                    })
-                })
-                .transpose()
+            let Some(field) = layout.referent else {
+                return Ok(None);
+            };
+            let object = instance.reference_at(field.place)?;
+            // A final reference that was handed over holds its object like any field does, until
+            // the object is finalized and the reference cleared.
+            if field.strength == Strength::Final && instance.reference_at(field.next)? != 0 {
+                found.push(object);
+                return Ok(None);
+            }
+            Ok(Some(Referent {
+                strength: field.strength,
+                object,
+            }))
         }
     }
 }
@@ -460,7 +525,85 @@ mod tests {
         // three reference objects, of which the first refers to what was found some other way
         marks.weak = vec![(20, 7), (21, 8), (22, 150)];
 
-        assert_eq!(marks.references_to_garbage(), vec![21, 22]);
+        assert_eq!(marks.garbage_of(&marks.weak), vec![21, 22]);
+    }
+
+    #[test]
+    fn should_keep_what_is_to_be_finalized_and_all_it_takes_along() {
+        let mut marks = Marks::new(200, SoftReferences::Kept);
+        marks.reach(7, Origin::Root("test"));
+        marks.pending.clear();
+        // Three objects with a finalizer, by their final references: the first is found some
+        // other way. A weak and a phantom reference refer to the second.
+        marks.to_finalize = vec![(30, 7), (31, 8), (32, 9)];
+        marks.weak = vec![(40, 8)];
+        marks.phantom = vec![(41, 8), (42, 60)];
+
+        // the weak reference is cleared before the object is kept for its finalizer
+        assert_eq!(marks.garbage_of(&marks.weak), vec![40]);
+        assert_eq!(marks.keep_for_finalization(), vec![31, 32]);
+
+        // the two are found after all, to be gone on from by way of their references
+        assert!(marks.has(8) && marks.has(9));
+        let gone_on_from: Vec<i32> = marks.pending.iter().map(|(object, _)| *object).collect();
+        assert_eq!(gone_on_from, vec![8, 9]);
+        // and what is found from here on holds its referent like any object
+        assert!(!marks.setting_aside);
+        // the phantom reference to an object that is to be finalized stays as it is
+        assert_eq!(marks.garbage_of(&marks.phantom), vec![42]);
+        // nothing is handed over a second time by the same collection
+        assert!(marks.keep_for_finalization().is_empty());
+    }
+
+    /// What the collector reads off `reference`, a reference object of a class whose layout is
+    /// `field` and nothing besides: the references to follow, and the referent set aside.
+    fn read_off(reference: &JavaInstance, field: ReferentField) -> (Vec<i32>, Option<Referent>) {
+        let layout = Layout {
+            fields: Box::new([]),
+            referent: Some(field),
+        };
+        let mut layouts = Layouts::from([(reference.klass_id(), Arc::new(layout))]);
+        let mut found = Vec::new();
+        let object = HeapValue::Object(reference.clone());
+        let referent = references_of(&object, &mut layouts, &mut found).unwrap();
+        (found, referent)
+    }
+
+    #[test]
+    fn should_set_the_referent_of_a_reference_object_aside() {
+        use references::testing::reference_object;
+        let weak = reference_object(&["java/lang/ref/WeakReference"], 7);
+        let field = references::referent_field(&weak).unwrap();
+        let set_aside = Referent {
+            strength: Strength::Weak,
+            object: 7,
+        };
+        assert_eq!(read_off(&weak, field), (vec![], Some(set_aside)));
+    }
+
+    #[test]
+    fn should_follow_the_referent_of_a_final_reference_once_it_was_handed_over() {
+        use references::testing::{reference_object, set_next, FINALIZER};
+        let mut finalizer = reference_object(&FINALIZER, 7);
+        let field = references::referent_field(&finalizer).unwrap();
+        assert_eq!(field.strength, Strength::Final);
+
+        // not handed over yet: the object is the reference's to keep or to give up
+        let set_aside = Referent {
+            strength: Strength::Final,
+            object: 7,
+        };
+        assert_eq!(read_off(&finalizer, field), (vec![], Some(set_aside)));
+
+        // handed over, which its `next` tells: it holds the object like any field would
+        set_next(&mut finalizer, 99);
+        assert_eq!(read_off(&finalizer, field), (vec![7], None));
+
+        // a weak reference on a queue is none the stronger for it
+        let mut weak = reference_object(&["java/lang/ref/WeakReference"], 7);
+        set_next(&mut weak, 99);
+        let field = references::referent_field(&weak).unwrap();
+        assert!(read_off(&weak, field).1.is_some());
     }
 
     #[test]

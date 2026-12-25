@@ -78,6 +78,102 @@ soft references: still there after a collection true, cleared before Java heap s
     );
 }
 
+/// The option that tells `GcFinalizationExample` for how long to wait for the Finalizer thread
+/// each time before it gives it up: as long as a test waits for a VM, which is longer where the
+/// VM runs under an emulator.
+fn finalizer_patience() -> String {
+    format!("-Dpatience={}", utils::patience().as_secs())
+}
+
+#[rstest]
+#[case::when_asked(&[])]
+#[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]
+fn should_finalize_an_object_before_it_is_collected(#[case] jvm_options: &[&str]) {
+    // An object of a class that overrides finalize() is not collected when nothing refers to it
+    // anymore: the Finalizer thread calls its finalize() first, once. By then the weak references
+    // to it are cleared, and those to what only it refers to; a phantom reference is not, and the
+    // object still has all it refers to. A reference object only it holds is kept with it,
+    // referent and all, by the collection that finds them; a later one may clear it, and what the
+    // finalizer gets from it is the referent or nothing, never an object that is gone. The object
+    // goes at a collection after its finalizer ran, unless the finalizer has saved it; then it
+    // goes when it is dropped again, and is not finalized a second time.
+    //
+    // Which objects: those whose class has a finalize() with anything in it, inherited or not,
+    // from the moment the constructor of Object has returned for them. So a class that overrides
+    // an inherited one with nothing has none, an object whose constructor throws is finalized,
+    // and one whose constructor was never called is not. A clone is finalized like the object it
+    // is a copy of. A finalizer that throws does not stop the others.
+    //
+    // Output matches the reference JVM.
+    let patience = finalizer_patience();
+    let jvm_options = [jvm_options, &[patience.as_str()]].concat();
+    utils::assert_with_all_args(
+        &jvm_options,
+        "samples.gc.GcFinalizationExample",
+        &[],
+        r#"a dropped object is finalized: true
+so is one of a subclass: true
+its finalizer finds the weak references cleared, the phantom one not, and what it holds: true
+it is gone at a collection after that: true
+a weak reference that only the object itself holds is whole or cleared: true
+an object its finalizer saves is finalized: true
+and stays: true, true
+dropped again it is gone: true, finalized no second time: true
+one whose finalize() is overridden with nothing is gone at the first collection: true, finalized: false
+a constructor that throws: in the constructor, and its object is finalized: true
+a finalizer that throws is run: true
+an object and its clone are finalized: true
+two that refer to each other are finalized: true
+two hundred dropped objects are finalized: true
+no constructor called: before the constructor, and the object is finalized: false
+nothing was finalized twice: true
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_finalize_nothing_when_finalization_is_disabled() {
+    // --finalization=disabled, as on HotSpot: no object is registered for finalization, the
+    // Finalizer thread is not started, and an object with a finalizer is collected like any
+    // other, at the first collection that finds nothing referring to it. The last of the options
+    // is the one that counts. Output matches the reference JVM.
+    let patience = finalizer_patience();
+    utils::assert_with_all_args(
+        &[
+            "--finalization=enabled",
+            "--finalization=disabled",
+            patience.as_str(),
+        ],
+        "samples.gc.GcFinalizationExample",
+        &["disabled"],
+        "with finalization disabled, a dropped object is gone at the first collection: true, finalized: false\n",
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+fn should_reject_a_finalization_option_that_says_neither() {
+    // HotSpot's message
+    utils::assert_with_all_args(
+        &["--finalization=maybe"],
+        "samples.gc.GcFinalizationExample",
+        &[],
+        "",
+        "VM execution failed: Execution Error: Invalid finalization value 'maybe', must be \
+         'disabled' or 'enabled'.\n",
+        Failure,
+        1,
+        HashMap::default(),
+    );
+}
+
 #[rstest]
 #[case::when_asked(&[])]
 #[case::at_every_poll(&["-XX:+GCStressAtSafepoints"])]

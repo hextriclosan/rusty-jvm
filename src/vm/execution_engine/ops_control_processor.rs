@@ -1,8 +1,9 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::opcode::*;
+use crate::vm::gc::finalization;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::StackFrames;
+use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
 use std::fmt::Display;
 use tracing::trace;
@@ -72,6 +73,12 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<Vec<i3
         DRETURN => last_value = perform_return::<f64>(stack_frames, "DRETURN")?,
         ARETURN => last_value = perform_return::<Slot>(stack_frames, "ARETURN")?,
         RETURN => {
+            // Where the constructor of `Object` returns, an object of a class with a finalizer is
+            // registered for it, as on HotSpot: not before, and whatever its own constructors
+            // then do. The frame holds the object while the class library notes it.
+            if let Some(object) = stack_frames.last().and_then(StackFrame::constructed_object) {
+                finalization::register(object)?;
+            }
             last_value = vec![];
             stack_frames.exit_frame();
             trace!("RETURN");

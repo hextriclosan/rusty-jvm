@@ -1,5 +1,6 @@
 //! The reference objects of `java.lang.ref`: what the collector makes of a `SoftReference`, a
-//! `WeakReference` or a `PhantomReference`, whose `referent` field is not like other fields.
+//! `WeakReference`, a `PhantomReference` or the `Finalizer` of an object to be finalized, whose
+//! `referent` field is not like other fields.
 //!
 //! The field does not keep its object on the heap by itself. As the collector follows the
 //! references of an object of one of these classes, it sets the referent aside instead of
@@ -23,13 +24,28 @@
 //! ([`make_room`](super::make_room)). HotSpot clears them earlier, by how long ago each was used
 //! and how much room is left.
 //!
-//! # What is missing
+//! # Final references
 //!
-//! Finalization. A class with a `finalize` method would be registered with a `FinalReference`,
-//! whose referent the collector would have to keep for one more round and hand to the Finalizer
-//! thread; a phantom reference would then be cleared only after that. No object is registered,
-//! `finalize` never runs, and a weak and a phantom reference are cleared at the same moment. A
-//! `FinalReference`, should there be one, holds its referent like any other object does.
+//! An object with a finalizer has a `Finalizer` made of it, a `FinalReference`, when it is
+//! constructed ([`finalization`](super::finalization)). Its referent is set aside like that of
+//! a weak reference. If the object turns out to be garbage, though, it is not taken: the
+//! collector goes on from it and finds it and all it refers to after all, and hands the
+//! reference to the Reference Handler **with its referent** ([`hand_to_finalizer`]), for the
+//! Finalizer thread to call `finalize()` on.
+//!
+//! That happens once. A reference that was handed over is no longer *active*, which its `next`
+//! field tells by referring to something, and from then on it holds its referent like any
+//! object holds what it refers to. The Finalizer thread clears it when the finalizer has run,
+//! and the object is garbage at the next collection, or it is not, if its finalizer has put it
+//! where the program gets at it.
+//!
+//! # In which order
+//!
+//! Weak references are cleared before the objects to be finalized are gone on from, phantom
+//! ones after. So a weak reference to an object that is about to be finalized is cleared
+//! already as its finalizer runs, and so is one to whatever only that object refers to. A
+//! phantom reference is cleared only when the object is gone for good, at a later collection.
+//! Weak global references of the JNI are cleared with the phantom ones.
 
 use crate::vm::error::Result;
 use crate::vm::heap::heap::HEAP;
@@ -41,8 +57,12 @@ const REFERENCE: &str = "java/lang/ref/Reference";
 const SOFT_REFERENCE: &str = "java/lang/ref/SoftReference";
 const WEAK_REFERENCE: &str = "java/lang/ref/WeakReference";
 const PHANTOM_REFERENCE: &str = "java/lang/ref/PhantomReference";
+const FINAL_REFERENCE: &str = "java/lang/ref/FinalReference";
 /// The field of a reference that refers to its object.
 const REFERENT: &str = "referent";
+/// The field of a reference that its queue chains it through, and that refers to something from
+/// the moment the reference is no longer active.
+const NEXT: &str = "next";
 /// The field of a reference that the pending list is chained through.
 const DISCOVERED: &str = "discovered";
 
@@ -51,9 +71,13 @@ const DISCOVERED: &str = "discovered";
 pub(super) enum Strength {
     /// As long as the heap has room: a `SoftReference`.
     Soft,
-    /// Not at all: a `WeakReference` or a `PhantomReference`. They differ in what a program may
-    /// do with them, and would differ in when they are cleared if objects were finalized.
+    /// Not at all: a `WeakReference`.
     Weak,
+    /// Until it is finalized: the `FinalReference` of an object with a finalizer.
+    Final,
+    /// Not at all, like a weak one, but for an object to be finalized, which it lets go of only
+    /// when that object is gone for good: a `PhantomReference`.
+    Phantom,
 }
 
 /// What a collection makes of soft references.
@@ -74,23 +98,40 @@ pub(super) struct Referent {
     pub(super) object: i32,
 }
 
-/// How the instances of a class of reference objects hold their referents, and where in them the
-/// `referent` field is, as [`JavaInstance::field_place`] tells it. `None` if `instance` is of no
-/// such class.
-pub(super) fn referent_field(instance: &JavaInstance) -> Option<(Strength, (usize, usize))> {
+/// What the collector has to know of the instances of a class of reference objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReferentField {
+    /// How they hold their referents.
+    pub(super) strength: Strength,
+    /// Where in them the `referent` field is, as [`JavaInstance::field_place`] tells it.
+    pub(super) place: (usize, usize),
+    /// Where the `next` field is, which tells whether a final reference is still active.
+    pub(super) next: (usize, usize),
+}
+
+/// The [`ReferentField`] of the class `instance` is one of, `None` if that is no class of
+/// reference objects.
+pub(super) fn referent_field(instance: &JavaInstance) -> Option<ReferentField> {
     let strength = if instance.is_instance_of(SOFT_REFERENCE) {
         Strength::Soft
-    } else if instance.is_instance_of(WEAK_REFERENCE) || instance.is_instance_of(PHANTOM_REFERENCE)
-    {
+    } else if instance.is_instance_of(WEAK_REFERENCE) {
         Strength::Weak
+    } else if instance.is_instance_of(PHANTOM_REFERENCE) {
+        Strength::Phantom
+    } else if instance.is_instance_of(FINAL_REFERENCE) {
+        Strength::Final
     } else {
         return None;
     };
-    Some((strength, instance.field_place(REFERENCE, REFERENT)?))
+    Some(ReferentField {
+        strength,
+        place: instance.field_place(REFERENCE, REFERENT)?,
+        next: instance.field_place(REFERENCE, NEXT)?,
+    })
 }
 
-/// The pending list: the references the collector cleared that the Reference Handler has not
-/// taken yet.
+/// The pending list: the references the collector cleared or handed over that the Reference
+/// Handler has not taken yet.
 struct Pending {
     /// The first of them, zero if there is none. Each refers to the next by its `discovered`
     /// field.
@@ -112,6 +153,25 @@ pub(super) fn pending_head() -> i32 {
 /// Clears the reference objects `references`, whose referents a collection found to be garbage,
 /// and puts them on the pending list. The world is stopped.
 pub(super) fn clear(references: &[i32]) -> Result<()> {
+    for &reference in references {
+        HEAP.set_object_field_value(reference, REFERENCE, REFERENT, vec![0])?;
+    }
+    pend(references)
+}
+
+/// Puts the final references `references` on the pending list with their referents, which a
+/// collection found nothing else to refer to: objects to be finalized. Each is made to refer to
+/// itself by its `next` field, as HotSpot has it, which makes it inactive: no later collection
+/// hands it over again. The world is stopped.
+pub(super) fn hand_to_finalizer(references: &[i32]) -> Result<()> {
+    for &reference in references {
+        HEAP.set_object_field_value(reference, REFERENCE, NEXT, vec![reference])?;
+    }
+    pend(references)
+}
+
+/// Puts `references` on the pending list, before what is on it already.
+fn pend(references: &[i32]) -> Result<()> {
     let Some(&first) = references.first() else {
         return Ok(());
     };
@@ -119,7 +179,6 @@ pub(super) fn clear(references: &[i32]) -> Result<()> {
     for (index, &reference) in references.iter().enumerate() {
         // the last of them goes before what is pending already
         let next = references.get(index + 1).copied().unwrap_or(*head);
-        HEAP.set_object_field_value(reference, REFERENCE, REFERENT, vec![0])?;
         HEAP.set_object_field_value(reference, REFERENCE, DISCOVERED, vec![next])?;
     }
     *head = first;
@@ -147,16 +206,20 @@ pub(crate) fn take_pending() -> i32 {
     std::mem::take(&mut *PENDING.head.lock())
 }
 
+/// Reference objects for the tests of the collector, which have no class library to make them of.
 #[cfg(test)]
-mod tests {
+pub(super) mod testing {
     use super::*;
     use crate::vm::heap::java_instance::JavaInstanceBase;
     use crate::vm::method_area::field::FieldValue;
     use indexmap::IndexMap;
 
+    pub(in crate::vm::gc) const FINALIZER: [&str; 2] =
+        [FINAL_REFERENCE, "java/lang/ref/Finalizer"];
+
     /// An instance of a class that extends `java.lang.ref.Reference` by way of `classes`, which
     /// declare no fields, with `referent` as its referent.
-    fn reference_object(classes: &[&str], referent: i32) -> JavaInstance {
+    pub(in crate::vm::gc) fn reference_object(classes: &[&str], referent: i32) -> JavaInstance {
         let field = |descriptor: &str| FieldValue::new(descriptor.parse().unwrap()).unwrap();
         let of_reference = IndexMap::from([
             (REFERENT.to_string(), field("Ljava/lang/Object;")),
@@ -178,13 +241,27 @@ mod tests {
         instance
     }
 
+    /// Has `reference`, a reference object, refer to `next` by its `next` field.
+    pub(in crate::vm::gc) fn set_next(reference: &mut JavaInstance, next: i32) {
+        reference
+            .set_field_value(REFERENCE, NEXT, vec![next])
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{reference_object, FINALIZER};
+    use super::*;
+    use crate::vm::heap::java_instance::JavaInstanceBase;
+    use indexmap::IndexMap;
+
     #[test]
     fn should_tell_how_a_reference_object_holds_its_referent() {
-        let referent = Some((1, 0)); // the first field of the second class
         for (classes, strength) in [
             (&[SOFT_REFERENCE][..], Strength::Soft),
             (&[WEAK_REFERENCE][..], Strength::Weak),
-            (&[PHANTOM_REFERENCE][..], Strength::Weak),
+            (&[PHANTOM_REFERENCE][..], Strength::Phantom),
             // whatever extends one of them holds its referent the same way
             (
                 &[WEAK_REFERENCE, "java/util/WeakHashMap$Entry"][..],
@@ -192,13 +269,19 @@ mod tests {
             ),
             (
                 &[PHANTOM_REFERENCE, "jdk/internal/ref/PhantomCleanable"][..],
-                Strength::Weak,
+                Strength::Phantom,
             ),
+            // the reference of an object to be finalized
+            (&FINALIZER[..], Strength::Final),
         ] {
             let instance = reference_object(classes, 7);
             assert_eq!(
                 referent_field(&instance),
-                referent.map(|place| (strength, place)),
+                Some(ReferentField {
+                    strength,
+                    place: (1, 0), // the first field of the second class
+                    next: (1, 2),  // and its third
+                }),
                 "{classes:?}"
             );
         }
@@ -206,13 +289,6 @@ mod tests {
 
     #[test]
     fn should_take_no_other_object_for_a_reference_object() {
-        // the reference of an object to be finalized holds it like any object does
-        let of_a_finalizer = reference_object(
-            &["java/lang/ref/FinalReference", "java/lang/ref/Finalizer"],
-            7,
-        );
-        assert_eq!(referent_field(&of_a_finalizer), None);
-
         let plain = JavaInstance::Base(JavaInstanceBase::new(
             0,
             16,
@@ -222,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn should_clear_references_and_chain_them_for_the_reference_handler() {
+    fn should_chain_references_for_the_reference_handler_cleared_or_to_be_finalized() {
         let field = |reference: i32, name: &str| -> i32 {
             HEAP.get_object_field_value(reference, REFERENCE, name)
                 .unwrap()[0]
@@ -254,5 +330,24 @@ mod tests {
         assert_eq!(take_pending(), third);
         assert!(!has_pending());
         assert_eq!(take_pending(), 0);
+
+        // The references of objects to be finalized go the same way, but with their referents.
+        // Each refers to itself by `next` from here on, which is what tells it was handed over.
+        let [fourth, fifth] = [4, 5]
+            .map(|referent| HEAP.create_instance(reference_object(&FINALIZER, 1000 + referent)));
+        assert_eq!(field(fourth, NEXT), 0);
+
+        hand_to_finalizer(&[]).unwrap();
+        assert!(!has_pending());
+
+        hand_to_finalizer(&[fourth, fifth]).unwrap();
+        assert_eq!(pending_head(), fourth);
+        assert_eq!(field(fourth, REFERENT), 1004);
+        assert_eq!(field(fifth, REFERENT), 1005);
+        assert_eq!(field(fourth, NEXT), fourth);
+        assert_eq!(field(fifth, NEXT), fifth);
+        assert_eq!(field(fourth, DISCOVERED), fifth);
+        assert_eq!(field(fifth, DISCOVERED), 0);
+        assert_eq!(take_pending(), fourth);
     }
 }
