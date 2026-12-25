@@ -135,9 +135,9 @@ static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 /// What the collector has to know of the instances of a class to follow their references. A
 /// class has its fields for good, so this is found out once.
 struct Layout {
-    /// Where the fields of a reference type are, as [`JavaInstance::reference_fields`] tells it,
-    /// but for the referent of a reference object.
-    fields: Box<[(usize, usize)]>,
+    /// The words that hold a reference ([`JavaInstance::reference_words`]), but for the referent
+    /// of a reference object.
+    fields: Box<[usize]>,
     /// For a class of reference objects, how they hold their referents and where the field is
     /// ([`references::referent_field`]).
     referent: Option<ReferentField>,
@@ -146,7 +146,7 @@ struct Layout {
 impl Layout {
     /// The layout of the instances of the class `instance` is one of.
     fn of(instance: &JavaInstance) -> Result<Self> {
-        let mut fields = instance.reference_fields()?;
+        let mut fields = instance.reference_words().to_vec();
         let referent = references::referent_field(instance);
         if let Some(ReferentField { place, .. }) = referent {
             fields.retain(|field| *field != place);
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn should_follow_the_referent_of_a_final_reference_once_it_was_handed_over() {
         use references::testing::{reference_object, set_next, FINALIZER};
-        let mut finalizer = reference_object(&FINALIZER, 7);
+        let finalizer = reference_object(&FINALIZER, 7);
         let field = references::referent_field(&finalizer).unwrap();
         assert_eq!(field.strength, Strength::Final);
 
@@ -596,12 +596,12 @@ mod tests {
         assert_eq!(read_off(&finalizer, field), (vec![], Some(set_aside)));
 
         // handed over, which its `next` tells: it holds the object like any field would
-        set_next(&mut finalizer, 99);
+        set_next(&finalizer, 99);
         assert_eq!(read_off(&finalizer, field), (vec![7], None));
 
         // a weak reference on a queue is none the stronger for it
-        let mut weak = reference_object(&["java/lang/ref/WeakReference"], 7);
-        set_next(&mut weak, 99);
+        let weak = reference_object(&["java/lang/ref/WeakReference"], 7);
+        set_next(&weak, 99);
         let field = references::referent_field(&weak).unwrap();
         assert!(read_off(&weak, field).1.is_some());
     }

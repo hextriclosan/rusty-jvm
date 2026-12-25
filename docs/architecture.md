@@ -123,8 +123,14 @@ classDiagram
     }
 
     class JavaInstance {
-        -class_name: String
-        -fields: IndexMap&lt;ClassName, IndexMap&lt;FieldNameType, FieldValue&gt;&gt;
+        -layout: Layout of its class
+        -words: header, then a word for every field
+    }
+
+    class Layout {
+        -klass_id: usize
+        -classes: class → field → word and kind
+        -references: words that hold a reference
     }
 
     class Array {
@@ -135,7 +141,12 @@ classDiagram
     Heap "1" *-- "N" HeapValue
     HeapValue --> JavaInstance
     HeapValue --> Array
+    JavaInstance "N" --> "1" Layout
 ```
+
+An instance is a block of 64-bit words, a header and then a word for every field; which field
+is in which word is in the `Layout` of its class, once for all its instances.
+See [object_layout.md](object_layout.md) for the whole of it.
 
 Every object has a size in bytes, the one it would have on HotSpot, and the heap counts what its
 objects take against a capacity. When the heap is full, a stop-the-world mark and sweep collector

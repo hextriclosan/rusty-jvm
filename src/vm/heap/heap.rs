@@ -5,7 +5,6 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
-use crate::vm::heap::java_instance::JavaInstance::Class;
 use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
@@ -117,9 +116,9 @@ impl Heap {
             ))); // throw an appropriate exception here
         }
 
-        self.data.get_mut(objectref)
-            .and_then(|mut entry| {
-                match entry.value_mut() {
+        self.data.get(objectref)
+            .and_then(|entry| {
+                match entry.value() {
                     Object(instance) => {
                         instance.set_field_value(class_name, field_name_type, value.clone()).ok()?;
                         Some(())
@@ -131,10 +130,10 @@ impl Heap {
     }
 
     /// Atomically compares an object field's raw value against `expected` and, if they match, stores
-    /// `new`. Returns `(old_value, swapped)`. The read-compare-write executes under a single entry
-    /// lock, so this is a genuine compare-and-swap with respect to other threads — unlike a separate
-    /// get followed by set, which races. Both `compareAndSet*` (uses `swapped`) and
-    /// `compareAndExchange*` (uses `old_value`) are built on this.
+    /// `new`. Returns `(old_value, swapped)`. The field is one atomic word, so this is a genuine
+    /// compare-and-swap with respect to other threads — unlike a separate get followed by set,
+    /// which races. Both `compareAndSet*` (uses `swapped`) and `compareAndExchange*` (uses
+    /// `old_value`) are built on this.
     pub fn compare_and_exchange_object_field(
         &self,
         objectref: i32,
@@ -150,18 +149,11 @@ impl Heap {
         }
 
         self.data
-            .get_mut(objectref)
-            .and_then(|mut entry| match entry.value_mut() {
-                Object(instance) => {
-                    let old = instance.get_field_value(class_name, field_name_type).ok()?;
-                    let swapped = old.as_slice() == expected;
-                    if swapped {
-                        instance
-                            .set_field_value(class_name, field_name_type, new.to_vec())
-                            .ok()?;
-                    }
-                    Some((old, swapped))
-                }
+            .get(objectref)
+            .and_then(|entry| match entry.value() {
+                Object(instance) => instance
+                    .compare_and_exchange(class_name, field_name_type, expected, new)
+                    .ok(),
                 _ => None,
             })
             .ok_or_else(|| {
@@ -276,7 +268,7 @@ impl Heap {
         self.data
             .get(clazz_ref)
             .and_then(|entry| match entry.value() {
-                Object(Class(java_instance_class)) => Some(java_instance_class.mirror_klass_id()),
+                Object(java_instance) => java_instance.mirrored_klass_id(),
                 _ => None,
             })
             .ok_or_else(|| {

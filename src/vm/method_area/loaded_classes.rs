@@ -1,6 +1,6 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::{JavaInstance, JavaInstanceBase, JavaInstanceClass};
+use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::method_area::with_method_area;
@@ -151,15 +151,15 @@ impl LoadedClasses {
         let klass_id = self.insert_full_impl(fully_qualified_class_name, Arc::clone(klass));
         trace!("<CLASS LOADED> -> {}", fully_qualified_class_name);
 
-        let (class_klass_id, _name, class_klass) = self.get_full_impl(CLASS).ok_or_else(|| {
-            Error::new_execution(&format!("{CLASS} class not found in loaded classes"))
-        })?;
+        let (_class_klass_id, _name, class_klass) =
+            self.get_full_impl(CLASS).ok_or_else(|| {
+                Error::new_execution(&format!("{CLASS} class not found in loaded classes"))
+            })?;
 
         Self::create_clazz_instance(
             klass,
             klass_id,
             &class_klass,
-            class_klass_id,
             component_type_ref,
             class_loader_ref,
         )?;
@@ -229,18 +229,10 @@ impl LoadedClasses {
         klass: &Arc<JavaClass>,
         klass_id: usize,
         class_klass: &Arc<JavaClass>,
-        class_klass_id: usize,
         component_type_ref: Option<i32>,
         class_loader_ref: Option<i32>,
     ) -> Result<()> {
-        let mut class_instance = JavaInstance::Class(JavaInstanceClass::new(
-            JavaInstanceBase::new(
-                class_klass_id,
-                class_klass.instance_size()?,
-                class_klass.instance_fields_hierarchy()?.clone(),
-            ),
-            klass_id,
-        ));
+        let class_instance = JavaInstance::new_mirror(class_klass.layout()?, klass_id);
         class_instance.set_field_value(
             CLASS,
             "componentType",
@@ -361,28 +353,14 @@ impl LoadedClasses {
                 self.get_full_impl(CLASS).ok_or_else(|| {
                     Error::new_execution(&format!("{CLASS} class not found in loaded classes"))
                 })?;
-            Self::create_clazz_instance(
-                &class_klass,
-                class_klass_id,
-                &class_klass,
-                class_klass_id,
-                None,
-                None,
-            )?;
+            Self::create_clazz_instance(&class_klass, class_klass_id, &class_klass, None, None)?;
 
             // Create Class<Object> instance
             let (object_klass_id, _name, object_klass) =
                 self.get_full_impl(OBJECT).ok_or_else(|| {
                     Error::new_execution(&format!("{OBJECT} class not found in loaded classes"))
                 })?;
-            Self::create_clazz_instance(
-                &object_klass,
-                object_klass_id,
-                &class_klass,
-                class_klass_id,
-                None,
-                None,
-            )?;
+            Self::create_clazz_instance(&object_klass, object_klass_id, &class_klass, None, None)?;
 
             Ok(())
         } else {
