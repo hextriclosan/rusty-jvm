@@ -103,10 +103,10 @@ pub(super) struct Referent {
 pub(super) struct ReferentField {
     /// How they hold their referents.
     pub(super) strength: Strength,
-    /// Where in them the `referent` field is, as [`JavaInstance::field_place`] tells it.
-    pub(super) place: (usize, usize),
-    /// Where the `next` field is, which tells whether a final reference is still active.
-    pub(super) next: (usize, usize),
+    /// The word of the `referent` field in them, as [`JavaInstance::field_word`] tells it.
+    pub(super) place: usize,
+    /// The word of the `next` field, which tells whether a final reference is still active.
+    pub(super) next: usize,
 }
 
 /// The [`ReferentField`] of the class `instance` is one of, `None` if that is no class of
@@ -125,8 +125,8 @@ pub(super) fn referent_field(instance: &JavaInstance) -> Option<ReferentField> {
     };
     Some(ReferentField {
         strength,
-        place: instance.field_place(REFERENCE, REFERENT)?,
-        next: instance.field_place(REFERENCE, NEXT)?,
+        place: instance.field_word(REFERENCE, REFERENT)?,
+        next: instance.field_word(REFERENCE, NEXT)?,
     })
 }
 
@@ -210,9 +210,7 @@ pub(crate) fn take_pending() -> i32 {
 #[cfg(test)]
 pub(super) mod testing {
     use super::*;
-    use crate::vm::heap::java_instance::JavaInstanceBase;
-    use crate::vm::method_area::field::FieldValue;
-    use indexmap::IndexMap;
+    use crate::vm::heap::layout::testing::layout;
 
     pub(in crate::vm::gc) const FINALIZER: [&str; 2] =
         [FINAL_REFERENCE, "java/lang/ref/Finalizer"];
@@ -220,21 +218,15 @@ pub(super) mod testing {
     /// An instance of a class that extends `java.lang.ref.Reference` by way of `classes`, which
     /// declare no fields, with `referent` as its referent.
     pub(in crate::vm::gc) fn reference_object(classes: &[&str], referent: i32) -> JavaInstance {
-        let field = |descriptor: &str| FieldValue::new(descriptor.parse().unwrap()).unwrap();
-        let of_reference = IndexMap::from([
-            (REFERENT.to_string(), field("Ljava/lang/Object;")),
-            ("queue".to_string(), field("Ljava/lang/ref/ReferenceQueue;")),
-            ("next".to_string(), field("Ljava/lang/ref/Reference;")),
-            (DISCOVERED.to_string(), field("Ljava/lang/ref/Reference;")),
-        ]);
-        let mut fields = IndexMap::from([
-            ("java/lang/Object".to_string(), IndexMap::new()),
-            (REFERENCE.to_string(), of_reference),
-        ]);
-        for class in classes {
-            fields.insert(class.to_string(), IndexMap::new());
-        }
-        let mut instance = JavaInstance::Base(JavaInstanceBase::new(0, 32, fields));
+        let of_reference: &[(&str, &str)] = &[
+            (REFERENT, "Ljava/lang/Object;"),
+            ("queue", "Ljava/lang/ref/ReferenceQueue;"),
+            (NEXT, "Ljava/lang/ref/Reference;"),
+            (DISCOVERED, "Ljava/lang/ref/Reference;"),
+        ];
+        let mut declared = vec![("java/lang/Object", &[][..]), (REFERENCE, of_reference)];
+        declared.extend(classes.iter().map(|class| (*class, &[][..])));
+        let instance = JavaInstance::new(layout(0, 32, &declared));
         instance
             .set_field_value(REFERENCE, REFERENT, vec![referent])
             .unwrap();
@@ -242,7 +234,7 @@ pub(super) mod testing {
     }
 
     /// Has `reference`, a reference object, refer to `next` by its `next` field.
-    pub(in crate::vm::gc) fn set_next(reference: &mut JavaInstance, next: i32) {
+    pub(in crate::vm::gc) fn set_next(reference: &JavaInstance, next: i32) {
         reference
             .set_field_value(REFERENCE, NEXT, vec![next])
             .unwrap();
@@ -253,8 +245,7 @@ pub(super) mod testing {
 mod tests {
     use super::testing::{reference_object, FINALIZER};
     use super::*;
-    use crate::vm::heap::java_instance::JavaInstanceBase;
-    use indexmap::IndexMap;
+    use crate::vm::heap::layout::testing::layout;
 
     #[test]
     fn should_tell_how_a_reference_object_holds_its_referent() {
@@ -279,8 +270,8 @@ mod tests {
                 referent_field(&instance),
                 Some(ReferentField {
                     strength,
-                    place: (1, 0), // the first field of the second class
-                    next: (1, 2),  // and its third
+                    place: 1, // the first word after the header
+                    next: 3,  // and the third
                 }),
                 "{classes:?}"
             );
@@ -289,11 +280,7 @@ mod tests {
 
     #[test]
     fn should_take_no_other_object_for_a_reference_object() {
-        let plain = JavaInstance::Base(JavaInstanceBase::new(
-            0,
-            16,
-            IndexMap::from([("java/lang/Object".to_string(), IndexMap::new())]),
-        ));
+        let plain = JavaInstance::new(layout(0, 16, &[("java/lang/Object", &[])]));
         assert_eq!(referent_field(&plain), None);
     }
 

@@ -1,7 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::gc::finalization;
-use crate::vm::heap::java_instance::{ClassName, FieldNameType};
+use crate::vm::heap::layout::{Layout, WORD_BYTES};
 use crate::vm::heap::object_size;
 use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
@@ -24,23 +24,14 @@ use std::sync::{Arc, OnceLock};
 
 pub const STATIC_FIELDS_START: i64 = i32::MAX as i64;
 
-/// Instance-field offsets are the field's slot index scaled to a 4-byte-aligned byte offset
-/// (`index * 4`). Each field therefore owns its own aligned word, so the JDK's sub-word Unsafe ops
-/// (`compareAndSetBoolean`/`Byte`/`Short`/`Char`, which word-align the offset via `offset & ~3` and
-/// mask in a byte) operate on the intended field instead of aliasing a neighbour. Must divide the
-/// offset back out in [`JavaClass::get_field_name_by_offset`].
-const FIELD_OFFSET_SCALE: i64 = 4;
-
-type FullyQualifiedFieldName = String; // format: com/example/models/Person.name
-
 /// A class's fields, split the ways [`JavaClass`] stores them: metadata for every field, values
-/// for the static ones with the constants some of them start from, and the template instances
-/// are created from.
+/// for the static ones with the constants some of them start from, and the names of the instance
+/// ones.
 struct BuiltFields {
     info: IndexMap<String, Arc<FieldInfo>>,
     static_values: IndexMap<String, Arc<FieldValue>>,
     static_constants: Vec<(String, ConstantValue)>,
-    instance_template: IndexMap<String, FieldValue>,
+    instance_fields: IndexSet<String>,
 }
 
 #[derive(Debug, Getters, CopyGetters)]
@@ -52,7 +43,9 @@ pub(crate) struct JavaClass {
     /// value each of them is set to when the class is initialized (JVMS §5.5, step 6).
     #[get = "pub"]
     static_constants: Vec<(String, ConstantValue)>,
-    instance_fields_template: IndexMap<String, FieldValue>,
+    /// The names of the instance fields this class declares, in the order of the class file.
+    /// Their values are in the instances, a word each ([`JavaClass::layout`]).
+    instance_fields: IndexSet<String>,
     #[get = "pub"]
     constant_pool: ConstantPool,
     #[get = "pub"]
@@ -76,11 +69,11 @@ pub(crate) struct JavaClass {
     #[get = "pub"]
     static_fields_init_state: Arc<ReentrantMutex<InitState>>,
 
-    instance_fields_hierarchy: OnceCell<IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>>,
+    /// Where the fields of the instances of this class are. See [`JavaClass::layout`].
+    layout: OnceCell<&'static Layout>,
     instance_size: OnceCell<u64>,
     /// Whether the instances of this class are finalized. See [`JavaClass::has_finalizer`].
     has_finalizer: OnceCell<bool>,
-    fields_offset_mapping: OnceCell<IndexSet<FullyQualifiedFieldName>>,
     vtable: OnceCell<IndexMap<String, Arc<JavaMethod>>>,
     #[get = "pub"]
     declaring_class: Option<String>,
@@ -175,7 +168,7 @@ impl JavaClass {
             built_fields.info,
             built_fields.static_values,
             built_fields.static_constants,
-            built_fields.instance_template,
+            built_fields.instance_fields,
             constant_pool,
             attributes,
             name,
@@ -206,7 +199,7 @@ impl JavaClass {
             IndexMap::new(),
             IndexMap::new(),
             Vec::new(),
-            IndexMap::new(),
+            IndexSet::new(),
             ConstantPool::empty(),
             Attributes::empty(),
             this_class_name,
@@ -277,7 +270,7 @@ impl JavaClass {
 
     fn build_fields(fields: Vec<FieldModel>, class_name: &str) -> Result<BuiltFields> {
         let mut info = IndexMap::new();
-        let mut instance_template = IndexMap::new();
+        let mut instance_fields = IndexSet::new();
         let mut static_values = IndexMap::new();
         let mut static_constants = Vec::new();
         for field in fields {
@@ -299,7 +292,7 @@ impl JavaClass {
             if is_static {
                 static_values.insert(field.name, Arc::new(FieldValue::new(field.descriptor)?));
             } else {
-                instance_template.insert(field.name, FieldValue::new(field.descriptor)?);
+                instance_fields.insert(field.name);
             }
         }
 
@@ -307,7 +300,7 @@ impl JavaClass {
             info,
             static_values,
             static_constants,
-            instance_template,
+            instance_fields,
         })
     }
 
@@ -317,7 +310,7 @@ impl JavaClass {
         fields_info: IndexMap<String, Arc<FieldInfo>>,
         static_fields: IndexMap<String, Arc<FieldValue>>,
         static_constants: Vec<(String, ConstantValue)>,
-        instance_fields_template: IndexMap<String, FieldValue>,
+        instance_fields: IndexSet<String>,
         constant_pool: ConstantPool,
         attributes: Attributes,
         this_class_name: String,
@@ -337,7 +330,7 @@ impl JavaClass {
             fields_info,
             static_fields,
             static_constants,
-            instance_fields_template,
+            instance_fields,
             constant_pool,
             attributes,
             this_class_name,
@@ -347,10 +340,9 @@ impl JavaClass {
             class_modifiers,
             nested_class_modifiers,
             static_fields_init_state: Arc::default(),
-            instance_fields_hierarchy: OnceCell::new(),
+            layout: OnceCell::new(),
             instance_size: OnceCell::new(),
             has_finalizer: OnceCell::new(),
-            fields_offset_mapping: OnceCell::new(),
             vtable: OnceCell::new(),
             declaring_class,
             annotations_raw,
@@ -426,10 +418,7 @@ impl JavaClass {
         &self,
         instance_field_name_type: &str,
     ) -> Option<&TypeDescriptor> {
-        if !self
-            .instance_fields_template
-            .contains_key(instance_field_name_type)
-        {
+        if !self.instance_fields.contains(instance_field_name_type) {
             return None;
         }
         let field_info = self.fields_info.get(instance_field_name_type)?;
@@ -444,8 +433,7 @@ impl JavaClass {
         flags: u16,
         class_name: &str,
     ) -> Result<Option<Arc<FieldInfo>>> {
-        self.instance_fields_template
-            .insert(name.clone(), FieldValue::new(type_descriptor.clone())?);
+        self.instance_fields.insert(name.clone());
 
         Ok(self.fields_info.insert(
             name.clone(),
@@ -460,10 +448,6 @@ impl JavaClass {
         ))
     }
 
-    pub fn default_value_instance_fields(&self) -> IndexMap<FieldNameType, FieldValue> {
-        self.instance_fields_template.clone()
-    }
-
     pub fn get_field_offset(&self, fully_qualified_field_name: &str) -> Result<i64> {
         self.find_field_offset(fully_qualified_field_name)?
             .ok_or_else(|| {
@@ -474,11 +458,18 @@ impl JavaClass {
     }
 
     /// Like [`Self::get_field_offset`], but yields `None` when there is no such instance field.
+    ///
+    /// The offset of an instance field is that of its word from the start of the block of an
+    /// instance ([`Layout`]): eight for the first field, which comes after the header. Every
+    /// field has a word of its own, so the JDK's sub-word Unsafe ops
+    /// (`compareAndSetBoolean`/`Byte`/`Short`/`Char`, which word-align the offset via
+    /// `offset & ~3` and mask in a byte) operate on the intended field and on no neighbour.
     pub fn find_field_offset(&self, fully_qualified_field_name: &str) -> Result<Option<i64>> {
-        let offset = self
-            .fields_offset_mapping()?
-            .get_index_of(fully_qualified_field_name);
-        Ok(offset.map(|offset| offset as i64 * FIELD_OFFSET_SCALE))
+        let Some((class_name, field_name)) = fully_qualified_field_name.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let field = self.layout()?.declared_field(class_name, field_name);
+        Ok(field.map(|field| field.word as i64 * WORD_BYTES))
     }
 
     pub fn get_static_field_offset(&self, field_name: &str) -> Result<i64> {
@@ -527,30 +518,18 @@ impl JavaClass {
     }
 
     pub fn get_field_name_by_offset(&self, offset: i64) -> Result<(String, String)> {
-        // `offset` is a 4-byte-scaled slot index (see [`FIELD_OFFSET_SCALE`]); a sub-word Unsafe op
-        // may pass a word-aligned offset (`offset & ~3`), which still divides back to the right slot.
-        let result = self
-            .fields_offset_mapping()?
-            .get_index((offset / FIELD_OFFSET_SCALE) as usize)
+        // A sub-word Unsafe op may pass an offset into the word of its field, or one it has
+        // aligned (`offset & ~3`): either divides back to the word.
+        usize::try_from(offset / WORD_BYTES)
+            .ok()
+            .and_then(|word| self.layout().ok()?.field_at(word))
+            .map(|(class_name, field_name)| (class_name.to_string(), field_name.to_string()))
             .ok_or_else(|| {
                 Error::new_execution(&format!(
-                    "Failed to get field name by offset {offset} from fields_offset_mapping"
+                    "Failed to get field name by offset {offset} in the layout of {}",
+                    self.this_class_name
                 ))
-            })?;
-
-        let mut parts = result.split('.');
-        let class_name = parts.next().ok_or_else(|| {
-            Error::new_execution(&format!(
-                "Failed to get class name by offset {offset} after splitting"
-            ))
-        })?;
-        let field_name = parts.next().ok_or_else(|| {
-            Error::new_execution(&format!(
-                "Failed to get field name by offset {offset} after splitting"
-            ))
-        })?;
-
-        Ok((class_name.to_string(), field_name.to_string()))
+            })
     }
 
     pub fn get_method_full(&self, full_signature: &str) -> Option<(usize, Arc<JavaMethod>)> {
@@ -601,16 +580,29 @@ impl JavaClass {
         self.methods.iter()
     }
 
-    pub fn instance_fields_hierarchy(
-        &self,
-    ) -> Result<&IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>> {
-        self.instance_fields_hierarchy.get_or_try_init(|| {
-            let mut instance_fields_hierarchy = IndexMap::new();
-            lookup::lookup_and_fill_instance_fields_hierarchy(
-                &self.this_class_name,
-                &mut instance_fields_hierarchy,
-            )?;
-            Ok(instance_fields_hierarchy)
+    /// Where the fields of the instances of this class are: worked out when it is first asked
+    /// for, and kept for as long as the VM runs, as the class is.
+    pub(crate) fn layout(&self) -> Result<&'static Layout> {
+        self.layout
+            .get_or_try_init(|| {
+                let (klass_id, _, _) = CLASSES.get_full(&self.this_class_name)?;
+                let classes = lookup::lookup_class_with_those_above(&self.this_class_name)?;
+                let fields = classes.iter().map(|class| {
+                    let declared = class.declared_instance_fields().collect();
+                    (class.this_class_name.clone(), declared)
+                });
+                let layout = Layout::new(klass_id, self.instance_size()?, fields);
+                Ok(&*Box::leak(Box::new(layout)))
+            })
+            .copied()
+    }
+
+    /// The instance fields this class declares, each with its type, in the order of the class
+    /// file.
+    fn declared_instance_fields(&self) -> impl Iterator<Item = (String, &TypeDescriptor)> {
+        self.instance_fields.iter().filter_map(|name| {
+            let descriptor = self.instance_field_descriptor(name)?;
+            Some((name.clone(), descriptor))
         })
     }
 
@@ -642,26 +634,11 @@ impl JavaClass {
 
     /// What the instance fields this class declares take of an instance of it, in bytes.
     pub(crate) fn declared_instance_fields_size(&self) -> u64 {
-        self.instance_fields_template
-            .keys()
+        self.instance_fields
+            .iter()
             .filter_map(|field_name| self.instance_field_descriptor(field_name))
             .map(object_size::of_field)
             .sum()
-    }
-
-    fn fields_offset_mapping(&self) -> Result<&IndexSet<FullyQualifiedFieldName>> {
-        self.fields_offset_mapping.get_or_try_init(|| {
-            let mut fields_offset_mapping = IndexSet::new();
-            let hierarchy = self.instance_fields_hierarchy()?;
-
-            hierarchy.iter().for_each(|(class_name, fields)| {
-                fields.iter().for_each(|(field_name, _)| {
-                    fields_offset_mapping.insert(format!("{class_name}.{field_name}"));
-                });
-            });
-
-            Ok(fields_offset_mapping)
-        })
     }
 
     pub fn vtable(&self) -> Result<&IndexMap<String, Arc<JavaMethod>>> {

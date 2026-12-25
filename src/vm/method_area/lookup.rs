@@ -1,5 +1,4 @@
 use crate::vm::error::{Error, Result};
-use crate::vm::heap::java_instance::{ClassName, FieldNameType};
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
@@ -161,21 +160,16 @@ pub(crate) fn lookup_for_instance_field(
     }
 }
 
-/// Populates `instance_fields_hierarchy` with the ordered per-class field maps by
-/// walking up the class hierarchy from the root down to `class_name`.
-pub(crate) fn lookup_and_fill_instance_fields_hierarchy(
-    class_name: &str,
-    instance_fields_hierarchy: &mut IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>,
-) -> Result<()> {
+/// The class `class_name` and those above it, `java.lang.Object` first and itself last: the
+/// classes an instance of it has fields of.
+pub(crate) fn lookup_class_with_those_above(class_name: &str) -> Result<Vec<Arc<JavaClass>>> {
     let klass = CLASSES.get(class_name)?;
-    if let Some(parent_class_name) = klass.parent().as_ref() {
-        lookup_and_fill_instance_fields_hierarchy(parent_class_name, instance_fields_hierarchy)?;
-    }
-
-    let instance_fields = klass.default_value_instance_fields();
-    instance_fields_hierarchy.insert(class_name.to_string(), instance_fields);
-
-    Ok(())
+    let mut classes = match klass.parent().as_ref() {
+        Some(parent_class_name) => lookup_class_with_those_above(parent_class_name)?,
+        None => Vec::new(),
+    };
+    classes.push(klass);
+    Ok(classes)
 }
 
 /// What the instance fields of `class_name` take of an instance of it, in bytes: those it
