@@ -6,8 +6,10 @@
 
 ## 1. The heap at a glance
 
-A reference is a number: an `i32`, zero for null, given out once and never again. The heap
-is a map from that number to what it refers to (`vm/heap/heap.rs`).
+A reference is a number: an `i32`, zero for null. An object has its number for as long as it
+lives, and the number of a collected object goes to one made later
+([garbage_collection.md](garbage_collection.md) §1). The heap is a map from that number to
+what it refers to (`vm/heap/heap.rs`).
 
 ```mermaid
 graph LR
@@ -336,9 +338,6 @@ to twice its size at worst.
 - **A static field found once.** `getstatic` and `putstatic` still find their field by the
   names of its class and of itself each time they run, as `getfield` and `putfield` did.
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
-- **Reference numbers used again.** A number is never given out twice, so a program can make
-  two billion objects in its life, and the collector's marks are a bit for every number ever
-  given out ([garbage_collection.md](garbage_collection.md) §10).
 - **A table in place of the map.** The heap finds an object by hashing its number and
   locking a part of a map. A table indexed by the number would need neither, and generated
   code could get from a reference to its block with one load.

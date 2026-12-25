@@ -1,6 +1,7 @@
 use crate::vm::commons::auto_dash_map::auto_dash_map::AutoDashMap;
 use dashmap::mapref::one::{Ref, RefMut};
 use dashmap::DashMap;
+use parking_lot::Mutex;
 use serde::ser::SerializeMap;
 use serde::Serialize;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -10,6 +11,9 @@ use std::sync::Arc;
 pub struct AutoDashMapI32<V> {
     map: DashMap<i32, V>,
     counter: Arc<AtomicI32>,
+    /// The keys of removed values that are to be given out again ([`reuse`](Self::reuse)), which
+    /// they are before the counter makes a new one.
+    spare: Mutex<Vec<i32>>,
 }
 
 impl<V> Default for AutoDashMapI32<V> {
@@ -17,6 +21,7 @@ impl<V> Default for AutoDashMapI32<V> {
         Self {
             map: DashMap::default(),
             counter: Arc::new(AtomicI32::default()),
+            spare: Mutex::default(),
         }
     }
 }
@@ -39,7 +44,8 @@ where
 }
 
 impl<V> AutoDashMapI32<V> {
-    /// The key the next value gets: one past the largest key given out so far.
+    /// One past the largest key given out so far: the key the next value gets, unless there is
+    /// a key to be given out again.
     pub fn next_key(&self) -> i32 {
         self.counter.load(Ordering::Relaxed)
     }
@@ -49,9 +55,25 @@ impl<V> AutoDashMapI32<V> {
         self.map.len()
     }
 
-    /// Removes every value whose key `keep` does not vouch for.
-    pub fn retain(&self, mut keep: impl FnMut(i32) -> bool) {
-        self.map.retain(|key, _| keep(*key));
+    /// Removes every value whose key `keep` does not vouch for, and returns the keys of those
+    /// removed.
+    pub fn retain(&self, mut keep: impl FnMut(i32) -> bool) -> Vec<i32> {
+        let mut removed = Vec::new();
+        self.map.retain(|key, _| {
+            let kept = keep(*key);
+            if !kept {
+                removed.push(*key);
+            }
+            kept
+        });
+        removed
+    }
+
+    /// Has `keys` given out again: each goes to one of the next values inserted, before a new
+    /// key is made. They must be keys of removed values, each handed in here once.
+    pub fn reuse(&self, keys: Vec<i32>) {
+        debug_assert!(keys.iter().all(|key| !self.map.contains_key(key)));
+        self.spare.lock().extend(keys);
     }
 }
 
@@ -62,11 +84,14 @@ impl<V> AutoDashMap<V> for AutoDashMapI32<V> {
         Self {
             map: DashMap::new(),
             counter: Arc::new(AtomicI32::new(start_from)),
+            spare: Mutex::default(),
         }
     }
 
     fn insert_auto(&self, value: V) -> Self::Key {
-        let key = self.counter.fetch_add(1, Ordering::Relaxed); // relaxed is sufficient here
+        let spare = self.spare.lock().pop();
+        // relaxed is sufficient here
+        let key = spare.unwrap_or_else(|| self.counter.fetch_add(1, Ordering::Relaxed));
         self.map.insert(key, value);
         key
     }
@@ -144,13 +169,35 @@ mod tests {
         let dropped = map.insert_auto("dropped");
         assert_eq!(map.next_key(), 3);
 
-        map.retain(|key| key == kept);
+        let removed = map.retain(|key| key == kept);
 
+        assert_eq!(removed, vec![dropped]);
         assert_eq!(map.len(), 1);
         assert!(map.get(kept).is_some());
         assert!(map.get(dropped).is_none());
-        // a key is never given out twice, whatever became of its value
+        // the key of a removed value is not given out again unless the map is told to
         assert_eq!(map.insert_auto("new"), 3);
+    }
+
+    #[test]
+    fn should_give_out_the_keys_to_be_reused_before_new_ones() {
+        let map = AutoDashMapI32::new(1);
+        let kept = map.insert_auto("kept");
+        map.insert_auto("dropped");
+        map.insert_auto("dropped as well");
+
+        let removed = map.retain(|key| key == kept);
+        map.reuse(removed);
+
+        let new = map.insert_auto("new");
+        let newer = map.insert_auto("newer");
+        assert!(new != newer && [2, 3].contains(&new) && [2, 3].contains(&newer));
+        assert_eq!(*map.get(new).unwrap(), "new");
+        assert_eq!(*map.get(newer).unwrap(), "newer");
+        // no key was made for them, and with none left to be reused the next one is new
+        assert_eq!(map.next_key(), 4);
+        assert_eq!(map.insert_auto("newest"), 4);
+        assert_eq!(map.len(), 4);
     }
 
     #[test]

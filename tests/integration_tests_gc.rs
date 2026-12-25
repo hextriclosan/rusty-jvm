@@ -226,6 +226,45 @@ of a thread that waits, declared in a loop that is over: true
     );
 }
 
+#[rstest]
+#[case::as_the_heap_is_collected(&["-XX:-GCStressAtSafepoints"], true)]
+#[case::never_under_stress(&["-XX:+GCStressAtSafepoints"], false)]
+fn should_give_the_number_of_a_collected_object_to_a_new_one(
+    #[case] jvm_options: &[&str],
+    #[case] again: bool,
+) {
+    // The VM knows an object by a number, and the number of a collected object goes to one made
+    // later. A program sees nothing of that. Through ten rounds of objects made and dropped,
+    // with a collection after each, what it kept is what it was, by its fields, its hash code
+    // and its place in an IdentityHashMap, and the weak references to what it dropped find
+    // nothing while the numbers go round. The monitor of a new object is free whatever became
+    // of the object that had its number before, and a new thread is unparked by its own object.
+    //
+    // The one thing that shows is the identity hash code, which is made of the number: after a
+    // collection, new objects have the hash codes of the collected ones. Not under
+    // -XX:+GCStressAtSafepoints, where no number is given out twice, so that a reference the VM
+    // holds past its object finds nothing rather than another object. The option is given both
+    // ways, since the suite itself may run with it. Output matches the reference JVM but for
+    // that last line, which is false there: its hash codes are random numbers.
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.gc.GcReferenceNumbersExample",
+        &[],
+        &format!(
+            r#"kept through 10 rounds: 720 objects, each what it was: true, with the hash code it had: true, and no two of them one: true
+dropped with a weak reference: 720, and none of them was found again: true
+monitors of new objects entered: 400, each free before: true
+threads that parked and went on when told to: 30
+most new objects have the hash code of one that was collected: {again}
+"#
+        ),
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_collect_while_a_thread_is_in_native_code() {
     // A thread that is in the native code of a library is not waited for: it counts as stopped

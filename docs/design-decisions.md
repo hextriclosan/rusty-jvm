@@ -74,8 +74,10 @@ not raw `*mut` pointers.
 **Reasoning:**
 Using raw pointers would require `unsafe` throughout the codebase and would make the heap
 vulnerable to use-after-free if any reference were dangling.
-An indirect key-based map is safe with a garbage collector as well: a key is never given out
-twice, so a reference that outlives its object by a VM bug finds nothing, not another object.
+An indirect key-based map is safe with a garbage collector as well: a reference that outlives
+its object by a VM bug finds nothing, or another object once the key is given out again, and
+never memory that was freed. Under `-XX:+GCStressAtSafepoints` no key is given out twice, and
+it finds nothing.
 
 An `AutoDashMapI32` helper (based on `DashMap`) was chosen over a `Mutex<HashMap>` to allow concurrent read access from multiple
 native-method calls without a global lock.
