@@ -39,6 +39,9 @@ pub(crate) struct JavaMethod {
     /// frames to list their roots by. Made at the first call; `None` inside if there is no telling
     /// what a call sets the locals to.
     reference_locals: OnceCell<Option<Arc<ReferenceLocals>>>,
+    /// Whether this is the constructor of `java.lang.Object`, at whose return an object is
+    /// registered for finalization.
+    object_constructor: bool,
 }
 
 #[derive(Debug, new, Getters, CopyGetters)]
@@ -92,6 +95,7 @@ impl JavaMethod {
             slot,
             arg_ref_chunks: OnceCell::new(),
             reference_locals: OnceCell::new(),
+            object_constructor: class_name == "java/lang/Object" && name == "<init>",
         }
     }
 
@@ -111,7 +115,12 @@ impl JavaMethod {
                     Arc::clone(context.line_numbers()),
                     Arc::clone(context.exception_table()),
                 );
-                Ok(frame.with_reference_locals(reference_locals.clone()))
+                let frame = frame.with_reference_locals(reference_locals.clone());
+                Ok(if self.object_constructor {
+                    frame.of_the_object_constructor()
+                } else {
+                    frame
+                })
             }
             None => Err(Error::new_execution(&format!(
                 "Code context is missing for {}.{}",

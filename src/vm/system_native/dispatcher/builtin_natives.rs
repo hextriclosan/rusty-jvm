@@ -449,7 +449,8 @@ builtin_natives! {
     "java/lang/invoke/MethodHandleNatives": static fn getMemberVMInfo(mn: member_name) -> object => sn::method_handle_natives::get_member_vm_info;
     "java/lang/invoke/MethodHandleNatives": static fn setCallSiteTargetNormal(site: call_site, target: method_handle) -> void => sn::method_handle_natives::set_call_site_target_normal;
 
-    "java/lang/ref/Finalizer": static fn isFinalizationEnabled() -> boolean => sn::finalizer::is_finalization_enabled; // todo: this should be implemented with GC
+    "java/lang/ref/Finalizer": static fn isFinalizationEnabled() -> boolean => sn::finalizer::is_finalization_enabled;
+    "java/lang/ref/Finalizer": static fn reportComplete(finalizee: object) -> void => sn::finalizer::report_complete;
 
     "java/lang/ref/PhantomReference": instance fn clear0() -> void => sn::reference::clear0;
     "java/lang/ref/PhantomReference": instance fn refersTo0(o: object) -> boolean => sn::reference::refers_to0;

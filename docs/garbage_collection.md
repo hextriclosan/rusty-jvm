@@ -3,8 +3,8 @@
 > Status: a mark and sweep collector runs when the heap is full, when `System.gc()` asks for
 > it, and all the time under `-XX:+GCStressAtSafepoints`. `-Xmx` limits the heap, and a program
 > that keeps more than that gets an `OutOfMemoryError`. Weak, soft and phantom references are
-> cleared and get to their queues. Objects are not finalized: see §10 for that and for what
-> else is missing.
+> cleared and get to their queues, and objects with a finalizer are finalized. See §10 for what
+> is missing.
 
 The collector follows the design of [#1041](https://github.com/hextriclosan/rusty-jvm/pull/1041)
 by Emad Fussi (@omd0), which this document owes its outline to.
@@ -145,9 +145,52 @@ references like weak ones; the `OutOfMemoryError` comes after that, if there is 
 thrown, as the class promises, and none before the heap, grown to its maximum, was full.
 HotSpot clears them earlier, by how long ago each was used and how much room is left.
 
-**Weak and phantom references** are cleared at the same moment. They would not be if objects
-were finalized: a phantom reference is cleared only once the finalizer of its referent has
-run, and can no longer bring it back. No object is finalized (§10).
+### Finalization
+
+`Object.finalize()` is deprecated for removal from Java, and still there: a class overrides
+it to have something done before its instances are collected (`vm/gc/finalization.rs`).
+
+**Which objects.** Those whose class declares a `finalize()` with anything in it, or inherits
+one. A `finalize()` that does nothing is none, which is what `Object` has, and a class that
+overrides an inherited one with it has none either. This is HotSpot's reading.
+
+**Registering.** When the constructor of `Object` returns for such an object, the VM calls
+`Finalizer.register`, and the class library makes a `Finalizer` of it: a reference object, a
+`FinalReference`, that sits on a list of its own until the object is finalized.
+
+| The object | Is it finalized? |
+|---|---|
+| its constructor throws, after the constructor of `Object` has returned | yes |
+| no constructor was called for it: an argument of the call threw | no |
+| a copy made by `Object.clone()`, which no constructor runs for | yes, the VM registers it |
+
+**Collecting.** The referent of an active `FinalReference` is set aside like that of a weak
+one. If it turns out to be garbage, though, the object is not taken.
+
+1. Weak references are cleared, that to the object among them, and soft ones if the
+   collection clears them.
+2. The collector goes on from the objects to be finalized, and finds them and all they refer
+   to after all. A reference object it comes by only now holds its referent like any object
+   holds a field: it is too late to clear it.
+3. Each `FinalReference` is put on the pending list **with its referent**, and made to refer
+   to itself by its `next` field. That makes it inactive, as on HotSpot: from here on it holds
+   its referent like any object, and no collection hands it over a second time.
+4. Phantom references are cleared, and weak global references of the JNI, to what is garbage
+   even so. Those to an object that is to be finalized stay.
+
+**Finalizing.** The Reference Handler puts the `Finalizer` on its queue, and the Finalizer
+thread, another daemon thread of the class library, calls `finalize()` on the object and
+clears the reference. What a finalizer throws is ignored. At the next collection the object is
+garbage like any other, and its phantom references are cleared then. Unless its finalizer has
+put it where the program gets at it: then it stays until it is dropped again, and is not
+finalized a second time.
+
+`--finalization=disabled` turns all of it off, as on HotSpot: nothing is registered, the
+Finalizer thread is not started, and an object with a finalizer is collected like any other.
+
+The constructor of `Object` returns for every object there is. It looks at what it
+constructed only once a class that declares a finalizer has been loaded, and the class library
+has none of its own left in `java.base`: a program without finalizers pays a test of a flag.
 
 ## 4. The heap and its limit
 
@@ -384,6 +427,14 @@ full with objects made by `AllocObject`, `NewObjectA`, reflection and a method h
 until the `OutOfMemoryError`. `InitialHeapSizeExample` (`tests/integration_tests.rs`) reads what `-Xms`
 makes of `Runtime.totalMemory()`, and sees the heap grow past it and come back.
 
+`GcFinalizationExample` drops objects with a finalizer and waits for the Finalizer thread:
+one that is finalized once, with its weak references cleared and its phantom one not; one its
+finalizer saves; one that holds a weak reference of its own, which is whole or cleared as its
+finalizer reads it, and never broken; a clone, a pair that refer to
+each other, two hundred at once; and those that are not finalized, for an empty `finalize()`
+or a constructor that was never called. With `--finalization=disabled` it finds its object
+gone at the first collection.
+
 `GcDeadLocalsExample` makes an object that only a local variable refers to, in some twenty
 shapes, and tells whether a collection takes it: declared in a loop, a branch, a case, a
 block or a try block, a parameter, set to null, in a slot another variable takes, in the
@@ -401,8 +452,6 @@ tested nothing.
 
 ## 10. What is not there yet
 
-- **Finalization.** `finalize()` never runs, as on HotSpot with `--finalization=disabled`:
-  no object is registered for it, and the Finalizer thread is not started.
 - **Letting go of a variable after its last use.** A variable that is in scope holds its
   object whether it is read again or not (§2). HotSpot's compiled code does not hold it; its
   interpreter does.

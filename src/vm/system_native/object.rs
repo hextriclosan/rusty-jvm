@@ -26,6 +26,8 @@ pub(crate) fn clone(obj_ref: i32) -> Result<i32> {
         gc::make_room(size)?;
     }
     let cloned_obj_ref = HEAP.clone_instance(obj_ref)?;
+    // no constructor runs for the copy, which is to be finalized like the object it is a copy of
+    gc::finalization::register(cloned_obj_ref)?;
 
     Ok(cloned_obj_ref)
 }

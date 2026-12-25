@@ -11,6 +11,7 @@
 * `-Xms` sets what the heap starts with, which `Runtime.totalMemory()` reports and no collection takes it below
 * What native code allocates through the JNI, and the objects reflection and method handles make with a constructor, are held to the limit of the heap like what `new` makes: the heap is collected when it is full of them, and an `OutOfMemoryError` is thrown when there is no room. The eighth part of the garbage collector contributed by Emad Fussi (@omd0) in #1041
 * A frame no longer holds the object a local variable left behind in its slot: what a variable declared in a loop, a branch or a try block referred to is collected once the method is past it, as HotSpot's interpreter has it
+* Objects are finalized: an object of a class that overrides `finalize()` is handed to the Finalizer thread when nothing refers to it anymore, and collected only after its finalizer has run. Phantom references are cleared after that, weak ones before. `--finalization=disabled` turns it off
 * An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 

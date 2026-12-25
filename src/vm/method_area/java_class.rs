@@ -1,10 +1,12 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
+use crate::vm::gc::finalization;
 use crate::vm::heap::java_instance::{ClassName, FieldNameType};
 use crate::vm::heap::object_size;
 use crate::vm::helper::is_reference;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::stack::stack_frame::ExceptionTable;
 use crate::vm::system_native::dispatcher::is_intrinsic;
@@ -76,6 +78,8 @@ pub(crate) struct JavaClass {
 
     instance_fields_hierarchy: OnceCell<IndexMap<ClassName, IndexMap<FieldNameType, FieldValue>>>,
     instance_size: OnceCell<u64>,
+    /// Whether the instances of this class are finalized. See [`JavaClass::has_finalizer`].
+    has_finalizer: OnceCell<bool>,
     fields_offset_mapping: OnceCell<IndexSet<FullyQualifiedFieldName>>,
     vtable: OnceCell<IndexMap<String, Arc<JavaMethod>>>,
     #[get = "pub"]
@@ -158,9 +162,16 @@ impl JavaClass {
         } = model;
 
         let built_fields = Self::build_fields(fields, &name)?;
+        let methods = Self::build_methods(methods, &name);
+        if methods
+            .get(finalization::FINALIZE)
+            .is_some_and(|method| finalization::finalizes(method))
+        {
+            finalization::declared();
+        }
 
         Ok(Self::assemble(
-            Self::build_methods(methods, &name),
+            methods,
             built_fields.info,
             built_fields.static_values,
             built_fields.static_constants,
@@ -338,6 +349,7 @@ impl JavaClass {
             static_fields_init_state: Arc::default(),
             instance_fields_hierarchy: OnceCell::new(),
             instance_size: OnceCell::new(),
+            has_finalizer: OnceCell::new(),
             fields_offset_mapping: OnceCell::new(),
             vtable: OnceCell::new(),
             declaring_class,
@@ -609,6 +621,21 @@ impl JavaClass {
             .get_or_try_init(|| {
                 lookup::lookup_instance_fields_size(&self.this_class_name)
                     .map(object_size::of_instance)
+            })
+            .copied()
+    }
+
+    /// Whether the instances of this class are finalized: it declares a `finalize()` with
+    /// anything in it, or inherits one. A `finalize()` that does nothing, as the one of `Object`,
+    /// is none, and a class that overrides an inherited one with it has none either.
+    pub(crate) fn has_finalizer(&self) -> Result<bool> {
+        self.has_finalizer
+            .get_or_try_init(|| match self.methods.get(finalization::FINALIZE) {
+                Some(method) => Ok(finalization::finalizes(method)),
+                None => match &self.parent {
+                    Some(parent) => CLASSES.get(parent)?.has_finalizer(),
+                    None => Ok(false),
+                },
             })
             .copied()
     }
