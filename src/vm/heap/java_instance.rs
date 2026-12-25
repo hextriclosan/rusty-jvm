@@ -126,6 +126,25 @@ impl JavaInstance {
         Ok(())
     }
 
+    /// What the word `word` holds, for whoever knows which field is there and what kind it is
+    /// of: an instruction that found its field once ([`FieldRefs`]). `None` if the instance has
+    /// no such word.
+    ///
+    /// [`FieldRefs`]: crate::vm::method_area::field_refs::FieldRefs
+    pub(crate) fn load(&self, word: usize) -> Option<u64> {
+        Some(self.words.get(word)?.load(Ordering::SeqCst))
+    }
+
+    /// Sets the word `word` to `value`. `None` if the instance has no such word, or it is the
+    /// header.
+    pub(crate) fn store(&self, word: usize, value: u64) -> Option<()> {
+        if word == 0 {
+            return None;
+        }
+        self.words.get(word)?.store(value, Ordering::SeqCst);
+        Some(())
+    }
+
     /// The field `field_name_type` as code that names the class `class_name` means it
     /// ([`Layout::field`]), with its word.
     fn field(&self, class_name: &str, field_name_type: &str) -> Option<(Field, &AtomicU64)> {

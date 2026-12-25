@@ -11,6 +11,7 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::layout::{Field, Kind};
 use crate::vm::helper::{argument_length, get_length};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::loaded_classes::CLASSES;
@@ -89,70 +90,46 @@ pub(crate) fn process(
             trace!("PUTSTATIC -> {class_name}.{field_name} = {value:?}");
         }
         GETFIELD => {
-            let (class_name, field_name, objectref) = {
+            let (field, objectref) = {
                 let stack_frame = last_frame_mut(stack_frames)?;
-                let (class_name, field_name) = get_field_info(stack_frame, current_class_name)?;
-                let objectref = stack_frame.pop();
-                (class_name, field_name, objectref)
+                let field = instance_field(stack_frame, current_class_name)?;
+                let objectref: i32 = stack_frame.pop();
+                (field, objectref)
             };
-
-            let value = HEAP.get_object_field_value_throwing(
-                objectref,
-                class_name.as_str(),
-                field_name.as_str(),
-                stack_frames,
-            )?;
-
-            let Some(value) = value else { return Ok(()) };
-
-            let type_descriptor = lookup::lookup_for_field_descriptor(&class_name, &field_name)
-                .ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                        "Error getting type descriptor for {class_name}.{field_name}"
-                    ))
-                })?;
-
-            let stack_frame = last_frame_mut(stack_frames)?;
-            push_typed(stack_frame, &type_descriptor, &value)?;
-
-            stack_frame.incr_pc();
-            trace!("GETFIELD -> objectref={objectref}, class_name={class_name}, field_name={field_name}, value={value:?}");
-        }
-        PUTFIELD => {
-            let (class_name, field_name, value, objectref) = {
-                let stack_frame = last_frame_mut(stack_frames)?;
-                let (class_name, field_name) = get_field_info(stack_frame, current_class_name)?;
-                let type_descriptor =
-                    lookup::lookup_for_field_descriptor(&class_name, &field_name).ok_or_else(
-                        || {
-                            Error::new_constant_pool(&format!(
-                                "Error getting type descriptor for {class_name}.{field_name}"
-                            ))
-                        },
-                    )?;
-                let len = get_length(&type_descriptor)?;
-
-                let mut value = Vec::with_capacity(len as usize);
-                for _ in 0..len {
-                    value.push(stack_frame.pop());
-                }
-
-                let objectref = stack_frame.pop();
-                (class_name, field_name, value, objectref)
-            };
-
-            let stored = HEAP.set_object_field_value_throwing(
-                objectref,
-                class_name.as_str(),
-                field_name.as_str(),
-                value.clone(),
-                stack_frames,
-            )?;
-            if stored.is_none() {
+            if objectref == 0 {
+                throw_null_pointer_exception(stack_frames)?;
                 return Ok(());
             }
+            let value = HEAP.get_object_field_word(objectref, field.word)?;
 
-            trace!("PUTFIELD -> objectref={objectref}, class_name={class_name}, field_name={field_name} value={value:?}");
+            let stack_frame = last_frame_mut(stack_frames)?;
+            match field.kind {
+                Kind::Reference => stack_frame.push(Slot::Ref(value as u32 as i32))?,
+                Kind::Narrow => stack_frame.push(value as u32 as i32)?,
+                Kind::Wide => stack_frame.push(value as i64)?,
+            }
+
+            stack_frame.incr_pc();
+            trace!("GETFIELD -> objectref={objectref}, field={field:?}, value={value}");
+        }
+        PUTFIELD => {
+            let (field, value, objectref) = {
+                let stack_frame = last_frame_mut(stack_frames)?;
+                let field = instance_field(stack_frame, current_class_name)?;
+                let value = match field.kind {
+                    Kind::Wide => stack_frame.pop::<i64>() as u64,
+                    Kind::Narrow | Kind::Reference => stack_frame.pop::<i32>() as u32 as u64,
+                };
+                let objectref: i32 = stack_frame.pop();
+                (field, value, objectref)
+            };
+            if objectref == 0 {
+                throw_null_pointer_exception(stack_frames)?;
+                return Ok(());
+            }
+            HEAP.set_object_field_word(objectref, field.word, value)?;
+
+            trace!("PUTFIELD -> objectref={objectref}, field={field:?}, value={value}");
             last_frame_mut(stack_frames)?.incr_pc();
         }
         INVOKEVIRTUAL => {
@@ -613,6 +590,52 @@ where
         })?;
     let full_signature = format!("{}:{}", method_name, method_descriptor);
     Ok((class_name, full_signature, method_descriptor))
+}
+
+/// The field the `getfield` or `putfield` that `stack_frame` is at means: its word in an
+/// instance, and what that word holds. It reads the index of the instruction's constant, and
+/// leaves the frame at the last byte of the instruction.
+///
+/// The field is found by the names in the constant the first time, and kept for every later run
+/// of any instruction of the class that means it ([`FieldRefs`]).
+///
+/// [`FieldRefs`]: crate::vm::method_area::field_refs::FieldRefs
+fn instance_field(stack_frame: &mut StackFrame, current_class_name: &str) -> Result<Field> {
+    let fieldref_constpool_index = stack_frame.extract_two_bytes() as u16;
+    let field_refs = stack_frame.field_refs();
+    if let Some(field) = field_refs.and_then(|found| found.get(fieldref_constpool_index)) {
+        return Ok(field);
+    }
+
+    let field = find_instance_field(current_class_name, fieldref_constpool_index)?;
+    if let Some(found) = field_refs {
+        found.note(fieldref_constpool_index, field);
+    }
+    Ok(field)
+}
+
+/// The instance field the constant at `fieldref_constpool_index` of the class
+/// `current_class_name` names: the one the class it names declares, or else the nearest class
+/// above that (JVMS §5.4.3.2). Its word is the same in the instances of every class below.
+fn find_instance_field(current_class_name: &str, fieldref_constpool_index: u16) -> Result<Field> {
+    let klass = CLASSES.get(current_class_name)?;
+    let (class_name, field_name, _) = klass
+        .constant_pool()
+        .get_full_field_info(fieldref_constpool_index)
+        .ok_or_else(|| {
+            Error::new_constant_pool(&format!(
+                "Error getting full field info by index {fieldref_constpool_index}"
+            ))
+        })?;
+    CLASSES
+        .get(&class_name)?
+        .layout()?
+        .field(&class_name, &field_name)
+        .ok_or_else(|| {
+            Error::new_execution(&format!(
+                "instance field {class_name}.{field_name} not found"
+            ))
+        })
 }
 
 fn get_field_info(
