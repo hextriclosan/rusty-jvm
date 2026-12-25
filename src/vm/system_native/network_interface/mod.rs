@@ -219,9 +219,10 @@ fn java_inet_address(address_ref: i32) -> Result<Option<JavaInetAddress>> {
                 HEAP.get_object_field_value(address_ref, INET6_ADDRESS, "holder6")?[0];
             let ipaddress_ref =
                 HEAP.get_object_field_value(holder6_ref, INET6_ADDRESS_HOLDER, "ipaddress")?[0];
-            let octets: [u8; 16] = HEAP.get_entire_array(ipaddress_ref)?.raw_data()[..16]
+            let octets: [u8; 16] = HEAP
+                .get_array_bytes(ipaddress_ref, 0, 16)?
                 .try_into()
-                .expect("a slice of 16 bytes");
+                .expect("16 bytes");
             let scope_id =
                 HEAP.get_object_field_value(holder6_ref, INET6_ADDRESS_HOLDER, "scope_id")?[0];
             JavaInetAddress::V6(Ipv6Addr::from(octets), scope_id as u32)

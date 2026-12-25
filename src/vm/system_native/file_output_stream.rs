@@ -62,12 +62,7 @@ pub(crate) fn write_bytes(
     let Some(mut file) = get_by_raw_id(obj_ref, FileOutputStream)? else {
         return Ok(());
     };
-    let array = HEAP.get_entire_array(bytes_ref)?;
-    let raw = array.get_entire_value();
-    let mut vec = Vec::with_capacity(raw.len());
-    for i in off..off + len {
-        vec.push(raw[i as usize][0] as i8 as u8);
-    }
+    let vec = HEAP.get_array_bytes(bytes_ref, off as usize, len as usize)?;
 
     if let Err(e) = safepoint::blocking(|| file.write_all(&vec)) {
         set_pending_io_exception(&e.to_string())?;

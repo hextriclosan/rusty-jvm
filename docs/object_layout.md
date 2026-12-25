@@ -18,7 +18,7 @@ graph LR
     HEAP --> ARR["an array<br/>Array"]
     OBJ --> BLOCK["a block of words<br/>header · field · field · …"]
     OBJ -.-> LAYOUT["the Layout of its class<br/>which field is in which word"]
-    ARR --> BYTES["its elements<br/>bytes"]
+    ARR --> BYTES["its elements<br/>in words"]
     ARR -.-> TYPE["the ArrayType of its type<br/>its name, the size of an element"]
 
     classDef own fill:#fde2e2,stroke:#c0392b,color:#000
@@ -247,10 +247,10 @@ their field and on no neighbour. The offsets of static fields are numbered apart
 
 ## 5. An array
 
-An array is its elements as bytes, and nothing else of its own (`Array` in
-`vm/heap/java_instance.rs`). What every array of its type has in common is kept once, in the
-`ArrayType`: the name of the type, how many bytes an element takes, whether the elements are
-references, and whether an element of two bytes has a sign.
+An array is its elements, one after the other, and how many bytes they take together (`Array`
+in `vm/heap/java_instance.rs`). What every array of its type has in common is kept once, in
+the `ArrayType`: the name of the type, how many bytes an element takes, whether the elements
+are references, and whether an element of two bytes has a sign.
 
 ```mermaid
 graph LR
@@ -264,12 +264,6 @@ graph LR
     class T1,T2 shared
 ```
 
-```text
- int[3]     ┌────────────┬────────────┬────────────┐
-            │ 4 bytes    │ 4 bytes    │ 4 bytes    │
-            └────────────┴────────────┴────────────┘
-```
-
 | Elements | Bytes each |
 |---|---:|
 | `boolean`, `byte` | 1 |
@@ -280,9 +274,80 @@ graph LR
 - **The types** of arrays of primitives are eight and known beforehand. Any other is noted
   the first time an array of it is made, and kept as long as the VM runs.
 - **The length is not kept**: it is the number of bytes by the size of an element.
-- **Elements are read** under the lock for reading of the array's part of the heap's map and
-  **written** under the lock for writing, which is also what makes a compare and swap of an
-  element atomic.
+
+### The elements
+
+The bytes of the elements are in words of 64 bits, like the fields of an instance, and the
+words are atomics. An element lies in them as it would in the memory of an array of C, in
+the byte order of the machine, so one of any size is where the machine reads and writes it
+at once.
+
+```text
+ byte       0   1   2   3   4   5   6   7   8   9   10  11  12  13  14  15
+          ├──────────── word 0 ───────────┼──────────── word 1 ───────────┤
+ byte[5]  │[0]│[1]│[2]│[3]│[4]│     ·     │
+ char[6]  │  [0]  │  [1]  │  [2]  │  [3]  │  [4]  │  [5]  │       ·       │
+ int[3]   │      [0]      │      [1]      │      [2]      │       ·       │
+ long[2]  │              [0]              │              [1]              │
+```
+
+The dot is what is left of the last word, which is nobody's. Each element is read and written
+by an atomic of its own size, a view of the same words:
+
+```mermaid
+graph LR
+    W["the words<br/>Box&lt;[AtomicU64]&gt;"]
+    W --> B["as AtomicU8<br/>boolean, byte"]
+    W --> S["as AtomicU16<br/>char, short"]
+    W --> I["as AtomicU32<br/>int, float, a reference"]
+    W --> L["as AtomicU64<br/>long, double"]
+
+    classDef own fill:#fde2e2,stroke:#c0392b,color:#000
+    class W own
+```
+
+- **No lock per element, and none for writing.** An access finds its array under the lock for
+  reading of one part of the heap's map, as an access to a field does (§4). The element is
+  an atomic: a write is one store, and a compare and swap one instruction.
+- **A thread that writes an element leaves its neighbours alone**, eight bytes of one word as
+  much as two longs (JLS §17.6), and no thread reads half of what another wrote, a `long` and
+  a `double` included.
+- **Ordered like `volatile`**, as the fields are (§4).
+
+### A value of another size
+
+`Unsafe` reads and writes the bytes of an array in sizes other than its elements have: a
+`long` out of a `byte[]` for a `ByteBuffer` or a view `VarHandle`, an `int` for a compare and
+swap of a `byte`.
+
+| The value lies | It is read and written |
+|---|---|
+| at a multiple of its size | at once, by the atomic of its size |
+| anywhere else | byte by byte: another thread may see half of it, as on the machine itself |
+
+A compare and swap is only for a value that lies at a multiple of its size, as it is on
+HotSpot.
+
+### Bytes by the lot
+
+Natives that want many bytes of an array take a copy of them, and put a copy back
+(`HEAP.get_array_bytes`, `set_array_bytes`): a file is read into a buffer of the VM's own
+and then into the array. No native holds on to an array while it works or waits, so a thread
+blocked in a read or a write keeps no other from the heap.
+
+```mermaid
+sequenceDiagram
+    participant N as FileInputStream.readBytes
+    participant F as the file
+    participant H as the heap
+
+    N->>F: read into a buffer of the VM's own, for as long as it takes
+    F-->>N: n bytes
+    N->>H: set_array_bytes(array, offset, the n bytes)
+```
+
+Whole elements are copied as elements are, each at once. Such a copy is not ordered like
+`volatile`: no program can ask for that of a copy.
 
 ## 6. What the collector reads
 

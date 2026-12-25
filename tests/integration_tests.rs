@@ -4429,6 +4429,29 @@ contended high-half additions: 2000
 }
 
 #[test]
+fn should_read_and_write_array_elements_from_several_threads() {
+    // The elements of an array are read and written with no lock, by any number of threads at
+    // once. A thread that counts in an element of its own leaves those next to it as they are,
+    // whatever their size: the bytes of one word take a thread each (JLS §17.6). An element two
+    // threads write is always what one of them wrote, a long and a double as much as a reference.
+    // Compared and swapped, an element loses no count, and a stack of links pushed on one loses no
+    // link. The bytes of an array are then read and written as values of another size, through a
+    // view and through a buffer, in either byte order, where a whole one lies and where none
+    // does. Output matches the reference JVM.
+    assert_success(
+        "samples.concurrency.arrayelements.ArrayElementsExample",
+        r#"each thread counted in an element of its own, of every type: true
+an element two threads write is always what one of them wrote: true
+counted by all threads in one element: 8000, 1f4000001f40, 64, 8000 links, and next to it: 00000nullnull
+a long where a whole one lies, a long where none does, an int: [1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 17, 18, 19, 20, 21, 22, 23, 24, 0, -66, -70, -2, -54]
+read back: 102030405060708 1112131415161718 cafebabe 5040302 1314
+through a buffer: [1, -64, 4, 0, 0, 0, 0, 0, 0, 127, -128, 17, 18, 19, 20, 21, 22, 23, 24, 0, 0, -64, 63, -54] -2.5 3fc00000 1617180000c03fca ca3fc00000181716
+moved within itself: [1, 2, 1, 2, 3, 4], and a copy filled: [1, -1, -1, 4, 5, 6]
+"#,
+    );
+}
+
+#[test]
 fn should_support_var_handle_access_modes() {
     assert_success(
         "samples.concurrency.varhandle.accessmodes.VarHandleAccessModesExample",

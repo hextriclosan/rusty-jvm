@@ -48,14 +48,13 @@ pub(crate) fn inflate_bytes_bytes(
     })?;
     let inflate_state = entry.value_mut();
 
-    let input = {
-        let input_array = HEAP.get_entire_raw_data(input_array_ref)?;
-        input_array[input_off as usize..(input_off + input_len) as usize].to_vec()
-    };
+    let input = HEAP.get_array_bytes(input_array_ref, input_off as usize, input_len as usize)?;
 
-    let mut output_array = HEAP.get_entire_raw_data_mut(output_array_ref)?;
-    let output = &mut output_array[output_off as usize..(output_off + output_len) as usize];
-    let stream_result = inflate(&mut inflate_state.0, &input, output, MZFlush::Sync);
+    // The output is made in a copy of what the array has there, and put back whole
+    let mut output =
+        HEAP.get_array_bytes(output_array_ref, output_off as usize, output_len as usize)?;
+    let stream_result = inflate(&mut inflate_state.0, &input, &mut output, MZFlush::Sync);
+    HEAP.set_array_bytes(output_array_ref, output_off as usize, &output)?;
 
     check_inflate_status(stream_result)
 }

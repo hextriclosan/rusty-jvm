@@ -23,19 +23,18 @@ static COMPACT_STRINGS: LazyLock<bool> = LazyLock::new(|| {
 pub(crate) fn get_utf8_string_by_ref(string_ref: i32) -> Result<String> {
     let (is_latin, array_ref) = get_raw_string_info(string_ref)?;
 
+    let bytes = HEAP.get_entire_array_bytes(array_ref)?;
     let result = if is_latin {
         // Each Latin-1 byte is the code point of its character
-        let guard = HEAP.get_entire_raw_data(array_ref)?;
-        guard.iter().map(|&byte| char::from(byte)).collect()
+        bytes.iter().map(|&byte| char::from(byte)).collect()
     } else {
-        let guard = HEAP.get_entire_raw_data(array_ref)?;
-        if guard.len() % 2 != 0 {
+        if bytes.len() % 2 != 0 {
             return Err(Error::new_native(&format!(
                 "Invalid UTF-16 string: uneven number of bytes {:?}",
-                guard
+                bytes
             )));
         }
-        let utf16 = guard
+        let utf16 = bytes
             .chunks_exact(2)
             .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
             .collect::<Vec<_>>();

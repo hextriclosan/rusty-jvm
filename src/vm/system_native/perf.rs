@@ -90,10 +90,7 @@ pub(crate) fn create_byte_array(
 
     let name = get_utf8_string_by_ref(name_ref)?;
 
-    let byte_array_data = {
-        let guard = HEAP.get_entire_raw_data(byte_arr_ref)?;
-        guard.to_vec()
-    };
+    let byte_array_data = HEAP.get_entire_array_bytes(byte_arr_ref)?;
     let (ptr, len) = match create_byte_array_in_perf_file(
         &name,
         variability as u8,

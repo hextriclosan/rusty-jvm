@@ -197,26 +197,21 @@ fn get_string_raw_data(string_ref: i32) -> Vec<jchar> {
         Ok(info) => info,
         Err(e) => panic!("Failed to get raw string info: {e}"),
     };
-    let raw_data = if is_latin {
-        let guard = match HEAP.get_entire_raw_data(array_ref) {
-            Ok(g) => g,
-            Err(e) => panic!("Failed to get string data: {e}"),
-        };
-        guard.iter().map(|x| *x as jchar).collect::<Vec<_>>()
+    let bytes = match HEAP.get_entire_array_bytes(array_ref) {
+        Ok(bytes) => bytes,
+        Err(e) => panic!("Failed to get string data: {e}"),
+    };
+    if is_latin {
+        bytes.iter().map(|x| *x as jchar).collect::<Vec<_>>()
     } else {
-        let guard = match HEAP.get_entire_raw_data(array_ref) {
-            Ok(g) => g,
-            Err(e) => panic!("Failed to get string data: {e}"),
-        };
-        if guard.len() % 2 != 0 {
+        if bytes.len() % 2 != 0 {
             panic!("Invalid UTF16 String data");
         }
-        guard
+        bytes
             .chunks_exact(2)
             .map(|chunk| u16::from_ne_bytes([chunk[0], chunk[1]]))
             .collect::<Vec<_>>()
-    };
-    raw_data
+    }
 }
 
 pub(super) fn release_string_chars(_env: *mut JNIEnv, str: jstring, chars: *const jchar) {
@@ -232,9 +227,8 @@ pub(super) fn release_string_chars(_env: *mut JNIEnv, str: jstring, chars: *cons
     let (is_latin, array_ref) = get_raw_string_info(string_ref)
         .unwrap_or_else(|_| panic!("Failed to get raw string info for string_ref={string_ref}"));
     let byte_len = HEAP
-        .get_entire_raw_data(array_ref)
-        .unwrap_or_else(|_| panic!("Failed to get string data for array_ref={array_ref}"))
-        .len();
+        .get_array_byte_len(array_ref)
+        .unwrap_or_else(|_| panic!("Failed to get string data for array_ref={array_ref}"));
     let len = if is_latin { byte_len } else { byte_len / 2 };
     unsafe {
         let _boxed: Box<_> =

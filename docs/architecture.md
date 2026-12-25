@@ -135,7 +135,7 @@ classDiagram
 
     class Array {
         -of: ArrayType of its type
-        -data: Vec~u8~
+        -words: its elements, one after the other
     }
 
     class ArrayType {
@@ -153,8 +153,9 @@ classDiagram
 
 An instance is a block of 64-bit words, a header and then a word for every field; which field
 is in which word is in the `Layout` of its class, once for all its instances. An array is its
-elements as bytes, and what its type says of them is in the `ArrayType`, once for all arrays
-of the type.
+elements in words of the same kind, and what its type says of them is in the `ArrayType`,
+once for all arrays of the type. Fields and elements are atomics: they are read, written and
+compared and swapped with no lock of their own.
 See [object_layout.md](object_layout.md) for the whole of it.
 
 Every object has a size in bytes, the one it would have on HotSpot, and the heap counts what its

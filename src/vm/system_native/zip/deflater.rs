@@ -49,14 +49,13 @@ pub(crate) fn deflate_bytes_bytes(
     })?;
     let comp = entry.value_mut();
 
-    let input = {
-        let input_array = HEAP.get_entire_raw_data(input_array_ref)?;
-        input_array[input_off as usize..(input_off + input_len) as usize].to_vec()
-    };
+    let input = HEAP.get_array_bytes(input_array_ref, input_off as usize, input_len as usize)?;
 
-    let mut output_array = HEAP.get_entire_raw_data_mut(output_array_ref)?;
-    let output = &mut output_array[output_off as usize..(output_off + output_len) as usize];
-    let stream_result = deflate(comp, &input, output, MZFlush::new(flush)?);
+    // The output is made in a copy of what the array has there, and put back whole
+    let mut output =
+        HEAP.get_array_bytes(output_array_ref, output_off as usize, output_len as usize)?;
+    let stream_result = deflate(comp, &input, &mut output, MZFlush::new(flush)?);
+    HEAP.set_array_bytes(output_array_ref, output_off as usize, &output)?;
 
     check_deflate_status(stream_result)
 }
