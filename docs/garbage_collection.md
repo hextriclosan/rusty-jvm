@@ -211,7 +211,7 @@ is left out. A program fills the heap about as fast as it does on HotSpot, and a
 suits it there suits it here.
 
 These bytes are **not the memory of the process**. The VM keeps an object in a block of its
-own and in a map ([object_layout.md](object_layout.md)): a small object takes some six times
+own and in a map ([object_layout.md](object_layout.md)): a small object takes some five times
 its size that way, an array of primitives little more than its size. `-Xmx` bounds the Java
 heap, not the process.
 
@@ -236,7 +236,7 @@ again as it keeps. A collection takes time in proportion to what is on the heap,
 spent collecting stays in proportion to what the program allocates, whether it keeps a
 megabyte or a gigabyte. Without an `-Xms` the heap starts low, where HotSpot starts with 1/64
 of the physical memory, because of what its objects really take: 8 MB of small objects are
-some 50 MB of the process.
+some 40 MB of the process.
 
 ### When a collection runs, and when there is no room
 
