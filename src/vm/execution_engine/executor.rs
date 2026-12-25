@@ -135,7 +135,7 @@ impl Executor {
                                                                              // `currentThread()` (and relies on `parent == this` to recognize the primordial thread).
         JavaThread::set_current_thread(thread_obj_ref);
         // Register the main thread so it can be unparked (e.g. LockSupport) by other threads.
-        threads::register_parker(thread_obj_ref, std::thread::current());
+        threads::register_parker(thread_obj_ref);
 
         let mut new_args = Vec::with_capacity(args.len() + 1);
         new_args.push(thread_obj_ref.into());

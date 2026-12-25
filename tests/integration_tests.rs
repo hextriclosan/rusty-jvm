@@ -4303,6 +4303,29 @@ Product (parallel): 362880
 }
 
 #[test]
+fn should_keep_the_permit_of_a_thread_until_it_parks() {
+    // Once a thread is unparked, its next LockSupport.park returns at once, however long after
+    // and whatever the thread did in between: the permit is the thread's own, and nothing else
+    // that makes the thread wait takes it. A thread sleeps after it was unparked, and is
+    // unparked while it sleeps; it is unparked three times, which is one permit; it is unparked
+    // as soon as it is started, well before it parks; it is interrupted in its sleep, which
+    // grants the permit as an unpark does. Eight threads are unparked and then run code no
+    // thread ran before, all at once, where each waits for another to make what the VM makes
+    // of a method once. Each probe is a parkNanos of ten seconds, which returns at once if the
+    // permit is there. Output matches the reference JVM.
+    assert_success(
+        "samples.concurrency.parkpermit.ParkPermitExample",
+        r#"unparked, then asleep for its time: true, and the permit is there after: true
+unparked while asleep, it slept its time: true, and the permit is there after: true
+unparked three times, the permit is there: true, and once only: true
+unparked as soon as it was started, the permit is there when it parks: true
+interrupted in its sleep: true, well before its time: true, with the permit granted: true, and once only: true
+unparked before they ran code no thread had run before, of 8 threads the permit is there for: 8 (264)
+"#,
+    );
+}
+
+#[test]
 fn should_support_fork_join_framework_slowtest() {
     // Exercises the ForkJoin framework (RecursiveTask/RecursiveAction/custom & common pools,
     // fork/join, invokeAll) and parallel streams, including nested parallelism and a stress loop
