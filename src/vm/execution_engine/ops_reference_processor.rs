@@ -25,11 +25,12 @@ use jdescriptor::MethodDescriptor;
 use std::sync::Arc;
 use tracing::trace;
 
-pub(crate) fn process(
-    code: u8,
-    current_class_name: &str,
-    stack_frames: &mut StackFrames,
-) -> Result<()> {
+pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
+    // Most of these instructions name what they work on by a constant of the class whose code
+    // the frame runs, and go on to change the frames: the name is shared with the frame, where
+    // a borrow of it would not do.
+    let class = last_frame_mut(stack_frames)?.shared_class_name();
+    let current_class_name: &str = &class;
     match code {
         GETSTATIC => {
             let stack_frame = last_frame_mut(stack_frames)?;
@@ -47,7 +48,7 @@ pub(crate) fn process(
             let klass = CLASSES.get(&fields_class_name)?;
             let field_info = klass
                 .field_info(&field_name)
-                .ok_or(Error::new_execution("Error getting field info"))?;
+                .ok_or_else(|| Error::new_execution("Error getting field info"))?;
             push_typed(
                 stack_frame,
                 field_info.type_descriptor(),
@@ -74,7 +75,7 @@ pub(crate) fn process(
             let klass = CLASSES.get(&fields_class_name)?;
             let field_info = klass
                 .field_info(&field_name)
-                .ok_or(Error::new_execution("Error getting field info"))?;
+                .ok_or_else(|| Error::new_execution("Error getting field info"))?;
             let len = get_length(field_info.type_descriptor())?;
 
             StaticInit::initialize(&fields_class_name)?;
@@ -92,7 +93,7 @@ pub(crate) fn process(
         GETFIELD => {
             let (field, objectref) = {
                 let stack_frame = last_frame_mut(stack_frames)?;
-                let field = instance_field(stack_frame, current_class_name)?;
+                let field = instance_field(stack_frame)?;
                 let objectref: i32 = stack_frame.pop();
                 (field, objectref)
             };
@@ -115,7 +116,7 @@ pub(crate) fn process(
         PUTFIELD => {
             let (field, value, objectref) = {
                 let stack_frame = last_frame_mut(stack_frames)?;
-                let field = instance_field(stack_frame, current_class_name)?;
+                let field = instance_field(stack_frame)?;
                 let value = match field.kind {
                     Kind::Wide => stack_frame.pop::<i64>() as u64,
                     Kind::Narrow | Kind::Reference => stack_frame.pop::<i32>() as u32 as u64,
@@ -600,14 +601,14 @@ where
 /// of any instruction of the class that means it ([`FieldRefs`]).
 ///
 /// [`FieldRefs`]: crate::vm::method_area::field_refs::FieldRefs
-fn instance_field(stack_frame: &mut StackFrame, current_class_name: &str) -> Result<Field> {
+fn instance_field(stack_frame: &mut StackFrame) -> Result<Field> {
     let fieldref_constpool_index = stack_frame.extract_two_bytes() as u16;
     let field_refs = stack_frame.field_refs();
     if let Some(field) = field_refs.and_then(|found| found.get(fieldref_constpool_index)) {
         return Ok(field);
     }
 
-    let field = find_instance_field(current_class_name, fieldref_constpool_index)?;
+    let field = find_instance_field(stack_frame.current_class_name(), fieldref_constpool_index)?;
     if let Some(found) = field_refs {
         found.note(fieldref_constpool_index, field);
     }

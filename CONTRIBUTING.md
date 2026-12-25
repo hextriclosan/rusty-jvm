@@ -46,8 +46,9 @@ The test suite is an integration test that compiles a set of small Java programs
 and runs them through the VM, comparing stdout with expected output.
 
 ```sh
-# Run all tests (fastest with nextest)
-cargo nextest run --workspace
+# Run all tests (fastest with nextest, and on a release build, which is how CI runs them:
+# they take seven times as long on a debug one)
+cargo nextest run --workspace --release
 
 # Run a specific test by name
 cargo nextest run should_print_hello_world

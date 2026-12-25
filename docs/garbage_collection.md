@@ -401,8 +401,8 @@ RUSTY_JVM_TEST_VM_OPTIONS=-XX:+GCStressAtSafepoints \
   cargo nextest run --workspace --release --profile gc-stress
 ```
 
-It is a release build because a debug one takes about an hour for it, and a release one about
-ten minutes. A VM that holds a lock across a collection never finishes, so the `gc-stress`
+It is a release build, as CI's runs of the suite all are: on a debug one the suite takes seven
+times as long. A VM that holds a lock across a collection never finishes, so the `gc-stress`
 profile of the test runner kills a VM that is still running after an hour, reports the test as
 timed out, and goes on with the others. CI runs the suite this way in the
 `build-and-test (GC stress)` job, on the daily schedule and when the workflow is started by

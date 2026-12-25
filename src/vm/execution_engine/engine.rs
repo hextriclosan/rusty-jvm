@@ -121,31 +121,31 @@ impl Engine {
             // a handler entered here, a native that came back, an `invokedynamic` resolved on the
             // side). Left behind, that site would locate an exception this instruction raises
             // itself at the earlier call, and so at the wrong handler and line.
-            {
+            //
+            // Nothing here is made for an instruction that it may not need: this runs for every
+            // one of them. The error is made only if there is no frame, and the class and the
+            // line of the span are looked up only if somebody traces at its level, which is
+            // when a span works out what it is given.
+            let (code, span) = {
                 let frame = stack_frames
                     .last_mut()
-                    .ok_or(Error::new_execution("Error getting stack frame"))?;
+                    .ok_or_else(|| Error::new_execution("Error getting stack frame"))?;
                 let pc = frame.pc();
                 frame.set_bci(pc);
                 frame.reset_ex_pc();
-            }
-            let (class, code, pc, line_numbers) = {
-                let frame = stack_frames
-                    .last()
-                    .ok_or(Error::new_execution("Error getting stack frame"))?;
-                (
-                    frame.current_class_name().to_string(),
-                    frame.get_bytecode_byte(),
-                    frame.pc(),
-                    frame.line_numbers(),
-                )
+                let span = span!(
+                    Level::TRACE,
+                    "",
+                    "{}:{}",
+                    frame.current_class_name(),
+                    StackFramesUtil::extract_line_number(frame.line_numbers(), pc)
+                );
+                (frame.get_bytecode_byte(), span)
             };
-            let instruction_line_num = StackFramesUtil::extract_line_number(line_numbers, pc);
-            let span = span!(Level::TRACE, "", "{class}:{instruction_line_num}");
             let _entered = span.enter();
 
             let outcome = match code {
-                0u8..=20u8 => ops_constant_processor::process(code, &class, stack_frames),
+                0u8..=20u8 => ops_constant_processor::process(code, stack_frames),
                 21u8..=53u8 => ops_load_processor::process(code, stack_frames),
                 54u8..=86u8 => ops_store_processor::process(code, stack_frames),
                 87u8..=95u8 => ops_stack_processor::process(code, stack_frames),
@@ -154,8 +154,8 @@ impl Engine {
                 148u8..=166u8 => ops_comparison_processor::process(code, stack_frames),
                 167u8..=177u8 => ops_control_processor::process(code, stack_frames)
                     .map(|value| last_value = value),
-                178u8..=195u8 => ops_reference_processor::process(code, &class, stack_frames),
-                196u8..=201u8 => ops_extended_processor::process(code, &class, stack_frames),
+                178u8..=195u8 => ops_reference_processor::process(code, stack_frames),
+                196u8..=201u8 => ops_extended_processor::process(code, stack_frames),
                 _ => unreachable!("{}", format! {"xxx = {}", code}),
             };
             if let Err(error) = outcome {

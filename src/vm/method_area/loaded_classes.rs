@@ -61,6 +61,14 @@ impl LoadedClasses {
 
     /// Gets class by name, loading it if necessary
     pub fn get(&self, fully_qualified_class_name: &str) -> Result<Arc<JavaClass>> {
+        // A class is asked for all the time, and is there every time but the first: nothing is
+        // made for it then, where `get_full` makes a copy of its name.
+        let loaded = self
+            .loaded_classes
+            .get(undecorate(fully_qualified_class_name));
+        if let Some(entry) = loaded {
+            return Ok(Arc::clone(&entry.value().klass));
+        }
         self.get_full(fully_qualified_class_name)
             .map(|(_id, _key, klass)| klass)
     }
