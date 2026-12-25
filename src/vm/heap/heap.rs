@@ -480,7 +480,8 @@ impl Heap {
         self.data.get(reference).map(|entry| inspect(entry.value()))
     }
 
-    /// One past the largest reference given out so far: references only grow.
+    /// One past the largest reference given out so far. It is as large as the heap ever had
+    /// objects at a time, as long as the references of the dead are [used again](Self::reuse).
     pub(crate) fn next_reference(&self) -> i32 {
         self.data.next_key()
     }
@@ -490,10 +491,19 @@ impl Heap {
         self.data.len()
     }
 
-    /// Takes every object off the heap that `is_live` does not vouch for. Its reference is never
-    /// given to another object, so whoever still had it would find nothing rather than a stranger.
-    pub(crate) fn sweep(&self, is_live: impl FnMut(i32) -> bool) {
-        self.data.retain(is_live);
+    /// Takes every object off the heap that `is_live` does not vouch for, and returns their
+    /// references. None of them is given to another object, so whoever still has one finds
+    /// nothing rather than a stranger, unless they are handed to [`reuse`](Self::reuse).
+    pub(crate) fn sweep(&self, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
+        self.data.retain(is_live)
+    }
+
+    /// Gives `references`, those of objects a [`sweep`](Self::sweep) took off the heap, to the
+    /// objects to come: each goes to one of them, before a reference is made that no object had
+    /// yet. Whoever still has one of them finds a stranger from then on, so nothing may know a
+    /// dead object by its reference anymore.
+    pub(crate) fn reuse(&self, references: Vec<i32>) {
+        self.data.reuse(references);
     }
 
     /// The interned strings. Each stays for good: nothing tells whether it will be asked for
@@ -613,7 +623,8 @@ mod tests {
         heap.create_array("[B", 100);
         assert!(heap.is_overfull());
 
-        heap.sweep(|reference| reference == kept);
+        let dead = heap.sweep(|reference| reference == kept);
+        assert_eq!(dead.len(), 1);
         heap.settle(120, 400);
         assert_eq!(heap.used(), 120);
         assert_eq!(heap.capacity(), 400);
@@ -624,5 +635,45 @@ mod tests {
         assert!(!heap.is_overfull());
         heap.create_array("[B", 0);
         assert!(heap.is_overfull());
+    }
+
+    #[test]
+    fn should_leave_the_reference_of_a_dead_object_unused() {
+        let heap = Heap::default();
+        let kept = heap.create_array("[B", 1);
+        let dropped = heap.create_array("[B", 2);
+
+        assert_eq!(heap.sweep(|reference| reference == kept), vec![dropped]);
+
+        let new = heap.create_array("[B", 3);
+        assert!(new > dropped);
+        assert!(heap.get_array_len(dropped).is_err());
+        assert_eq!(heap.next_reference(), new + 1);
+    }
+
+    #[test]
+    fn should_give_the_references_of_dead_objects_to_the_ones_to_come() {
+        let heap = Heap::default();
+        let kept = heap.create_array("[B", 1);
+        let dropped = [heap.create_array("[B", 2), heap.create_array("[I", 3)];
+        let next = heap.next_reference();
+
+        let mut dead = heap.sweep(|reference| reference == kept);
+        dead.sort();
+        assert_eq!(dead, dropped);
+        heap.reuse(dead);
+
+        // two objects take the references of the two that are gone, and are what they are
+        let first = heap.create_array("[J", 4);
+        let second = heap.create_array("[Ljava/lang/Object;", 5);
+        assert!(dropped.contains(&first) && dropped.contains(&second) && first != second);
+        assert_eq!(heap.get_instance_name(first).unwrap(), "[J");
+        assert_eq!(heap.get_array_len(second).unwrap(), 5);
+        assert_eq!(heap.get_array_len(kept).unwrap(), 1);
+        assert_eq!(heap.next_reference(), next);
+
+        // with none left to be used again, a reference is made
+        assert_eq!(heap.create_array("[B", 6), next);
+        assert_eq!(heap.object_count(), 4);
     }
 }

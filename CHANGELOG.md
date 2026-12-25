@@ -15,6 +15,7 @@
 * An object takes a quarter to a tenth of the memory it took: the fields of an instance are kept in one block of words, and their names once per class. Writing a field and comparing and swapping one take no lock
 * An array no longer carries the name of its type: every object is some 25 bytes smaller for it, and a small array some 45
 * Reading and writing a field of an object is four times as fast: `getfield` and `putfield` find their field by name the first time they run, and keep the place for every time after
+* A program may make any number of objects in its life: the number the VM knows an object by goes to a new object once the object is collected. A number was never used twice before, and there are two billion of them
 * An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 

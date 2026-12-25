@@ -6,8 +6,11 @@
 //! find is garbage, and is taken off the heap in one sweep.
 //!
 //! Nothing ever moves: an object keeps its reference, the key the heap holds it under, for as
-//! long as it lives, and the reference of a dead object is never given to another one. A reference
-//! that outlives its object by a VM bug therefore finds nothing, not a stranger.
+//! long as it lives. The reference of a dead object goes to one made later, so that references
+//! do not run out, and the marks of a collection are as many as the heap ever had objects at a
+//! time. A reference that outlives its object by a VM bug then finds a stranger, sooner or
+//! later. Under [`stress`], which is there to find such bugs, no reference is given out twice,
+//! and it finds nothing.
 //!
 //! # When it runs
 //!
@@ -253,9 +256,14 @@ fn collect_stopped(
     references::hand_to_finalizer(&to_finalize)?;
 
     // Nothing was taken off up to here, and nothing from here on can fail.
-    HEAP.sweep(|reference| marks.has(reference));
+    let dead = HEAP.sweep(|reference| marks.has(reference));
     monitor::forget_monitors(|reference| marks.has(reference));
     handles::clear_weak_globals(|reference| marks.has(reference));
+    // Nothing knows a dead object by its reference anymore, and the objects to come may have
+    // them. Not under stress, where a reference that outlived its object is to find nothing.
+    if !stress() {
+        HEAP.reuse(dead);
+    }
     let capacity = room::capacity_for(used, needed);
     HEAP.settle(used, capacity);
 

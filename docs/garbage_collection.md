@@ -19,21 +19,59 @@ The collector (`vm/gc/mod.rs`) is a **precise, non-moving, stop-the-world mark a
   stopped where it is, and is not waited for.
 - **Mark.** It starts from the *roots*, the objects something outside the heap refers to (§2),
   follows every reference from there, and marks each object it finds in a bitmap with one bit
-  per reference ever given out.
+  per reference number there is.
 - **Sweep.** Whatever was not marked is taken off the heap in one pass. The monitors of dead
-  objects go with them, and weak global JNI references to them now refer to null.
+  objects go with them, and weak global JNI references to them now refer to null. The numbers
+  the dead were known by go to the objects to come (below).
 - **Precise.** It follows a value only if it knows it to be a reference: a frame slot the
   interpreter tagged, a field or an array element of a reference type. An `int` that happens to
   equal a reference keeps nothing alive.
 - **Non-moving.** An object keeps its reference, the `i32` key the heap holds it under, for as
-  long as it lives, so nothing has to be updated when others die. The reference of a dead
-  object is never given to another one: a reference that outlives its object by a VM bug finds
-  nothing, not a stranger.
+  long as it lives, so nothing has to be updated when others die.
 
 A collection fails **before it has taken anything off the heap** if a reference leads to no
 object. That is a VM bug — an object given up too early before, or something taken for a
 reference that is none — and nothing can be trusted to be garbage then. The error names the
 reference and what held it.
+
+### Reference numbers
+
+A reference is a number of 31 bits, and there are no more of them than that. So the number of
+an object the sweep took off the heap is used again: it goes to an object made later, before
+a number is made that no object had yet (`Heap::reuse`).
+
+```mermaid
+graph LR
+    FRESH(["never given out"]) -->|"an object is made,<br/>and no number is spare"| USED["the reference<br/>of an object"]
+    USED -->|"its object is swept"| SPARE["spare"]
+    SPARE -->|"an object is made"| USED
+    USED -.->|"its object is swept under<br/>GCStressAtSafepoints"| RETIRED(["never given out again"])
+
+    classDef live fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef idle fill:#fff3cd,stroke:#b7950b,color:#000
+    classDef gone fill:#fde2e2,stroke:#c0392b,color:#000
+    class USED live
+    class SPARE,FRESH idle
+    class RETIRED gone
+```
+
+- **A program may make any number of objects in its life.** What is bounded is how many there
+  are at a time: two billion, which the heap has no room for below 32 GB.
+- **The marks are as many as the heap ever had objects at a time**, not as many as the program
+  ever made.
+- **Nothing may know a dead object by its number**, or it would take the next object with that
+  number for it. The collector sees to that before it hands the numbers over: the monitor of
+  a dead object is forgotten, and the weak global references and the reference objects that
+  refer to it are cleared (§3). Whatever else holds a reference is a root or an object that
+  was reached, and what it refers to is not dead. The slot of a local its method no longer
+  holds (§2) does keep the number, where the method cannot get at it.
+- **An identity hash code is made of the number**, so a new object may have the hash code a
+  collected one had. Two objects that are there at the same time never have the same number.
+
+A reference the VM holds past its object, by a bug, finds another object once the number is
+used again, and the program goes wrong somewhere else, much later. That is what
+`-XX:+GCStressAtSafepoints` is there to find (§7), and with it no number is given out twice:
+such a reference finds nothing, and the VM fails where it is used.
 
 ## 2. Roots
 
@@ -344,6 +382,10 @@ held across a safepoint without being rooted then meets a collection at the firs
 the program fails right there — with an object that is no longer on the heap, or with the
 collector's own report of a reference that leads nowhere — instead of once in a blue moon.
 
+For the same end, the number of a collected object is not given to another one under the
+option (§1). The reference that was held too long keeps leading nowhere, however many objects
+are made after. A run with the option can therefore make two billion objects and no more.
+
 A program must behave the same with the option as without it. It runs a few times slower.
 
 The whole test suite runs under it when the `RUSTY_JVM_TEST_VM_OPTIONS` environment variable
@@ -440,6 +482,13 @@ shapes, and tells whether a collection takes it: declared in a loop, a branch, a
 block or a try block, a parameter, set to null, in a slot another variable takes, in the
 frame of a caller and of a thread that waits.
 
+`GcReferenceNumbersExample` makes and drops objects in ten rounds with a collection after
+each, so that the numbers of what it dropped go round (§1), and looks at what it kept: the
+fields, the hash codes, the places in an `IdentityHashMap`. The weak references to what it
+dropped find nothing, the monitors of new objects are free, and new threads are unparked by
+their own objects. That the numbers do go round it tells by the hash codes of new objects,
+which are those of collected ones, and are not under `-XX:+GCStressAtSafepoints`.
+
 `GcResourcesExample` leaves files open, mapped buffers mapped and native memory taken, drops
 the objects, and counts the files the process has open until they are closed again.
 
@@ -459,5 +508,3 @@ tested nothing.
   earliest, and never refused (§4).
 - **A bound on the memory of the process.** `-Xmx` bounds the heap in the sizes its objects
   have on HotSpot (§4), which is several times less than they take here.
-- **Reuse of references.** A reference is 31 bits and never given out twice, so a program
-  can make about two billion objects in its lifetime.
