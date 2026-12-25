@@ -8,12 +8,12 @@
 
 A reference is a number: an `i32`, zero for null. An object has its number for as long as it
 lives, and the number of a collected object goes to one made later
-([garbage_collection.md](garbage_collection.md) §1). The heap is a map from that number to
-what it refers to (`vm/heap/heap.rs`).
+([garbage_collection.md](garbage_collection.md) §1). The heap has a table with a slot for
+every number, and the slot has where the object is (`vm/heap/heap.rs`, `vm/heap/table.rs`).
 
 ```mermaid
 graph LR
-    REF["reference<br/>i32"] --> HEAP["the heap<br/>DashMap&lt;i32, HeapValue&gt;"]
+    REF["reference<br/>i32"] --> HEAP["the table<br/>a slot for every reference"]
     HEAP --> OBJ["an instance<br/>JavaInstance"]
     HEAP --> ARR["an array<br/>Array"]
     OBJ --> BLOCK["a block of words<br/>header · field · field · …"]
@@ -28,6 +28,44 @@ graph LR
 ```
 
 Red is there once for every object, green once for every class or type of array.
+
+### The table
+
+A reference is not looked up, it is counted off: the slot of reference *n* is the *n*th of
+the table. Nothing is hashed and nothing is locked on the way from a reference to its object.
+
+```text
+ reference 2 097 155  =  2 × 1 048 576 + 3
+
+  chunks            chunk 2
+ ┌───────┐         ┌───────┬───────┬───────┬───────┬─────
+ │   0   │────▶    │   0   │   1   │   2   │   3  ─┼───▶ the object
+ ├───────┤         └───────┴───────┴───────┴───────┴─────
+ │   1   │────▶
+ ├───────┤
+ │   2   │────▶
+ ├───────┤
+ │   3   │  not made yet
+```
+
+- **The slots are in chunks of a million**, which are made as the references get to them and
+  then stay where they are for good: a slot never moves, and neither does an object.
+- **A chunk is zeroed memory**, of which the system gives the pages as slots in them are
+  filled. The table takes eight bytes for every reference that was ever given out, and
+  nothing for the two billion there could be.
+- **A slot is a pointer to the object, or null.** A reference that was never given out, or
+  whose object was collected, finds null there, which the heap's functions make an error of.
+
+| | Who, and when | How |
+|---|---|---|
+| finding an object | any thread, at any time | two loads: the chunk, then the slot |
+| putting one in | any thread, at any time | a number that is spare, or a new one; then one store |
+| taking the dead off | the collector, with the world stopped | each slot the marks do not vouch for is emptied, and its object freed |
+
+Only the last frees anything, and nothing looks whether a thread is reading what is freed.
+What makes that right is that no thread is: the world is stopped, and no function of the
+heap lends out an object for longer than it runs
+([garbage_collection.md](garbage_collection.md) §6).
 
 ## 2. An instance
 
@@ -223,10 +261,9 @@ narrow field or a reference, two for a `long` or a `double`, the upper one first
 
 ### Either way
 
-- **No lock per field, and none for writing.** Every access finds its object under the lock
-  for reading of one part of the heap's map, which any number of threads hold at once. The
-  field itself is an atomic word: a write is one store, and a compare and swap one
-  instruction.
+- **No lock.** An access finds its object by counting off its slot in the table (§1). The
+  field itself is an atomic word: a read is one load, a write one store, and a compare and
+  swap one instruction.
 - **Ordered like `volatile`.** Every read and write of a field is ordered as strictly as that
   of a `volatile` one has to be (JLS §17.4.5). The interpreter does not tell the two kinds of
   field apart.
@@ -306,9 +343,8 @@ graph LR
     class W own
 ```
 
-- **No lock per element, and none for writing.** An access finds its array under the lock for
-  reading of one part of the heap's map, as an access to a field does (§4). The element is
-  an atomic: a write is one store, and a compare and swap one instruction.
+- **No lock.** An access finds its array as an access to a field finds its object (§4), and
+  the element is an atomic: a write is one store, and a compare and swap one instruction.
 - **A thread that writes an element leaves its neighbours alone**, eight bytes of one word as
   much as two longs (JLS §17.6), and no thread reads half of what another wrote, a `long` and
   a `double` included.
@@ -367,44 +403,51 @@ its fields at their Java sizes, rounded up to 8 (`vm/heap/object_size.rs`). This
 `-Xmx`, `Runtime.totalMemory()` and the collector's log count, so that an `-Xmx` means here
 what it means there. It is kept in the layout and has nothing to do with the block.
 
-**Of the process**, it takes its block and its entry in the heap's map. Measured on a release
-build: 200 000 objects of one shape, all kept, and the peak memory of the process against
-that of the same program keeping none.
+**Of the process**, it takes its block, a value that says what it is and where its block is,
+and its slot in the table (§1). Measured on a release build: 200 000 objects of one shape, all
+kept, with no collection on the way, and the memory of the process against that of the same
+program keeping none.
 
 | An object of | Java heap | Process | |
 |---|---:|---:|:---|
-| `new Object()` | 16 B | 106 B | `████▏` |
-| two `int` fields | 24 B | 121 B | `████▊` |
-| three references and an `int` | 32 B | 140 B | `█████▌` |
-| six fields, over three classes | 40 B | 174 B | `██████▉` |
-| twelve fields | 80 B | 232 B | `█████████▎` |
-| an `Integer` | 16 B | 108 B | `████▎` |
-| a short `String`, with its `byte[]` | 49 B | 229 B | `█████████▏` |
-| an `ArrayList` of three `Integer`s | 128 B | 636 B | `█████████████████████████▍` |
-| `new byte[16]` | 32 B | 105 B | `████▏` |
-| `new int[16]` | 80 B | 179 B | `███████▏` |
-| `new Object[16]` | 80 B | 181 B | `███████▏` |
-| `new byte[1024]` | 1 040 B | 1 119 B | `████████████████████████████████████████████▊` |
+| `new Object()` | 16 B | 59 B | `██▍` |
+| two `int` fields | 24 B | 75 B | `███` |
+| three references and an `int` | 32 B | 91 B | `███▋` |
+| six fields, over three classes | 40 B | 108 B | `████▍` |
+| twelve fields | 80 B | 155 B | `██████▎` |
+| an `Integer` | 16 B | 59 B | `██▍` |
+| a short `String`, with its `byte[]` | 49 B | 148 B | `█████▉` |
+| an `ArrayList` of three `Integer`s | 128 B | 331 B | `█████████████▎` |
+| `new byte[16]` | 32 B | 59 B | `██▍` |
+| `new int[16]` | 80 B | 107 B | `████▎` |
+| `new Object[16]` | 80 B | 107 B | `████▎` |
+| `new byte[1024]` | 1 040 B | 1 071 B | `██████████████████████████████████████████▉` |
 
-A block is 25 B of the process. Where the 121 B of an object with two `int` fields are:
+Where the 75 B of an object with two `int` fields are:
 
 ```text
- the entry in the heap's map   ████████████████████████████████▌  about 80 B
- the block: header, x, y       █████████▌                         24 B
- what the allocator keeps      ██████▊                            the rest
+ its slot in the table           ███▎           8 B
+ what it is, where its block is  ████████████▊  32 B
+ the block: header, x, y         █████████▋     24 B
+ what the allocator keeps        ███▎           8 B
+ the reference that keeps it     █▋             4 B, in the array of the measurement
 ```
 
-An entry is 40 B: the reference, and room for an instance or an array, which take 24 B and
-32 B. The table the entries are in is between half and seven eighths full, so an entry comes
-to twice its size at worst.
+- **The slot** is a pointer, for every reference that was ever given out (§1).
+- **What it is** is the same 32 B for an instance and an array: which of the two, the layout
+  of the class or the type of the array, and where the words are and how many.
+- **The block** is the words, and the allocator rounds it up to a multiple of 16 B.
+
+While the heap is collected, the collector keeps a list of the objects it has found and not
+yet followed, 24 B for each. An array of 200 000 references puts as many on it at once.
 
 ## 8. What is not there yet
 
 - **A static field found once.** `getstatic` and `putstatic` still find their field by the
   names of its class and of itself each time they run, as `getfield` and `putfield` did.
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
-- **A table in place of the map.** The heap finds an object by hashing its number and
-  locking a part of a map. A table indexed by the number would need neither, and generated
-  code could get from a reference to its block with one load.
+- **An object in one block.** What a slot points to says what the object is, an instance or
+  an array, and where its words are: two loads more to a field. Generated code would want the
+  words right there, and the length of an array in front of its elements.
 - **Static fields in a block.** Each static field is a value of its own with a lock, as the
   fields of instances were.

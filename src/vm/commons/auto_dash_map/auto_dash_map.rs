@@ -1,4 +1,4 @@
-use dashmap::mapref::one::{Ref, RefMut};
+use dashmap::mapref::one::RefMut;
 use std::hash::Hash;
 
 /// A thread-safe map that automatically assigns keys to inserted values.
@@ -15,10 +15,6 @@ pub trait AutoDashMap<V> {
     /// Inserts a value with the next auto-increment key.
     /// Returns the key that was used.
     fn insert_auto(&self, value: V) -> Self::Key;
-
-    /// Gets a reference to the value associated with the given key.
-    /// Returns `None` if the key does not exist.
-    fn get(&self, key: Self::Key) -> Option<Ref<'_, Self::Key, V>>;
 
     /// Gets a mutable reference to the value associated with the given key.
     /// Returns `None` if the key does not exist.

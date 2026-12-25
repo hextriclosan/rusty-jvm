@@ -9,13 +9,13 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::layout::{Field, Kind, Layout};
 use crate::vm::heap::object_size;
+use crate::vm::heap::zeroed;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use dashmap::DashMap;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use std::alloc;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -376,25 +376,6 @@ impl_atom!(AtomicU16, u16);
 impl_atom!(AtomicU32, u32);
 impl_atom!(AtomicU64, u64);
 
-/// `count` words that hold zero, in memory the allocator hands out zeroed: an array of any
-/// length is made without a write to its words, and takes its memory as it is written to.
-fn zeroed_words(count: usize) -> Box<[AtomicU64]> {
-    if count == 0 {
-        return Box::default();
-    }
-    let layout = alloc::Layout::array::<AtomicU64>(count).expect("an array too large for memory");
-    // SAFETY: `layout` is not of size zero. The memory is that of `count` atomics by its layout,
-    // and an atomic integer whose bits are all zero is one that holds zero. The box frees it
-    // with the allocator and the layout it was allocated with.
-    unsafe {
-        let words = alloc::alloc_zeroed(layout).cast::<AtomicU64>();
-        if words.is_null() {
-            alloc::handle_alloc_error(layout);
-        }
-        Box::from_raw(std::ptr::slice_from_raw_parts_mut(words, count))
-    }
-}
-
 /// What all the arrays of one type have in common. There is one for each type an array was ever
 /// made of, and it lives as long as the VM does.
 #[derive(Debug)]
@@ -491,7 +472,9 @@ impl Array {
         Self {
             of,
             bytes,
-            words: zeroed_words(bytes.div_ceil(size_of::<AtomicU64>())),
+            // of memory the allocator hands out zeroed: an array of any length is made
+            // without a write to its words, and takes its memory as it is written to
+            words: zeroed::slice(bytes.div_ceil(size_of::<AtomicU64>())),
         }
     }
 

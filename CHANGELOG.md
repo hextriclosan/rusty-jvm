@@ -18,6 +18,7 @@
 * A program may make any number of objects in its life: the number the VM knows an object by goes to a new object once the object is collected. A number was never used twice before, and there are two billion of them
 * The elements of an array are written with no lock, and compared and swapped in one instruction, as the fields of an object are. A thread blocked reading a file into an array or writing one out of it holds nothing of the heap meanwhile
 * A thread that was unparked is woken by it: the permit of `LockSupport` is the thread's own, where a `Thread.sleep` or the VM's own waiting could take it and leave the thread parked for good, a pool of threads with it
+* An object is found by its reference with no lock and nothing hashed: the heap keeps its objects in a table with a slot for every reference. An object takes some 20 bytes less of the process for it, and the memory of the process no longer peaks as the heap grows
 * An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 

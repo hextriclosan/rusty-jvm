@@ -1,11 +1,10 @@
 use crate::bail_thrown;
-use crate::vm::commons::auto_dash_map::auto_dash_map::AutoDashMap;
-use crate::vm::commons::auto_dash_map::auto_dash_map_i32::AutoDashMapI32;
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
 use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
+use crate::vm::heap::table::Table;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
 use dashmap::DashMap;
@@ -17,9 +16,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) static HEAP: LazyLock<Heap> = LazyLock::new(Heap::default);
 
+/// The heap: the objects a program made, each known by its reference.
+///
+/// Everything here that reads or writes an object does so without a lock: the object is found
+/// by its reference in a [`Table`], and its fields and elements are atomics. A function of the
+/// heap has an object in hand only while it runs, and returns copies of what it read.
 #[derive(Debug, Serialize)]
 pub(crate) struct Heap {
-    data: AutoDashMapI32<HeapValue>,
+    /// The objects, each in the slot its reference is the number of.
+    objects: Table<HeapValue>,
     ref_by_stringvalue: DashMap<String, i32>,
     /// What the objects on the heap take of it, in bytes ([`HeapValue::size`]).
     used: AtomicU64,
@@ -33,7 +38,7 @@ pub(crate) struct Heap {
 impl Default for Heap {
     fn default() -> Self {
         Self {
-            data: AutoDashMapI32::new(1), // start from 1 to avoid 0 as a valid reference
+            objects: Table::default(),
             ref_by_stringvalue: DashMap::new(),
             used: AtomicU64::new(0),
             capacity: AtomicU64::new(u64::MAX),
@@ -54,7 +59,7 @@ impl Heap {
     /// past it, the heap is [overfull](Self::is_overfull) until it is collected.
     fn place(&self, value: HeapValue) -> i32 {
         let size = value.size();
-        let reference = self.data.insert_auto(value);
+        let reference = self.objects.insert(value);
         let used = self.used.fetch_add(size, Ordering::Relaxed) + size;
         if used > self.capacity.load(Ordering::Relaxed) {
             self.overfull.store(true, Ordering::Relaxed);
@@ -115,9 +120,9 @@ impl Heap {
             ))); // throw an appropriate exception here
         }
 
-        self.data.get(objectref)
-            .and_then(|entry| {
-                match entry.value() {
+        self.objects.get(objectref)
+            .and_then(|object| {
+                match object {
                     Object(instance) => {
                         instance.set_field_value(class_name, field_name_type, value.clone()).ok()?;
                         Some(())
@@ -131,9 +136,9 @@ impl Heap {
     /// What the word `word` of the instance `objectref` refers to holds: a field, for an
     /// instruction that knows which one is there ([`JavaInstance::load`]).
     pub(crate) fn get_object_field_word(&self, objectref: i32, word: usize) -> Result<u64> {
-        self.data
+        self.objects
             .get(objectref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Object(instance) => instance.load(word),
                 _ => None,
             })
@@ -152,9 +157,9 @@ impl Heap {
         word: usize,
         value: u64,
     ) -> Result<()> {
-        self.data
+        self.objects
             .get(objectref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Object(instance) => instance.store(word, value),
                 _ => None,
             })
@@ -184,9 +189,9 @@ impl Heap {
             )));
         }
 
-        self.data
+        self.objects
             .get(objectref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Object(instance) => instance
                     .compare_and_exchange(class_name, field_name_type, expected, new)
                     .ok(),
@@ -209,9 +214,9 @@ impl Heap {
         expected: &[i32],
         new: &[i32],
     ) -> Result<(Vec<i32>, bool)> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => arr
                     .compare_and_exchange_by_raw_offset(offset, size, expected, new)
                     .ok(),
@@ -232,9 +237,9 @@ impl Heap {
             ))); // throw an appropriate exception here
         }
 
-        self.data.get(objectref)
-            .and_then(|entry| {
-                match entry.value() {
+        self.objects.get(objectref)
+            .and_then(|object| {
+                match object {
                     Object(java_instance) => {
                         let ret = java_instance.get_field_value(class_name, field_name_type).ok()?;
                         Some(ret)
@@ -246,8 +251,8 @@ impl Heap {
     }
 
     pub fn get_instance_name(&self, objectref: i32) -> Result<String> {
-        if let Some(entry) = self.data.get(objectref) {
-            match entry.value() {
+        if let Some(object) = self.objects.get(objectref) {
+            match object {
                 Object(java_instance) => java_instance.instance_name(),
                 Arr(array) => {
                     let name = array.type_name().to_string();
@@ -262,9 +267,9 @@ impl Heap {
     }
 
     pub fn get_mirror_klass_id(&self, clazz_ref: i32) -> Result<usize> {
-        self.data
+        self.objects
             .get(clazz_ref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Object(java_instance) => java_instance.mirrored_klass_id(),
                 _ => None,
             })
@@ -294,9 +299,9 @@ impl Heap {
                 "NullPointerException: null array reference",
             )); //todo: throw an appropriate exception here
         }
-        self.data
+        self.objects
             .get(array_ref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(array) => {
                     let cloned = array.clone();
                     Some(cloned)
@@ -306,8 +311,7 @@ impl Heap {
             .ok_or_else(|| Error::new_execution("error getting array"))
     }
 
-    /// Runs `with` on the array `array_ref` refers to. The part of the heap the array is in is
-    /// locked meanwhile, so `with` is to be short and to leave the heap alone.
+    /// Runs `with` on the array `array_ref` refers to.
     fn with_array<R>(&self, array_ref: i32, with: impl FnOnce(&Array) -> Option<R>) -> Result<R> {
         if array_ref == 0 {
             return Err(Error::new_execution(
@@ -315,9 +319,9 @@ impl Heap {
             )); //todo: throw an appropriate exception here
         }
 
-        self.data
+        self.objects
             .get(array_ref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(array) => Some(with(array)),
                 Object(_) => None,
             })
@@ -363,9 +367,9 @@ impl Heap {
     }
 
     pub(crate) fn get_array_value(&self, arrayref: i32, index: i32) -> Result<Vec<i32>> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => {
                     let value = arr.get_value(index).ok()?;
                     Some(value)
@@ -381,9 +385,9 @@ impl Heap {
         offset: usize,
         len: usize,
     ) -> Result<Vec<i32>> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => {
                     let value = arr.get_value_by_raw_offset(offset, len).ok()?;
                     Some(value)
@@ -401,9 +405,9 @@ impl Heap {
         index: i32,
         value: Vec<i32>,
     ) -> Result<()> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => {
                     arr.set_value(index, value).ok()?;
                     Some(())
@@ -420,9 +424,9 @@ impl Heap {
         value: Vec<i32>,
         size: usize,
     ) -> Result<()> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => {
                     arr.set_array_value_by_raw_offset(offset, value, size)
                         .ok()?;
@@ -434,9 +438,9 @@ impl Heap {
     }
 
     pub(crate) fn get_array_len(&self, arrayref: i32) -> Result<i32> {
-        self.data
+        self.objects
             .get(arrayref)
-            .and_then(|entry| match entry.value() {
+            .and_then(|object| match object {
                 Arr(arr) => {
                     let len = arr.get_length();
                     Some(len)
@@ -462,31 +466,43 @@ impl Heap {
     }
 
     /// Runs `inspect` on the object `reference` refers to, `None` if there is no such object.
-    /// `inspect` must leave the heap alone: the object's part of it is locked meanwhile.
+    ///
+    /// `inspect` has the object for as long as it runs and no longer. It must not get to where
+    /// the heap may be collected, by running Java or by blocking: nothing holds the object for
+    /// it there but what holds it anyway.
     pub(crate) fn inspect<R>(
         &self,
         reference: i32,
         inspect: impl FnOnce(&HeapValue) -> R,
     ) -> Option<R> {
-        self.data.get(reference).map(|entry| inspect(entry.value()))
+        self.objects.get(reference).map(inspect)
     }
 
     /// One past the largest reference given out so far. It is as large as the heap ever had
     /// objects at a time, as long as the references of the dead are [used again](Self::reuse).
     pub(crate) fn next_reference(&self) -> i32 {
-        self.data.next_key()
+        self.objects.next()
     }
 
     /// How many objects are on the heap.
     pub(crate) fn object_count(&self) -> usize {
-        self.data.len()
+        self.objects.len()
     }
 
     /// Takes every object off the heap that `is_live` does not vouch for, and returns their
     /// references. None of them is given to another object, so whoever still has one finds
     /// nothing rather than a stranger, unless they are handed to [`reuse`](Self::reuse).
-    pub(crate) fn sweep(&self, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
-        self.data.retain(is_live)
+    ///
+    /// # Safety
+    ///
+    /// No other thread may be at the heap while this runs: the world is stopped. The objects
+    /// that are taken off are freed, and nothing looks whether a thread is reading one.
+    pub(crate) unsafe fn sweep(&self, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
+        // SAFETY: no thread but this one is at the table, by the contract of this function, and
+        // this one has no object in hand here. Nor has a thread that is stopped: nothing here
+        // hands out an object for longer than a function of the heap runs, and none of those
+        // gets to where a thread stops.
+        unsafe { self.objects.retain(is_live) }
     }
 
     /// Gives `references`, those of objects a [`sweep`](Self::sweep) took off the heap, to the
@@ -494,7 +510,7 @@ impl Heap {
     /// yet. Whoever still has one of them finds a stranger from then on, so nothing may know a
     /// dead object by its reference anymore.
     pub(crate) fn reuse(&self, references: Vec<i32>) {
-        self.data.reuse(references);
+        self.objects.reuse(references);
     }
 
     /// The interned strings. Each stays for good: nothing tells whether it will be asked for
@@ -529,14 +545,11 @@ impl Heap {
 
     pub(crate) fn clone_instance(&self, objectref: i32) -> Result<i32> {
         let cloned_heap_value = {
-            self.data
-                .get(objectref)
-                .map(|entry| entry.value().clone())
-                .ok_or_else(|| {
-                    Error::new_execution(&format!(
-                        "error getting object by ref {objectref} for cloning"
-                    ))
-                })
+            self.objects.get(objectref).cloned().ok_or_else(|| {
+                Error::new_execution(&format!(
+                    "error getting object by ref {objectref} for cloning"
+                ))
+            })
         }?;
 
         Ok(self.place(cloned_heap_value))
@@ -546,6 +559,12 @@ impl Heap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`Heap::sweep`] on a heap that is the test's own.
+    fn sweep(heap: &Heap, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
+        // SAFETY: no other thread has the heap.
+        unsafe { heap.sweep(is_live) }
+    }
 
     #[test]
     fn should_count_what_is_put_on_it() {
@@ -604,7 +623,7 @@ mod tests {
         heap.create_array("[B", 100);
         assert!(heap.is_overfull());
 
-        let dead = heap.sweep(|reference| reference == kept);
+        let dead = sweep(&heap, |reference| reference == kept);
         assert_eq!(dead.len(), 1);
         heap.settle(120, 400);
         assert_eq!(heap.used(), 120);
@@ -706,7 +725,7 @@ mod tests {
         let kept = heap.create_array("[B", 1);
         let dropped = heap.create_array("[B", 2);
 
-        assert_eq!(heap.sweep(|reference| reference == kept), vec![dropped]);
+        assert_eq!(sweep(&heap, |reference| reference == kept), vec![dropped]);
 
         let new = heap.create_array("[B", 3);
         assert!(new > dropped);
@@ -721,7 +740,7 @@ mod tests {
         let dropped = [heap.create_array("[B", 2), heap.create_array("[I", 3)];
         let next = heap.next_reference();
 
-        let mut dead = heap.sweep(|reference| reference == kept);
+        let mut dead = sweep(&heap, |reference| reference == kept);
         dead.sort();
         assert_eq!(dead, dropped);
         heap.reuse(dead);

@@ -1,5 +1,5 @@
 use crate::vm::commons::auto_dash_map::auto_dash_map::AutoDashMap;
-use dashmap::mapref::one::{Ref, RefMut};
+use dashmap::mapref::one::RefMut;
 use dashmap::DashMap;
 use serde::ser::SerializeMap;
 use serde::Serialize;
@@ -54,10 +54,6 @@ impl<V> AutoDashMap<V> for AutoDashMapI64<V> {
         key
     }
 
-    fn get(&self, key: Self::Key) -> Option<Ref<'_, Self::Key, V>> {
-        self.map.get(&key)
-    }
-
     fn get_mut(&self, key: Self::Key) -> Option<RefMut<'_, Self::Key, V>> {
         self.map.get_mut(&key)
     }
@@ -94,7 +90,7 @@ mod tests {
     fn should_return_const_value() {
         let map = AutoDashMapI64::new(i64::MIN);
         let key = map.insert_auto("value1000");
-        let value = map.get(key).unwrap();
+        let value = map.get_mut(key).unwrap();
         assert_eq!(*value, "value1000");
     }
 
@@ -107,7 +103,7 @@ mod tests {
             assert_eq!(*value, "value");
             *value = "new_value";
         }
-        let modified_value = map.get(key).unwrap();
+        let modified_value = map.get_mut(key).unwrap();
         assert_eq!(*modified_value, "new_value");
     }
 
@@ -117,7 +113,7 @@ mod tests {
         let key = map.insert_auto("value");
         let removed_value = map.remove(key).unwrap();
         assert_eq!(removed_value, "value");
-        assert!(map.get(key).is_none());
+        assert!(map.get_mut(key).is_none());
     }
 
     #[test]
@@ -138,7 +134,7 @@ mod tests {
     fn should_return_none_on_getting_none_existing_entry() {
         let map = AutoDashMapI64::new(i64::MIN);
         map.insert_auto("value");
-        assert!(map.get(999).is_none());
+        assert!(map.get_mut(999).is_none());
     }
 
     #[test]

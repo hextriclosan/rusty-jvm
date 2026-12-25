@@ -26,8 +26,8 @@ The collector (`vm/gc/mod.rs`) is a **precise, non-moving, stop-the-world mark a
 - **Precise.** It follows a value only if it knows it to be a reference: a frame slot the
   interpreter tagged, a field or an array element of a reference type. An `int` that happens to
   equal a reference keeps nothing alive.
-- **Non-moving.** An object keeps its reference, the `i32` key the heap holds it under, for as
-  long as it lives, so nothing has to be updated when others die.
+- **Non-moving.** An object keeps its reference, the number of its slot in the heap's table,
+  for as long as it lives, so nothing has to be updated when others die.
 
 A collection fails **before it has taken anything off the heap** if a reference leads to no
 object. That is a VM bug — an object given up too early before, or something taken for a
@@ -359,8 +359,8 @@ runs or the thread blocks while VM code holds it, it goes in a temporary root sc
 (`JavaThread::hold_temp_roots`). `InvokeDynamicRunner::run` does so with the arguments of a
 call site, which are off the caller's stack and in no frame while the handle runs.
 
-Two more rules come from the collector reading the VM's own tables while the world is
-stopped, and a third from where it runs:
+Three more rules come from the collector reading the VM's own tables and freeing objects
+while the world is stopped, and a fourth from where it runs:
 
 - **No lock on such a table is held across Java code or a blocking operation.** A `DashMap`
   entry or a `OnceCell` initializer that runs Java holds its lock for as long as that code
@@ -368,6 +368,10 @@ stopped, and a third from where it runs:
   Make the value first, then put it in the table. `InvokeDynamicRunner::resolved` and
   `JavaMethod::reflection_ref` are written this way.
 - **A new table that holds references is a new root**, and belongs in `vm/gc/roots.rs`.
+- **No object is in hand across a safepoint.** The sweep frees what is dead, and nothing
+  looks whether a thread is reading it: no thread is, with the world stopped. The heap's
+  functions return copies of what they read, and `Heap::inspect` lends an object for as long
+  as its closure runs. Such a closure must not run Java or block.
 - **Making room is a collection.** Code that calls `gc::make_room` has to be where a
   collection may happen (§5), like code that calls `gc::collect`. A native method makes room
   first thing, with its arguments in its frame and nothing else in hand.
