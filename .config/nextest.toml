@@ -1,3 +1,9 @@
+# A test that hangs is killed and reported as timed out, by name, where it would keep its run
+# going until whoever started it gave up: six hours, on GitHub. The slowest test of a debug build
+# takes some twenty minutes there, on Windows.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 45 }
+
 [[profile.default.overrides]]
 # Identify your slow tests by name pattern, module, or package
 filter = 'test(slowtest)'
@@ -9,3 +15,8 @@ priority = 100
 # out, and the other tests still run.
 [profile.gc-stress]
 slow-timeout = { period = "60s", terminate-after = 60 }
+
+# For a run on an emulated machine, where a test takes some twenty times what it takes on a
+# machine of its own: the slowest takes an hour and forty minutes.
+[profile.emulated]
+slow-timeout = { period = "60s", terminate-after = 180 }

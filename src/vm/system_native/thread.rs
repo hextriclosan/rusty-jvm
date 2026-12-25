@@ -79,9 +79,10 @@ pub(crate) fn set_priority0(_this: i32, _new_priority: i32) -> Result<()> {
 
 /// `java/lang/Thread.sleepNanos0(J)V`
 ///
-/// Sleeps the current thread for `nanos`, interruptibly: `Thread.interrupt` unparks it, and on wake
-/// it observes the interrupt flag and throws `InterruptedException`. Backed by `park_timeout`, whose
-/// permit also makes an interrupt that arrives just before the park take effect immediately.
+/// Sleeps the current thread for `nanos`, interruptibly: `Thread.interrupt` wakes it, and on wake
+/// it observes the interrupt flag and throws `InterruptedException`. An interrupt that arrives
+/// just before a stretch of the sleep ends it at once ([`threads::Parker::sleep`]). The sleep
+/// leaves the permit of `LockSupport` as it is.
 pub(crate) fn sleep_nanos0(nanos: i64) -> Result<()> {
     if nanos <= 0 {
         return Ok(());
@@ -99,7 +100,7 @@ pub(crate) fn sleep_nanos0(nanos: i64) -> Result<()> {
         if remaining.is_zero() {
             break Ok(());
         }
-        safepoint::blocking(|| std::thread::park_timeout(remaining));
+        threads::sleep(remaining);
     };
     threads::set_current_thread_status(threads::thread_status::RUNNABLE);
     result
@@ -114,10 +115,10 @@ pub(crate) fn yield0() -> Result<()> {
 /// `java/lang/Thread.interrupt0()V`
 ///
 /// `Thread.interrupt()` has already set the target's `interrupted` field; this only wakes the target
-/// from a blocking operation so it observes the flag: `unpark` covers `LockSupport.park` and
-/// `Thread.sleep`, and [`monitor::interrupt_waiter`] covers `Object.wait`.
+/// from a blocking operation so it observes the flag: [`threads::interrupt`] covers
+/// `LockSupport.park` and `Thread.sleep`, and [`monitor::interrupt_waiter`] covers `Object.wait`.
 pub(crate) fn interrupt0(this: i32) -> Result<()> {
-    threads::unpark(this);
+    threads::interrupt(this);
     monitor::interrupt_waiter(this);
     Ok(())
 }
@@ -192,10 +193,13 @@ pub(crate) fn start0(this: i32) -> Result<()> {
     // Known to the world before it exists, so that the world keeps its `Thread` object for it: the
     // code that started it may well drop its own reference before the thread gets to run.
     let announced = safepoint::announce(this);
+    // And with what it parks by, so that an unpark finds it from its first instruction on.
+    threads::register_parker(this);
     let thread_ref = this;
     let spawned = thread_stack::spawn(stack_size, move || run_thread(thread_ref, announced));
     let handle = spawned.map_err(|e| {
         safepoint::forget(announced);
+        threads::unregister_parker(this);
         // Roll back the "started" markers so a thread that never launched is left back in NEW:
         // eetop cleared so isAlive() is false, and threadStatus reset so getState() reads NEW and
         // Thread.start() can be retried (it rejects threadStatus != 0).
@@ -203,9 +207,6 @@ pub(crate) fn start0(this: i32) -> Result<()> {
         threads::set_thread_status(this, threads::thread_status::NEW);
         Error::new_execution(&format!("failed to spawn OS thread: {e}"))
     })?;
-
-    // Register the parker eagerly, from the parent, before the child can be unparked (race-free).
-    threads::register_parker(this, handle.thread().clone());
 
     if !is_daemon {
         threads::register_non_daemon(handle);

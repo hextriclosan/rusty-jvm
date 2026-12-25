@@ -2,10 +2,11 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::safepoint;
 use dashmap::DashMap;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use tracing::{debug, error};
 
 /// `Thread.State` encodings written to `Thread$FieldHolder.threadStatus`, using the JVMTI bit
@@ -36,12 +37,97 @@ static NEXT_EETOP: AtomicI64 = AtomicI64::new(1);
 static NON_DAEMON_THREADS: LazyLock<Mutex<Vec<JoinHandle<()>>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Maps each live thread's `java.lang.Thread` reference to its OS thread handle, so `Unsafe.unpark`
-/// can wake a specific thread. Rust's `std::thread` park/unpark implement exactly the permit-based
-/// semantics of `LockSupport` (unpark grants a permit that a later park consumes), so the two map
-/// directly. Every thread registers itself once it is attached (identity is set) and unregisters on
-/// termination.
-static PARKERS: LazyLock<DashMap<i32, std::thread::Thread>> = LazyLock::new(DashMap::new);
+/// What a thread parks and sleeps by: its permit for `LockSupport`, and what wakes it early.
+///
+/// ```text
+///                      unpark            interrupt
+///                        │                │      │
+///                        ▼                ▼      ▼
+///                   ┌──────────┐      ┌──────────────┐
+///                   │  permit  │      │    woken     │
+///                   └──────────┘      └──────────────┘
+///                        ▲                    ▲
+///              park takes it,         sleep takes it,
+///           or waits until it is     or waits until it is
+/// ```
+///
+/// **The permit is the thread's own.** `unpark` grants it, and the next `park` takes it and
+/// returns at once, however long after and whatever the thread did in between. It is not the
+/// token `std::thread::park` goes by: that one belongs to whatever code of the standard library
+/// or of a crate parks the thread, a lazily made value that waits for another thread to make it
+/// among them, and such code takes a token it finds as its own. A permit kept there would be
+/// gone by the time the thread parks, and the thread would not wake.
+///
+/// **A sleep leaves the permit alone.** It waits by a mark of its own, which only an interrupt
+/// sets. An interrupt wakes a thread from either, and grants the permit as an unpark does.
+#[derive(Debug, Default)]
+pub(crate) struct Parker {
+    waking: Mutex<Waking>,
+    changed: Condvar,
+}
+
+/// What a [`Parker`] has for its thread to find.
+#[derive(Debug, Default)]
+struct Waking {
+    /// The permit of `LockSupport`: granted, and not taken yet.
+    permit: bool,
+    /// Whether the thread was interrupted since its sleep last looked.
+    woken: bool,
+}
+
+impl Parker {
+    /// `LockSupport.park`: takes the permit if it is granted, and waits for it otherwise, for
+    /// `timeout` at most. Returns with the permit taken, whether it was granted or not: the
+    /// wait may end for no reason, as that of `park` may.
+    pub(crate) fn park(&self, timeout: Option<Duration>) {
+        let mut waking = self.waking.lock();
+        if !waking.permit {
+            self.wait(&mut waking, timeout);
+        }
+        waking.permit = false;
+    }
+
+    /// `LockSupport.unpark`: grants the permit, and wakes the thread if it waits for it. A
+    /// permit that is granted already stays the one it is.
+    pub(crate) fn unpark(&self) {
+        self.waking.lock().permit = true;
+        self.changed.notify_all();
+    }
+
+    /// A stretch of `Thread.sleep`: waits for `timeout`, or until the thread is interrupted. It
+    /// may return early for no reason, so whoever sleeps looks at the clock again.
+    pub(crate) fn sleep(&self, timeout: Duration) {
+        let mut waking = self.waking.lock();
+        if !waking.woken {
+            self.wait(&mut waking, Some(timeout));
+        }
+        waking.woken = false;
+    }
+
+    /// `Thread.interrupt`: wakes the thread from a sleep, and from a `park` as an unpark does.
+    pub(crate) fn interrupt(&self) {
+        let mut waking = self.waking.lock();
+        waking.permit = true;
+        waking.woken = true;
+        drop(waking);
+        self.changed.notify_all();
+    }
+
+    /// Waits until something changes, for `timeout` at most, with the thread safe meanwhile:
+    /// the world may stop under a thread that is parked or asleep.
+    fn wait(&self, waking: &mut parking_lot::MutexGuard<'_, Waking>, timeout: Option<Duration>) {
+        match timeout {
+            Some(timeout) => {
+                safepoint::wait_for(&self.changed, waking, timeout);
+            }
+            None => safepoint::wait(&self.changed, waking),
+        }
+    }
+}
+
+/// The [`Parker`] of each live thread, by its `java.lang.Thread`. A thread has one from before it
+/// starts until it ends: whoever starts it makes it, so that an unpark finds it however early.
+static PARKERS: LazyLock<DashMap<i32, Arc<Parker>>> = LazyLock::new(DashMap::new);
 
 /// Returns the next non-zero `eetop` token for a starting thread.
 pub(crate) fn next_eetop() -> i64 {
@@ -79,23 +165,58 @@ pub(crate) fn set_current_thread_status(status: i32) {
     }
 }
 
-/// Associates a `java.lang.Thread` reference with its OS thread handle so it can be unparked by
-/// [`unpark`]. Registered *eagerly by the spawning thread* (from `JoinHandle::thread()`) before the
-/// child starts running, so an `unpark` that races ahead of the child's first `park` is never lost.
-pub(crate) fn register_parker(thread_ref: i32, handle: std::thread::Thread) {
-    PARKERS.insert(thread_ref, handle);
+/// Gives the thread `thread_ref` is the `java.lang.Thread` of its [`Parker`]. The thread that
+/// starts another does this *before* it spawns it, so that no `unpark` comes too early to be
+/// kept, not even one from the Java the new thread runs first.
+pub(crate) fn register_parker(thread_ref: i32) {
+    PARKERS.insert(thread_ref, Arc::default());
 }
 
-/// Drops the parker mapping for a terminated thread.
+/// Drops the parker of a terminated thread, or of one that never started.
 pub(crate) fn unregister_parker(thread_ref: i32) {
     PARKERS.remove(&thread_ref);
+}
+
+/// The parker of the thread `thread_ref` is the `java.lang.Thread` of, if it has one. The map is
+/// let go of before the parker is used: a thread waits by it for as long as it likes.
+fn parker_of(thread_ref: i32) -> Option<Arc<Parker>> {
+    PARKERS.get(&thread_ref).map(|parker| Arc::clone(&parker))
+}
+
+/// The parker of the current thread. A thread that runs Java has one; any other parks by none,
+/// and its `park` returns at once, which a `park` may.
+fn current_parker() -> Option<Arc<Parker>> {
+    parker_of(JavaThread::current_thread()?)
+}
+
+/// `LockSupport.park` for the current thread, for `timeout` at most ([`Parker::park`]).
+pub(crate) fn park(timeout: Option<Duration>) {
+    if let Some(parker) = current_parker() {
+        parker.park(timeout);
+    }
+}
+
+/// A stretch of `Thread.sleep` for the current thread ([`Parker::sleep`]).
+pub(crate) fn sleep(timeout: Duration) {
+    match current_parker() {
+        Some(parker) => parker.sleep(timeout),
+        None => safepoint::blocking(|| std::thread::sleep(timeout)),
+    }
 }
 
 /// Grants a parking permit to the thread identified by `thread_ref` (waking it if parked), or does
 /// nothing if that thread is not currently registered. Backs `Unsafe.unpark` / `LockSupport.unpark`.
 pub(crate) fn unpark(thread_ref: i32) {
-    if let Some(handle) = PARKERS.get(&thread_ref) {
-        handle.unpark();
+    if let Some(parker) = parker_of(thread_ref) {
+        parker.unpark();
+    }
+}
+
+/// Wakes the thread identified by `thread_ref` from a sleep or a `park`, for `Thread.interrupt`
+/// ([`Parker::interrupt`]).
+pub(crate) fn interrupt(thread_ref: i32) {
+    if let Some(parker) = parker_of(thread_ref) {
+        parker.interrupt();
     }
 }
 
@@ -122,5 +243,163 @@ pub(crate) fn join_all_non_daemon() {
                 error!("a non-daemon thread terminated by panicking: {panic:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    /// Longer than any wait here that is to end by itself would be left to take.
+    const LONG: Duration = Duration::from_secs(60);
+    /// A wait that is to run out.
+    const SHORT: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn should_not_block_a_park_that_was_unparked_before() {
+        let parker = Parker::default();
+        parker.unpark();
+
+        let started = Instant::now();
+        parker.park(Some(LONG));
+
+        assert!(started.elapsed() < LONG / 2);
+    }
+
+    #[test]
+    fn should_grant_one_permit_however_often_it_is_unparked() {
+        let parker = Parker::default();
+        parker.unpark();
+        parker.unpark();
+        parker.park(Some(LONG));
+
+        // the one permit is taken, and the next park waits its time
+        let started = Instant::now();
+        parker.park(Some(SHORT));
+        assert!(started.elapsed() >= SHORT);
+    }
+
+    #[test]
+    fn should_park_until_another_thread_unparks() {
+        let parker = Parker::default();
+        let parked = AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                parker.park(None);
+                parked.store(false, Ordering::SeqCst);
+            });
+            std::thread::sleep(SHORT);
+            assert!(parked.load(Ordering::SeqCst));
+            parker.unpark();
+        });
+        assert!(!parked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn should_keep_the_permit_from_whoever_else_parks_the_thread() {
+        let parker = Parker::default();
+        parker.unpark();
+
+        // Code of the standard library or of a crate that waits for another thread parks the
+        // thread by its token, and takes a token it finds for its own: a lazily made value does,
+        // while another thread makes it.
+        std::thread::current().unpark();
+        std::thread::park();
+        std::thread::park_timeout(Duration::from_millis(1));
+
+        // the permit is none of that, and is still there
+        let started = Instant::now();
+        parker.park(Some(LONG));
+        assert!(started.elapsed() < LONG / 2);
+    }
+
+    #[test]
+    fn should_keep_the_permit_through_a_sleep() {
+        let parker = Parker::default();
+        parker.unpark();
+
+        let started = Instant::now();
+        parker.sleep(SHORT);
+        assert!(
+            started.elapsed() >= SHORT,
+            "an unpark is not what ends a sleep"
+        );
+
+        let started = Instant::now();
+        parker.park(Some(LONG));
+        assert!(started.elapsed() < LONG / 2);
+    }
+
+    #[test]
+    fn should_sleep_its_time_out_when_nothing_interrupts() {
+        let parker = Parker::default();
+        let started = Instant::now();
+        parker.sleep(SHORT);
+        assert!(started.elapsed() >= SHORT);
+    }
+
+    #[test]
+    fn should_end_a_sleep_and_a_park_by_an_interrupt() {
+        let parker = Parker::default();
+
+        // one that came before the sleep began
+        parker.interrupt();
+        let started = Instant::now();
+        parker.sleep(LONG);
+        assert!(started.elapsed() < LONG / 2);
+        // and it granted the permit, as an unpark would have
+        parker.park(Some(LONG));
+        assert!(started.elapsed() < LONG / 2);
+
+        // one that comes while the thread sleeps, and while it is parked
+        std::thread::scope(|scope| {
+            let sleeper = scope.spawn(|| {
+                let started = Instant::now();
+                parker.sleep(LONG);
+                parker.park(Some(LONG));
+                started.elapsed()
+            });
+            std::thread::sleep(SHORT);
+            parker.interrupt();
+            assert!(sleeper.join().unwrap() < LONG / 2);
+        });
+    }
+
+    #[test]
+    fn should_park_no_thread_that_runs_no_java() {
+        // a thread the VM knows nothing of has nothing to park by, and is not kept
+        let started = Instant::now();
+        park(Some(LONG));
+        park(None);
+        assert!(started.elapsed() < LONG / 2);
+
+        sleep(SHORT);
+        assert!(started.elapsed() >= SHORT);
+    }
+
+    #[test]
+    fn should_unpark_a_thread_by_the_parker_it_was_given() {
+        // references no test of the heap would make
+        let (thread, unknown) = (i32::MAX - 11, i32::MAX - 12);
+        register_parker(thread);
+        let parker = parker_of(thread).unwrap();
+
+        unpark(thread);
+        let started = Instant::now();
+        parker.park(Some(LONG));
+        assert!(started.elapsed() < LONG / 2);
+
+        interrupt(thread);
+        parker.sleep(LONG);
+        assert!(started.elapsed() < LONG / 2);
+
+        // a thread that has none is not unparked, and nothing comes of trying
+        unpark(unknown);
+        interrupt(unknown);
+        unregister_parker(thread);
+        assert!(parker_of(thread).is_none());
+        unpark(thread);
     }
 }

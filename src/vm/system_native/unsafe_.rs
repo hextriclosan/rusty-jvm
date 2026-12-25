@@ -977,14 +977,14 @@ pub(crate) fn copy_swap_memory0(
 /// Blocks the calling thread until it is unparked, interrupted, or the (optional) timeout elapses —
 /// the primitive behind `LockSupport.park`. `time == 0 && !is_absolute` means "no timeout"; a
 /// relative `time` is in nanoseconds; an absolute `time` is a deadline in milliseconds since the
-/// epoch. Backed by `std::thread` park, whose permit semantics match `LockSupport` (a prior
-/// `unpark` makes the next park return immediately). Spurious wakeups are allowed by the contract.
+/// epoch. The thread parks by a permit of its own ([`threads::Parker`]): a prior `unpark` makes
+/// the next park return immediately. Spurious wakeups are allowed by the contract.
 pub(crate) fn park(_this: i32, is_absolute: bool, time: i64) -> Result<()> {
     if !is_absolute {
         if time == 0 {
-            safepoint::blocking(std::thread::park);
+            threads::park(None);
         } else {
-            safepoint::blocking(|| std::thread::park_timeout(Duration::from_nanos(time as u64)));
+            threads::park(Some(Duration::from_nanos(time as u64)));
         }
     } else {
         let now_millis = SystemTime::now()
@@ -994,7 +994,7 @@ pub(crate) fn park(_this: i32, is_absolute: bool, time: i64) -> Result<()> {
         let deadline_millis = time.max(0) as u128;
         if deadline_millis > now_millis {
             let timeout = Duration::from_millis((deadline_millis - now_millis) as u64);
-            safepoint::blocking(|| std::thread::park_timeout(timeout));
+            threads::park(Some(timeout));
         }
     }
     Ok(())

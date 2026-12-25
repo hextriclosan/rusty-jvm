@@ -171,8 +171,8 @@ lazily, rather than embedded in the object header.
 Mapping one Java thread to one OS thread lets each thread run the existing interpreter
 loop unchanged — the loop already owns its `StackFrames`, and making the `JNIEnv`,
 pending exception, current `Thread`, and stack chain thread-local is all that per-thread
-execution needs. The OS `ThreadId` then doubles as the identity of a monitor's owner and
-an unpark target, so no separate thread-id scheme is required.
+execution needs. The OS `ThreadId` then doubles as the identity of a monitor's owner, so no
+separate thread-id scheme is required.
 
 Keeping monitors in a side-table keyed by the `i32` reference (see decision #1) mirrors
 HotSpot's lazily-inflated monitors and avoids widening every heap object with lock words;

@@ -42,8 +42,9 @@ A small module owns the VM-side bookkeeping for live threads:
   pointer here.)
 - **Non-daemon join registry.** The `JoinHandle` of every non-daemon thread is
   recorded so the VM can wait for all of them before exiting (§3).
-- **Parker registry.** A `DashMap<thread_ref, std::thread::Thread>` maps each
-  thread to its OS handle so `LockSupport.unpark` can wake a specific thread (§8).
+- **Parker registry.** A `DashMap<thread_ref, Arc<Parker>>` gives each thread what
+  it parks and sleeps by, so `LockSupport.unpark` and `Thread.interrupt` can wake
+  a specific thread (§8).
 - **Thread-status writer.** `set_thread_status` writes the JVMTI-encoded
   `Thread$FieldHolder.threadStatus` that backs `getState()` (§6).
 
@@ -56,8 +57,8 @@ A small module owns the VM-side bookkeeping for live threads:
    spawning** — so `isAlive()`/`getState()` are correct the instant `start()`
    returns and a second `start()` is rejected (`Thread.start` checks
    `threadStatus != 0`),
-3. `std::thread::spawn`s the worker and registers its parker eagerly (from the
-   parent, so an unpark can never race ahead of the child's first park),
+3. registers the parker of the thread to come and then `std::thread::spawn`s the
+   worker, so an unpark finds the parker from the worker's first instruction on,
 4. records the handle for shutdown if the thread is non-daemon.
 
 The spawned body (`run_thread`) binds the thread's identity, resolves `run()`
@@ -109,10 +110,10 @@ callers own the monitor when they call these (else `IllegalMonitorStateException
 
 Interrupts follow the JDK's split exactly: `Thread.interrupt()` (Java) sets the
 `interrupted` field itself, then calls `interrupt0()`, whose only job is to **wake**
-the target so it observes the flag. `interrupt0` therefore does `unpark(target)`
-(covers `LockSupport.park` and `Thread.sleep`) plus `monitor::interrupt_waiter`
-(covers `Object.wait`, by targeting the exact monitor the thread registered when it
-began waiting).
+the target so it observes the flag. `interrupt0` therefore does
+`threads::interrupt(target)` (covers `LockSupport.park` and `Thread.sleep`, §8) plus
+`monitor::interrupt_waiter` (covers `Object.wait`, by targeting the exact monitor the
+thread registered when it began waiting).
 
 The blocking primitives check-and-clear the flag on wake and throw
 `InterruptedException`:
@@ -122,9 +123,9 @@ The blocking primitives check-and-clear the flag on wake and throw
   `interrupt()`'s write takes — so an interrupt racing the clear is never lost.
 - `Object.wait` checks on entry and each wake; on interrupt it **re-acquires the
   monitor first** (per spec) and then throws.
-- `Thread.sleep` (`sleepNanos0`) parks toward a deadline computed with
-  `Instant::elapsed` (no `Instant + Duration` overflow for the huge values a `long`
-  permits) and throws if interrupted.
+- `Thread.sleep` (`sleepNanos0`) waits by the thread's parker (§8) toward a deadline
+  computed with `Instant::elapsed` (no `Instant + Duration` overflow for the huge
+  values a `long` permits) and throws if interrupted.
 
 ## 6. Thread state (`getState`)
 
@@ -168,13 +169,48 @@ This is what makes lock-free code (`AtomicInteger`, `ForkJoinPool`'s control wor
 `java.util.concurrent` locks) correct; a non-atomic CAS silently drops updates and
 deadlocks such algorithms.
 
-## 8. `LockSupport` (`Unsafe.park`/`unpark`)
+## 8. `LockSupport` (`Unsafe.park`/`unpark`) and what a thread sleeps by
 
-`park`/`unpark` map directly onto `std::thread` park/unpark, whose permit
-semantics are exactly `LockSupport`'s (an unpark grants a permit a later park
-consumes). `unpark(thread)` looks the target up in the parker registry (§2) and
-wakes it; `park` blocks the current thread (with an optional relative-nanos or
-absolute-millis deadline). Spurious wakeups are allowed, as the contract requires.
+Every thread has a `Parker` (`vm/threads.rs`): a permit for `LockSupport`, a mark
+that ends a sleep, and a condition variable the thread waits on for either.
+
+```mermaid
+graph LR
+    UNPARK["LockSupport.unpark"] -->|grants| PERMIT["the permit"]
+    INTERRUPT["Thread.interrupt"] -->|grants| PERMIT
+    INTERRUPT -->|sets| WOKEN["the mark of a sleep"]
+    PERMIT -->|"taken by, or waited for by"| PARK["LockSupport.park"]
+    WOKEN -->|"taken by, or waited for by"| SLEEP["a stretch of Thread.sleep"]
+
+    classDef own fill:#fde2e2,stroke:#c0392b,color:#000
+    class PERMIT,WOKEN own
+```
+
+- **`unpark` grants the permit, and the next `park` takes it** and returns at once,
+  however long after and whatever the thread did in between. A permit that is
+  granted already stays one. `park` waits for it otherwise, with an optional
+  relative-nanos or absolute-millis deadline; spurious wakeups are allowed, as the
+  contract requires.
+- **The permit is the thread's own.** It is not the token of `std::thread::park`,
+  which belongs to whatever code of the standard library or of a crate parks the
+  thread: a lazily made value (`OnceLock`, `LazyLock`, `once_cell`) parks a thread
+  that waits for another to make it, and takes a token it finds for its own. A
+  permit kept there would be gone when the thread parks, and the thread would
+  not wake.
+- **A sleep leaves the permit alone.** It waits by its own mark, which only an
+  interrupt sets. An interrupt wakes a thread from either, and grants the permit
+  as an unpark does, as on HotSpot.
+- **A thread has its parker before it starts.** Whoever starts it registers the
+  parker and then spawns it (§3), so no unpark comes too early to be kept.
+
+| | The permit | The mark of a sleep |
+|---|---|---|
+| `LockSupport.unpark` | granted | |
+| `Thread.interrupt` | granted | set |
+| `LockSupport.park` | taken, or waited for | |
+| `Thread.sleep` | | taken, or waited for until the time is over |
+
+A thread that parks or sleeps is safe meanwhile (§11): the world stops without it.
 
 ## 9. `ThreadLocal` and references
 
