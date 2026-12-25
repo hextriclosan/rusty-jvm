@@ -5,12 +5,12 @@
 //! to ([`roots`]), follows every reference from there and marks what it finds. Whatever it did not
 //! find is garbage, and is taken off the heap in one sweep.
 //!
-//! Nothing ever moves: an object keeps its reference, the key the heap holds it under, for as
-//! long as it lives. The reference of a dead object goes to one made later, so that references
-//! do not run out, and the marks of a collection are as many as the heap ever had objects at a
-//! time. A reference that outlives its object by a VM bug then finds a stranger, sooner or
-//! later. Under [`stress`], which is there to find such bugs, no reference is given out twice,
-//! and it finds nothing.
+//! Nothing ever moves: an object keeps its reference, the number of its slot in the heap's
+//! table, for as long as it lives. The reference of a dead object goes to one made later, so
+//! that references do not run out, and the marks of a collection are as many as the heap ever
+//! had objects at a time. A reference that outlives its object by a VM bug then finds a
+//! stranger, sooner or later. Under [`stress`], which is there to find such bugs, no reference
+//! is given out twice, and it finds nothing.
 //!
 //! # When it runs
 //!
@@ -256,7 +256,8 @@ fn collect_stopped(
     references::hand_to_finalizer(&to_finalize)?;
 
     // Nothing was taken off up to here, and nothing from here on can fail.
-    let dead = HEAP.sweep(|reference| marks.has(reference));
+    // SAFETY: the world is stopped, as `world` has it: no thread but this one is at the heap.
+    let dead = unsafe { HEAP.sweep(|reference| marks.has(reference)) };
     monitor::forget_monitors(|reference| marks.has(reference));
     handles::clear_weak_globals(|reference| marks.has(reference));
     // Nothing knows a dead object by its reference anymore, and the objects to come may have

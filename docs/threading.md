@@ -17,7 +17,7 @@ no virtual threads (yet).
 Two kinds of state have to be kept straight:
 
 - **Shared VM state** — already concurrency-safe and untouched by this work:
-  `HEAP` (`LazyLock<Heap>`, a `DashMap` inside), `CLASSES`
+  `HEAP` (`LazyLock<Heap>`, a table of objects whose fields and elements are atomics), `CLASSES`
   (`LazyLock<LoadedClasses>`, `DashMap` + atomics), `METHOD_AREA`
   (`OnceCell<MethodArea>`), and class initialization, which already takes a
   per-class lock (`JavaClass::static_fields_init_state().lock()`, the JVMS §5.5

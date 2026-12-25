@@ -3,3 +3,5 @@ pub(crate) mod heap_size;
 pub(crate) mod java_instance;
 pub(crate) mod layout;
 pub(crate) mod object_size;
+mod table;
+mod zeroed;

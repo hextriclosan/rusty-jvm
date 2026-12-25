@@ -24,7 +24,7 @@ Keeping references as `i32` also means:
 - 0 maps cleanly to the JVM `null` reference.
 - No pointer arithmetic or lifetime juggling is needed at this stage of the project.
 
-The trade-off is that `i32` keys in the heap `DashMap` are not *unforgeable* - any code that
+The trade-off is that `i32` references are not *unforgeable* - any code that
 can fabricate an integer can produce a seemingly valid reference.
 This is acceptable because the only code that touches the heap is the trusted VM core, not
 untrusted user code.
@@ -66,29 +66,32 @@ The vtable is built by `lookup::build_vtable` following the priority order manda
 
 ---
 
-## 3. Object references on the heap are `i32` keys, not raw pointers
+## 3. Object references are numbers of slots in a table, not raw pointers
 
-**Decision:** The heap is a `DashMap<i32, HeapValue>` where keys are auto-incremented integers,
-not raw `*mut` pointers.
+**Decision:** A reference is the number of a slot in the heap's table (`vm/heap/table.rs`), and
+the slot has where the object is. A reference is not a raw `*mut` pointer to its object.
 
 **Reasoning:**
-Using raw pointers would require `unsafe` throughout the codebase and would make the heap
-vulnerable to use-after-free if any reference were dangling.
-An indirect key-based map is safe with a garbage collector as well: a reference that outlives
-its object by a VM bug finds nothing, or another object once the key is given out again, and
-never memory that was freed. Under `-XX:+GCStressAtSafepoints` no key is given out twice, and
-it finds nothing.
+Raw pointers for references would require `unsafe` wherever a reference is used, throughout the
+codebase, and any reference that outlived its object would be a use after free.
+With a table between the two, the `unsafe` is in one place, the table itself, and the rest of
+the VM has numbers. A reference that outlives its object by a VM bug finds an empty slot, or
+another object once the number is given out again. Under `-XX:+GCStressAtSafepoints` no number
+is given out twice, and it finds nothing.
 
-An `AutoDashMapI32` helper (based on `DashMap`) was chosen over a `Mutex<HashMap>` to allow concurrent read access from multiple
-native-method calls without a global lock.
-The auto-incrementing key (`AutoDashMapI32`) starts at 1 to ensure 0 is permanently reserved
-as the null reference.
+What the table asks for in return is one rule: objects are freed by the sweep alone, with the
+world stopped, and no function of the heap lends out an object for longer than it runs. So no
+thread reads an object while it is freed ([object_layout.md](object_layout.md) §1).
+
+A table that is indexed by the number was chosen over a map keyed by it: finding an object
+takes two loads, where a concurrent hash map hashes the key and locks a part of itself for
+every access. Generated code can do the same two loads.
+The numbers start at 1, so that 0 is permanently reserved as the null reference.
 
 The mark and sweep collector ([garbage_collection.md](garbage_collection.md)) takes dead objects
-out of the map and leaves the others under their keys. Should objects ever have to move, the
-`i32` keys would naturally evolve into an *object-handle table* (as used by, e.g., the JNI
-local/global reference model), without requiring changes to any code that currently holds an
-`i32` reference.
+out of their slots and leaves the others where they are. Should objects ever have to move, only
+what the slots point to would change, without requiring changes to any code that currently
+holds an `i32` reference.
 
 ---
 
@@ -181,9 +184,10 @@ lifetime, and the monitor of a dead object goes with it. The
 monitor itself is a reentrant `parking_lot::Mutex` + `Condvar` tracking owner/recursion,
 which gives `synchronized`, `wait`/`notify`, and `join` directly.
 
-The shared runtime (`HEAP`, `CLASSES`, `METHOD_AREA`) was already behind concurrent maps
-and per-class init locks, so the main correctness addition for lock-free code is a genuinely
-atomic compare-and-swap (read-compare-write under a single entry lock).
+The shared runtime (`HEAP`, `CLASSES`, `METHOD_AREA`) is safe for any thread to use, so the
+main correctness addition for lock-free code is a genuinely atomic compare-and-swap: one
+instruction on the word of a field or on the element of an array, and a read-compare-write
+under the lock of a static field.
 
 Pausing a thread to read its stack (`Thread.getStackTrace`), and pausing all of them to stop the
 world for a garbage collection, uses a **cooperative safepoint** — the interpreter polls a

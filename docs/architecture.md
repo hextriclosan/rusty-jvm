@@ -99,14 +99,15 @@ Refer to the dedicated document [class_static_initialization.md](class_static_in
 
 ## 3. Heap Memory Model
 
-The heap is represented by a `Heap` wrapper whose backing storage is `data: AutoDashMapI32<HeapValue>` (a helper based on `DashMap`).
+The heap is represented by a `Heap` wrapper whose backing storage is `objects: Table<HeapValue>`:
+a table with a slot for every reference, in which an object is found by counting, with no hash and no lock.
 Every object reference in the VM is a plain `i32` (matching the JVM operand-stack word size).
 References start at 1; 0 is the JVM null.
 
 ```mermaid
 classDiagram
     class Heap {
-        -data: AutoDashMapI32~HeapValue~
+        -objects: Table~HeapValue~
         -ref_by_stringvalue: DashMap~String,i32~
         +create_instance(JavaInstance) i32
         +create_array(type_name, len) i32
@@ -267,8 +268,10 @@ ending in `A` do. It returns a result narrower than `jint` widened into the `jva
 
 Each Java platform thread is backed by one OS thread. Per-thread state (the
 `JNIEnv`, pending exception, current `Thread`, and the live `StackFrames` chain)
-lives in a `thread_local!` `JavaThread`, while shared state (`HEAP`, `CLASSES`,
-`METHOD_AREA`) is behind concurrent maps and per-class init locks. Object
+lives in a `thread_local!` `JavaThread`, while shared state is safe for any
+thread: `HEAP` is a table of objects whose fields and elements are atomics, with
+no lock on it, and `CLASSES` and `METHOD_AREA` are behind concurrent maps and
+per-class init locks. Object
 monitors back `synchronized`/`wait`/`notify`/`join`; interrupts, `sleep`,
 `LockSupport`, atomic `Unsafe` CAS, `ThreadLocal`, and `Thread.getState()` are all
 implemented. A cooperative safepoint (polled by the interpreter loop) lets one
