@@ -8,11 +8,7 @@ use crate::vm::stack::stack_value::StackValue;
 use std::fmt::Display;
 use tracing::trace;
 
-pub(crate) fn process(
-    code: u8,
-    current_class_name: &str,
-    stack_frames: &mut StackFrames,
-) -> Result<()> {
+pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
         NOP => {
@@ -45,7 +41,11 @@ pub(crate) fn process(
             |stack_frame| stack_frame.extract_two_bytes() as i32,
             "SIPUSH",
         ),
-        LDC | LDC_W | LDC2_W => handle_ldc_cases(stack_frame, code, current_class_name),
+        LDC | LDC_W | LDC2_W => {
+            // a constant is one of the class whose code the frame runs
+            let class = stack_frame.shared_class_name();
+            handle_ldc_cases(stack_frame, code, &class)
+        }
         _ => Err(Error::new_execution(&format!(
             "Unknown constant opcode: {}",
             code

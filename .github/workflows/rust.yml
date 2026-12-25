@@ -11,6 +11,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The tests run on a release build: they take seven times as long on a debug one, most of it
+  # in starting the VM they each start. What a debug build checks and a release one leaves out
+  # stays on.
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
 
 jobs:
   should-run:
@@ -110,7 +115,7 @@ jobs:
           tool: nextest
 
       - name: Run tests
-        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16
+        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release
 
   test-on-newer-jdks:
     needs:
@@ -157,7 +162,7 @@ jobs:
           tool: nextest
 
       - name: Run tests
-        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16
+        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release
 
   test-on-s390x:
     needs:
@@ -222,8 +227,10 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
+            -e CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS \
+            -e CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS \
             ${{ steps.img.outputs.name }}:latest \
-            cargo build --locked -p jni_test_lib --target s390x-unknown-linux-gnu
+            cargo build --locked --release -p jni_test_lib --target s390x-unknown-linux-gnu
 
       - name: Run tests on s390x (Big Endian)
         shell: bash
@@ -231,8 +238,10 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
+            -e CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS \
+            -e CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS \
             ${{ steps.img.outputs.name }}:latest \
-            cargo nextest run --workspace --locked --target s390x-unknown-linux-gnu --no-fail-fast --jobs 8 --profile emulated
+            cargo nextest run --workspace --locked --target s390x-unknown-linux-gnu --no-fail-fast --jobs 8 --release --profile emulated
 
   test-under-gc-stress:
     needs:
@@ -278,7 +287,6 @@ jobs:
           tool: nextest
 
       - name: Run tests under GC stress
-        # On a release build: a debug one takes about an hour for the suite under stress.
         run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile gc-stress
 
   build-and-test-with-coverage:

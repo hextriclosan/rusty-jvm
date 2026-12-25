@@ -16,11 +16,7 @@ use jclassmodel::constant_pool::ConstantPoolLookup;
 use std::fmt::Display;
 use tracing::trace;
 
-pub(crate) fn process(
-    code: u8,
-    current_class_name: &str,
-    stack_frames: &mut StackFrames,
-) -> Result<()> {
+pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
         WIDE => {
@@ -53,7 +49,7 @@ pub(crate) fn process(
             let class_index = stack_frame.extract_two_bytes();
             let dimension_number = stack_frame.extract_one_byte();
 
-            let klass = CLASSES.get(current_class_name)?;
+            let klass = CLASSES.get(stack_frame.current_class_name())?;
             let constant_pool = klass.constant_pool();
             let class_name = constant_pool
                 .get_class_name(class_index as u16)

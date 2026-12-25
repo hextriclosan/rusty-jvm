@@ -358,6 +358,12 @@ impl StackFrame {
         &self.current_class_name
     }
 
+    /// [`current_class_name`](Self::current_class_name) for whoever goes on to change the frames
+    /// while it has the name: the name the frame has, shared with it, and no copy of it.
+    pub(crate) fn shared_class_name(&self) -> Arc<String> {
+        Arc::clone(&self.current_class_name)
+    }
+
     pub fn get_bytecode_byte(&self) -> u8 {
         self.bytecode_ref[self.pc]
     }
