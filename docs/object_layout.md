@@ -16,16 +16,16 @@ graph LR
     HEAP --> ARR["an array<br/>Array"]
     OBJ --> BLOCK["a block of words<br/>header · field · field · …"]
     OBJ -.-> LAYOUT["the Layout of its class<br/>which field is in which word"]
-    ARR --> NAME["the name of its type"]
     ARR --> BYTES["its elements<br/>bytes"]
+    ARR -.-> TYPE["the ArrayType of its type<br/>its name, the size of an element"]
 
     classDef own fill:#fde2e2,stroke:#c0392b,color:#000
     classDef shared fill:#dff3e4,stroke:#1e8449,color:#000
-    class OBJ,ARR,BLOCK,NAME,BYTES own
-    class LAYOUT shared
+    class OBJ,ARR,BLOCK,BYTES own
+    class LAYOUT,TYPE shared
 ```
 
-Red is there once for every object, green once for every class.
+Red is there once for every object, green once for every class or type of array.
 
 ## 2. An instance
 
@@ -194,13 +194,27 @@ their field and on no neighbour. The offsets of static fields are numbered apart
 
 ## 5. An array
 
-An array is the name of its type and its elements as bytes (`Array` in
-`vm/heap/java_instance.rs`).
+An array is its elements as bytes, and nothing else of its own (`Array` in
+`vm/heap/java_instance.rs`). What every array of its type has in common is kept once, in the
+`ArrayType`: the name of the type, how many bytes an element takes, whether the elements are
+references, and whether an element of two bytes has a sign.
+
+```mermaid
+graph LR
+    A1["int[3]<br/>12 bytes"] -.-> T1["ArrayType [I<br/>4 bytes an element"]
+    A2["int[100]<br/>400 bytes"] -.-> T1
+    A3["String[2]<br/>8 bytes"] -.-> T2["ArrayType [Ljava/lang/String;<br/>4 bytes an element, references"]
+
+    classDef own fill:#fde2e2,stroke:#c0392b,color:#000
+    classDef shared fill:#dff3e4,stroke:#1e8449,color:#000
+    class A1,A2,A3 own
+    class T1,T2 shared
+```
 
 ```text
- int[3]     type name "[I"     ┌────────────┬────────────┬────────────┐
-                               │ 4 bytes    │ 4 bytes    │ 4 bytes    │
-                               └────────────┴────────────┴────────────┘
+ int[3]     ┌────────────┬────────────┬────────────┐
+            │ 4 bytes    │ 4 bytes    │ 4 bytes    │
+            └────────────┴────────────┴────────────┘
 ```
 
 | Elements | Bytes each |
@@ -210,9 +224,12 @@ An array is the name of its type and its elements as bytes (`Array` in
 | `int`, `float`, a reference | 4 |
 | `long`, `double` | 8 |
 
-The length is not kept: it is the number of bytes by the size of an element. Elements are
-read under the lock for reading of the array's part of the heap's map and written under the
-lock for writing, which is also what makes a compare and swap of an element atomic.
+- **The types** of arrays of primitives are eight and known beforehand. Any other is noted
+  the first time an array of it is made, and kept as long as the VM runs.
+- **The length is not kept**: it is the number of bytes by the size of an element.
+- **Elements are read** under the lock for reading of the array's part of the heap's map and
+  **written** under the lock for writing, which is also what makes a compare and swap of an
+  element atomic.
 
 ## 6. What the collector reads
 
@@ -238,36 +255,33 @@ that of the same program keeping none.
 
 | An object of | Java heap | Process | |
 |---|---:|---:|:---|
-| `new Object()` | 16 B | 136 B | `█████▍` |
-| two `int` fields | 24 B | 145 B | `█████▊` |
-| three references and an `int` | 32 B | 162 B | `██████▍` |
-| six fields, over three classes | 40 B | 199 B | `███████▉` |
-| twelve fields | 80 B | 257 B | `██████████▎` |
-| an `Integer` | 16 B | 136 B | `█████▍` |
-| a short `String`, with its `byte[]` | 49 B | 301 B | `████████████` |
-| an `ArrayList` of three `Integer`s | 128 B | 872 B | `██████████████████████████████████▉` |
-| `new byte[16]` | 32 B | 151 B | `██████` |
-| `new int[16]` | 80 B | 221 B | `████████▊` |
-| `new Object[16]` | 80 B | 240 B | `█████████▌` |
-| `new byte[1024]` | 1 040 B | 1 157 B | `██████████████████████████████████████████████▎` |
+| `new Object()` | 16 B | 106 B | `████▏` |
+| two `int` fields | 24 B | 121 B | `████▊` |
+| three references and an `int` | 32 B | 140 B | `█████▌` |
+| six fields, over three classes | 40 B | 174 B | `██████▉` |
+| twelve fields | 80 B | 232 B | `█████████▎` |
+| an `Integer` | 16 B | 108 B | `████▎` |
+| a short `String`, with its `byte[]` | 49 B | 229 B | `█████████▏` |
+| an `ArrayList` of three `Integer`s | 128 B | 636 B | `█████████████████████████▍` |
+| `new byte[16]` | 32 B | 105 B | `████▏` |
+| `new int[16]` | 80 B | 179 B | `███████▏` |
+| `new Object[16]` | 80 B | 181 B | `███████▏` |
+| `new byte[1024]` | 1 040 B | 1 119 B | `████████████████████████████████████████████▊` |
 
-A block is 25 B of the process. Where the 145 B of an object with two `int` fields are:
+A block is 25 B of the process. Where the 121 B of an object with two `int` fields are:
 
 ```text
- the entry in the heap's map   ████████████████████████████████████████████▌  about 110 B
- the block: header, x, y       █████████▌                                     24 B
- what the allocator keeps      ████▍                                          the rest
+ the entry in the heap's map   ████████████████████████████████▌  about 80 B
+ the block: header, x, y       █████████▌                         24 B
+ what the allocator keeps      ██████▊                            the rest
 ```
 
-An entry is 56 B: the reference, and room for an instance or an array, whichever is larger.
-An array is the larger, with its name and its vector, so an instance pays for that room too.
-The table the entries are in is between half and seven eighths full.
+An entry is 40 B: the reference, and room for an instance or an array, which take 24 B and
+32 B. The table the entries are in is between half and seven eighths full, so an entry comes
+to twice its size at worst.
 
 ## 8. What is not there yet
 
-- **An array without a name of its own.** Every array has a `String` with the name of its
-  type and a `Vec` for its elements, where the id of its class and a boxed slice would do. It
-  makes every entry of the heap's map larger, those of instances included (§7).
 - **A field found once.** `getfield` and `putfield` find their field by the names of its
   class and of itself each time they run, and its type again. The word and the kind could be
   kept with the instruction's constant after the first time.

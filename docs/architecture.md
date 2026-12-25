@@ -134,18 +134,27 @@ classDiagram
     }
 
     class Array {
-        -type_name: String
+        -of: ArrayType of its type
         -data: Vec~u8~
+    }
+
+    class ArrayType {
+        -name: &str
+        -element_bytes: usize
+        -references: bool
     }
 
     Heap "1" *-- "N" HeapValue
     HeapValue --> JavaInstance
     HeapValue --> Array
     JavaInstance "N" --> "1" Layout
+    Array "N" --> "1" ArrayType
 ```
 
 An instance is a block of 64-bit words, a header and then a word for every field; which field
-is in which word is in the `Layout` of its class, once for all its instances.
+is in which word is in the `Layout` of its class, once for all its instances. An array is its
+elements as bytes, and what its type says of them is in the `ArrayType`, once for all arrays
+of the type.
 See [object_layout.md](object_layout.md) for the whole of it.
 
 Every object has a size in bytes, the one it would have on HotSpot, and the heap counts what its

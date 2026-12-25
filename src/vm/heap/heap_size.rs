@@ -21,7 +21,7 @@ const MIN_INITIAL_HEAP_SIZE: u64 = 1024 * 1024;
 /// How much the heap may hold before its first collection without an `-Xms`, unless the maximum
 /// is less. HotSpot starts with 1/64 of the physical memory. A small object takes several times
 /// its size of the memory of this VM, though (`docs/object_layout.md`), and 8 MB of them some
-/// 50 MB: it does not let as much garbage pile up before it looks.
+/// 40 MB: it does not let as much garbage pile up before it looks.
 const INITIAL_HEAP_SIZE: u64 = 8 * 1024 * 1024;
 
 /// What the options set the sizes of the heap to.

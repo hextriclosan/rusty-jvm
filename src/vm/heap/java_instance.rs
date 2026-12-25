@@ -11,10 +11,11 @@ use crate::vm::heap::object_size;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use dashmap::DashMap;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// An instance of a class: its fields, a word each, behind a header.
 ///
@@ -221,6 +222,16 @@ impl Clone for JavaInstance {
     }
 }
 
+/// An array is written out as the name of its type and its bytes, for the dump of the heap.
+impl Serialize for Array {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut array = serializer.serialize_map(Some(2))?;
+        array.serialize_entry("type_name", self.of.name)?;
+        array.serialize_entry("data", &self.data)?;
+        array.end()
+    }
+}
+
 /// An instance is written out as its fields by the classes that declare them, for the dump of
 /// the heap.
 impl Serialize for JavaInstance {
@@ -234,28 +245,116 @@ impl Serialize for JavaInstance {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// An array: its elements as bytes, and what its type says of them.
+///
+/// The type is the same for every array of it, and is kept once ([`ArrayType`]). The array
+/// itself has only its elements, in the bytes each takes: one for a `byte` or a `boolean`, two
+/// for a `char` or a `short`, four for an `int`, a `float` or a reference, eight for a `long` or
+/// a `double`. Its length is the number of its bytes by that.
+#[derive(Debug, Clone)]
 pub(crate) struct Array {
-    type_name: String,
+    of: &'static ArrayType,
     data: Vec<u8>,
+}
+
+/// What all the arrays of one type have in common. There is one for each type an array was ever
+/// made of, and it lives as long as the VM does.
+#[derive(Debug)]
+pub(crate) struct ArrayType {
+    /// The name of the type as a descriptor: `[I`, `[Ljava/lang/String;`, `[[D`.
+    name: &'static str,
+    /// How many bytes an element takes.
+    element_bytes: usize,
+    /// Whether the elements are references: the type is one of arrays of objects or of arrays.
+    references: bool,
+    /// Whether an element of two bytes is a `char`, which has no sign, and not a `short`.
+    unsigned: bool,
+}
+
+/// How many bytes an element of an array of the type `type_name` takes.
+fn element_bytes(type_name: &str) -> usize {
+    match type_name {
+        "[B" | "[Z" => 1,
+        "[C" | "[S" => 2,
+        "[J" | "[D" => 8,
+        _ => 4,
+    }
+}
+
+impl ArrayType {
+    /// A type of arrays of primitives, whose elements take `element_bytes` each.
+    const fn of_primitives(name: &'static str, element_bytes: usize) -> Self {
+        Self {
+            name,
+            element_bytes,
+            references: false,
+            unsigned: false,
+        }
+    }
+
+    /// A type of arrays of anything else: of references, if the name says so.
+    fn of_others(name: &'static str) -> Self {
+        Self {
+            name,
+            element_bytes: element_bytes(name),
+            references: matches!(name.as_bytes().get(1), Some(b'L' | b'[')),
+            unsigned: false,
+        }
+    }
+
+    /// The type of the name `type_name`. Those of arrays of primitives are known beforehand; any
+    /// other is noted the first time an array of it is made.
+    pub(crate) fn of(type_name: &str) -> &'static ArrayType {
+        static BYTES: ArrayType = ArrayType::of_primitives("[B", 1);
+        static BOOLEANS: ArrayType = ArrayType::of_primitives("[Z", 1);
+        static SHORTS: ArrayType = ArrayType::of_primitives("[S", 2);
+        static CHARS: ArrayType = ArrayType {
+            unsigned: true,
+            ..ArrayType::of_primitives("[C", 2)
+        };
+        static INTS: ArrayType = ArrayType::of_primitives("[I", 4);
+        static FLOATS: ArrayType = ArrayType::of_primitives("[F", 4);
+        static LONGS: ArrayType = ArrayType::of_primitives("[J", 8);
+        static DOUBLES: ArrayType = ArrayType::of_primitives("[D", 8);
+        /// The types of arrays of references, by name.
+        static OTHERS: LazyLock<DashMap<&'static str, &'static ArrayType>> =
+            LazyLock::new(DashMap::new);
+
+        match type_name {
+            "[B" => &BYTES,
+            "[Z" => &BOOLEANS,
+            "[S" => &SHORTS,
+            "[C" => &CHARS,
+            "[I" => &INTS,
+            "[F" => &FLOATS,
+            "[J" => &LONGS,
+            "[D" => &DOUBLES,
+            _ => {
+                if let Some(known) = OTHERS.get(type_name) {
+                    return *known;
+                }
+                let name: &'static str = Box::leak(type_name.into());
+                *OTHERS
+                    .entry(name)
+                    .or_insert_with(|| Box::leak(Box::new(ArrayType::of_others(name))))
+            }
+        }
+    }
 }
 
 impl Array {
     pub fn new(type_name: &str, len: i32) -> Self {
+        let of = ArrayType::of(type_name);
         Self {
-            type_name: type_name.to_string(),
-            data: Self::allocate_data(type_name, len as usize),
+            of,
+            data: vec![0; len as usize * of.element_bytes],
         }
-    }
-
-    fn allocate_data(type_name: &str, len: usize) -> Vec<u8> {
-        vec![0; len * Self::bytes_size(type_name)]
     }
 
     /// What an array of `length` elements of the type `type_name` takes of the heap
     /// ([`object_size`]).
     pub(crate) fn size_of(type_name: &str, length: usize) -> u64 {
-        object_size::of_array(Self::bytes_size(type_name) as u64, length as u64)
+        object_size::of_array(element_bytes(type_name) as u64, length as u64)
     }
 
     /// What this array takes of the heap.
@@ -263,22 +362,9 @@ impl Array {
         object_size::of_array(1, self.data.len() as u64)
     }
 
-    fn bytes_size(type_name: &str) -> usize {
-        match type_name {
-            "[B" => 1,
-            "[C" => 2,
-            "[D" => 8,
-            "[F" => 4,
-            "[I" => 4,
-            "[J" => 8,
-            "[S" => 2,
-            "[Z" => 1,
-            _ => 4,
-        }
-    }
-
     pub fn new_with_values(type_name: &str, array: &[i32]) -> Self {
-        let size = Self::bytes_size(type_name);
+        let of = ArrayType::of(type_name);
+        let size = of.element_bytes;
         let converted_arr: Vec<u8> = array
             .iter()
             .flat_map(|&value| {
@@ -292,13 +378,13 @@ impl Array {
             .collect();
 
         Self {
-            type_name: type_name.to_string(),
+            of,
             data: converted_arr,
         }
     }
 
     pub fn get_value(&self, index: i32) -> Result<Vec<i32>> {
-        let size = Self::bytes_size(&self.type_name);
+        let size = self.of.element_bytes;
         let offset = index as usize * size;
 
         self.get_value_by_raw_offset(offset, size)
@@ -315,7 +401,7 @@ impl Array {
             1 => Ok(vec![src[0] as i8 as i32]),
             2 => {
                 let bytes: [u8; 2] = src.try_into()?;
-                let value = if self.type_name == "[C" {
+                let value = if self.of.unsigned {
                     u16::from_ne_bytes(bytes) as i32
                 } else {
                     i16::from_ne_bytes(bytes) as i32
@@ -342,7 +428,7 @@ impl Array {
     }
 
     pub fn set_value(&mut self, index: i32, value: Vec<i32>) -> Result<()> {
-        let size = Self::bytes_size(&self.type_name);
+        let size = self.of.element_bytes;
         let offset = index as usize * size;
 
         self.set_array_value_by_raw_offset(offset, value, size)
@@ -399,7 +485,7 @@ impl Array {
     }
 
     pub fn get_entire_value(&self) -> Vec<Vec<i32>> {
-        let size = Self::bytes_size(&self.type_name);
+        let size = self.of.element_bytes;
         let mut result = Vec::new();
         for i in 0..self.data.len() / size {
             let value = self.get_value(i as i32).unwrap();
@@ -410,7 +496,7 @@ impl Array {
 
     /// Whether the elements are references: the array is one of objects or of arrays.
     pub(crate) fn holds_references(&self) -> bool {
-        matches!(self.type_name.as_bytes().get(1), Some(b'L' | b'['))
+        self.of.references
     }
 
     /// The objects the elements refer to, null ones included as zero; nothing for an array of
@@ -427,13 +513,12 @@ impl Array {
     }
 
     pub fn get_length(&self) -> i32 {
-        let size = Self::bytes_size(&self.type_name);
-        let length = self.data.len() / size;
+        let length = self.data.len() / self.of.element_bytes;
         length as i32
     }
 
     pub fn type_name(&self) -> &str {
-        &self.type_name
+        self.of.name
     }
 
     pub fn raw_data(&self) -> &Vec<u8> {
@@ -730,6 +815,69 @@ mod tests {
                 "Parent.count": 5, "Parent.name": 0, "Parent.stamp": 0,
                 "Child.name": 9, "Child.ratio": 0,
             })
+        );
+    }
+
+    #[test]
+    fn should_keep_what_the_arrays_of_a_type_have_in_common_once() {
+        // one for every type, whoever asks and however often
+        for type_name in ["[I", "[C", "[Ljava/lang/String;", "[[D"] {
+            assert!(std::ptr::eq(
+                ArrayType::of(type_name),
+                ArrayType::of(type_name)
+            ));
+            assert!(std::ptr::eq(
+                Array::new(type_name, 3).of,
+                Array::new_with_values(type_name, &[1]).of
+            ));
+            assert_eq!(Array::new(type_name, 0).type_name(), type_name);
+        }
+        assert!(!std::ptr::eq(ArrayType::of("[I"), ArrayType::of("[F")));
+        assert!(!std::ptr::eq(
+            ArrayType::of("[Ljava/lang/String;"),
+            ArrayType::of("[Ljava/lang/Object;")
+        ));
+    }
+
+    #[test]
+    fn should_know_the_elements_of_an_array_by_its_type() {
+        for (type_name, bytes, references) in [
+            ("[Z", 1, false),
+            ("[B", 1, false),
+            ("[C", 2, false),
+            ("[S", 2, false),
+            ("[I", 4, false),
+            ("[F", 4, false),
+            ("[J", 8, false),
+            ("[D", 8, false),
+            ("[Ljava/lang/Object;", 4, true),
+            ("[[J", 4, true),
+        ] {
+            let of = ArrayType::of(type_name);
+            assert_eq!(of.name, type_name);
+            assert_eq!(of.element_bytes, bytes, "{type_name}");
+            assert_eq!(of.references, references, "{type_name}");
+            assert_eq!(Array::new(type_name, 5).raw_data().len(), 5 * bytes);
+            assert_eq!(Array::new(type_name, 5).get_length(), 5);
+        }
+    }
+
+    #[test]
+    fn should_read_a_char_without_a_sign_and_a_short_with_one() {
+        let chars = Array::new_with_values("[C", &[0xffff, 65]);
+        assert_eq!(chars.get_value(0).unwrap(), vec![0xffff]);
+        assert_eq!(chars.get_value(1).unwrap(), vec![65]);
+        let shorts = Array::new_with_values("[S", &[0xffff, 65]);
+        assert_eq!(shorts.get_value(0).unwrap(), vec![-1]);
+        assert_eq!(shorts.get_value(1).unwrap(), vec![65]);
+    }
+
+    #[test]
+    fn should_write_an_array_out_as_its_type_and_its_bytes() {
+        let array = Array::new_with_values("[B", &[1, 2, 3]);
+        assert_eq!(
+            serde_json::to_value(&array).unwrap(),
+            serde_json::json!({"type_name": "[B", "data": [1, 2, 3]})
         );
     }
 
