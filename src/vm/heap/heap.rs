@@ -8,7 +8,6 @@ use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
 use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
-use dashmap::mapref::one::{MappedRef, MappedRefMut, Ref, RefMut};
 use dashmap::DashMap;
 use serde::Serialize;
 use std::fs::File;
@@ -211,17 +210,11 @@ impl Heap {
         new: &[i32],
     ) -> Result<(Vec<i32>, bool)> {
         self.data
-            .get_mut(arrayref)
-            .and_then(|mut entry| match entry.value_mut() {
-                Arr(arr) => {
-                    let old = arr.get_value_by_raw_offset(offset, size).ok()?;
-                    let swapped = old.as_slice() == expected;
-                    if swapped {
-                        arr.set_array_value_by_raw_offset(offset, new.to_vec(), size)
-                            .ok()?;
-                    }
-                    Some((old, swapped))
-                }
+            .get(arrayref)
+            .and_then(|entry| match entry.value() {
+                Arr(arr) => arr
+                    .compare_and_exchange_by_raw_offset(offset, size, expected, new)
+                    .ok(),
                 _ => None,
             })
             .ok_or_else(|| Error::new_execution("error CAS array value by raw offset"))
@@ -292,8 +285,7 @@ impl Heap {
 
     /// Creates a `byte[]` holding `bytes`.
     pub(crate) fn create_byte_array(&self, bytes: &[u8]) -> i32 {
-        let values = bytes.iter().map(|byte| *byte as i32).collect::<Vec<_>>();
-        self.create_array_with_values("[B", &values)
+        self.place(Arr(Array::new_with_bytes("[B", bytes)))
     }
 
     pub(crate) fn get_entire_array(&self, array_ref: i32) -> Result<Array> {
@@ -314,10 +306,9 @@ impl Heap {
             .ok_or_else(|| Error::new_execution("error getting array"))
     }
 
-    pub(crate) fn get_entire_raw_data(
-        &self,
-        array_ref: i32,
-    ) -> Result<MappedRef<'_, i32, HeapValue, Vec<u8>>> {
+    /// Runs `with` on the array `array_ref` refers to. The part of the heap the array is in is
+    /// locked meanwhile, so `with` is to be short and to leave the heap alone.
+    fn with_array<R>(&self, array_ref: i32, with: impl FnOnce(&Array) -> Option<R>) -> Result<R> {
         if array_ref == 0 {
             return Err(Error::new_execution(
                 "NullPointerException: null array reference",
@@ -327,48 +318,48 @@ impl Heap {
         self.data
             .get(array_ref)
             .and_then(|entry| match entry.value() {
-                Arr(_) => Some(Ref::map(entry, |value| match value {
-                    Arr(arr) => arr.raw_data(),
-                    _ => unreachable!("already checked that this is an array"),
-                })),
+                Arr(array) => Some(with(array)),
                 Object(_) => None,
             })
-            .ok_or_else(|| Error::new_execution(&format!("instance is not an array: {array_ref}")))
+            .ok_or_else(|| {
+                Error::new_execution(&format!("instance is not an array: {array_ref}"))
+            })?
+            .ok_or_else(|| {
+                Error::new_execution(&format!("out of the bounds of the array {array_ref}"))
+            })
     }
 
-    pub(crate) fn get_entire_raw_data_mut(
+    /// A copy of the `len` bytes from `offset` on of the elements of an array, as they lie in
+    /// memory. Whoever asks has them for as long as it takes, to write them to a file, say,
+    /// with nothing of the heap held meanwhile.
+    pub(crate) fn get_array_bytes(
         &self,
         array_ref: i32,
-    ) -> Result<MappedRefMut<'_, i32, HeapValue, Vec<u8>>> {
-        if array_ref == 0 {
-            return Err(Error::new_execution(
-                "NullPointerException: null array reference",
-            )); //todo: throw an appropriate exception here
-        }
-
-        self.data
-            .get_mut(array_ref)
-            .and_then(|entry| match entry.value() {
-                Arr(_) => Some(RefMut::map(entry, |value| match value {
-                    Arr(arr) => arr.raw_data_mut(),
-                    _ => unreachable!("already checked that this is an array"),
-                })),
-                Object(_) => None,
-            })
-            .ok_or_else(|| Error::new_execution(&format!("instance is not an array: {array_ref}")))
+        offset: usize,
+        len: usize,
+    ) -> Result<Vec<u8>> {
+        self.with_array(array_ref, |array| array.read(offset, len))
     }
 
-    pub(crate) fn set_entire_array(&self, array_ref: i32, array_val: Array) -> Result<()> {
-        self.data
-            .get_mut(array_ref)
-            .and_then(|mut entry| match entry.value_mut() {
-                Arr(array) => {
-                    array.set_entire_value(array_val).ok()?;
-                    Some(())
-                }
-                _ => None,
-            })
-            .ok_or_else(|| Error::new_execution("error getting array"))
+    /// A copy of the bytes of all the elements of an array, as they lie in memory.
+    pub(crate) fn get_entire_array_bytes(&self, array_ref: i32) -> Result<Vec<u8>> {
+        self.with_array(array_ref, |array| array.read(0, array.byte_len()))
+    }
+
+    /// Sets the bytes from `offset` on of the elements of an array to `bytes`, as they lie in
+    /// memory.
+    pub(crate) fn set_array_bytes(
+        &self,
+        array_ref: i32,
+        offset: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.with_array(array_ref, |array| array.write(offset, bytes))
+    }
+
+    /// How many bytes the elements of an array take together.
+    pub(crate) fn get_array_byte_len(&self, array_ref: i32) -> Result<usize> {
+        self.with_array(array_ref, |array| Some(array.byte_len()))
     }
 
     pub(crate) fn get_array_value(&self, arrayref: i32, index: i32) -> Result<Vec<i32>> {
@@ -411,8 +402,8 @@ impl Heap {
         value: Vec<i32>,
     ) -> Result<()> {
         self.data
-            .get_mut(arrayref)
-            .and_then(|mut entry| match entry.value_mut() {
+            .get(arrayref)
+            .and_then(|entry| match entry.value() {
                 Arr(arr) => {
                     arr.set_value(index, value).ok()?;
                     Some(())
@@ -430,8 +421,8 @@ impl Heap {
         size: usize,
     ) -> Result<()> {
         self.data
-            .get_mut(arrayref)
-            .and_then(|mut entry| match entry.value_mut() {
+            .get(arrayref)
+            .and_then(|entry| match entry.value() {
                 Arr(arr) => {
                     arr.set_array_value_by_raw_offset(offset, value, size)
                         .ok()?;
@@ -548,17 +539,7 @@ impl Heap {
                 })
         }?;
 
-        let cloned_ref = match cloned_heap_value {
-            Object(new_instance) => self.create_instance(new_instance),
-            Arr(new_array) => {
-                let new_array_ref =
-                    self.create_array(new_array.type_name(), new_array.get_length());
-                self.set_entire_array(new_array_ref, new_array)?;
-                new_array_ref
-            }
-        };
-
-        Ok(cloned_ref)
+        Ok(self.place(cloned_heap_value))
     }
 }
 
@@ -635,6 +616,88 @@ mod tests {
         assert!(!heap.is_overfull());
         heap.create_array("[B", 0);
         assert!(heap.is_overfull());
+    }
+
+    #[test]
+    fn should_copy_the_bytes_of_an_array_out_and_in() {
+        let heap = Heap::default();
+        let array = heap.create_byte_array(&[1, 2, 3, 4, 5]);
+        assert_eq!(heap.get_array_len(array).unwrap(), 5);
+        assert_eq!(heap.get_array_value(array, 4).unwrap(), vec![5]);
+
+        assert_eq!(
+            heap.get_entire_array_bytes(array).unwrap(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(heap.get_array_bytes(array, 1, 3).unwrap(), vec![2, 3, 4]);
+        assert_eq!(heap.get_array_byte_len(array).unwrap(), 5);
+
+        heap.set_array_bytes(array, 3, &[9, 8]).unwrap();
+        assert_eq!(
+            heap.get_entire_array_bytes(array).unwrap(),
+            vec![1, 2, 3, 9, 8]
+        );
+
+        // of longs, the bytes are eight to an element
+        let longs = heap.create_array("[J", 2);
+        assert_eq!(heap.get_array_byte_len(longs).unwrap(), 16);
+        heap.set_array_bytes(longs, 8, &(-2i64).to_ne_bytes())
+            .unwrap();
+        assert_eq!(heap.get_array_value(longs, 1).unwrap(), vec![-1, -2]);
+    }
+
+    #[test]
+    fn should_copy_no_bytes_that_are_not_those_of_an_array() {
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        let array = heap.create_byte_array(&[1, 2, 3, 4, 5]);
+
+        // past its end
+        assert!(heap.get_array_bytes(array, 3, 3).is_err());
+        assert!(heap.set_array_bytes(array, 4, &[7, 7]).is_err());
+        assert_eq!(
+            heap.get_entire_array_bytes(array).unwrap(),
+            vec![1, 2, 3, 4, 5]
+        );
+        // of null, of an object that is no array, of no object
+        assert!(heap.get_array_bytes(0, 0, 0).is_err());
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        assert!(heap.get_entire_array_bytes(instance).is_err());
+        assert!(heap.set_array_bytes(instance, 0, &[]).is_err());
+        assert!(heap.get_array_byte_len(array + 100).is_err());
+    }
+
+    #[test]
+    fn should_write_an_element_of_an_array_for_any_number_of_threads() {
+        let heap = Heap::default();
+        let array = heap.create_array("[I", 4);
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let heap = &heap;
+                scope.spawn(move || {
+                    for round in 0..10_000 {
+                        heap.set_array_value(array, index, vec![round]).unwrap();
+                    }
+                });
+            }
+            // and compares and swaps one of another array meanwhile
+            let counter = heap.create_array("[J", 1);
+            for expected in 0..10_000 {
+                let (held, swapped) = heap
+                    .compare_and_exchange_array_by_raw_offset(
+                        counter,
+                        0,
+                        8,
+                        &[0, expected],
+                        &[0, expected + 1],
+                    )
+                    .unwrap();
+                assert_eq!((held, swapped), (vec![0, expected], true));
+            }
+        });
+        for index in 0..4 {
+            assert_eq!(heap.get_array_value(array, index).unwrap(), vec![9_999]);
+        }
     }
 
     #[test]

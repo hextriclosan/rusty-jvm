@@ -116,13 +116,7 @@ pub(crate) fn read_bytes(obj_ref: i32, bytes_ref: i32, off: i32, len: i32) -> Re
     if read_bytes == 0 {
         return Ok(-1);
     }
-    let mut array = HEAP.get_entire_array(bytes_ref)?;
-
-    for i in 0..read_bytes {
-        array.set_value(off + i as i32, vec![buffer[i] as i8 as i32])?;
-    }
-
-    HEAP.set_entire_array(bytes_ref, array)?;
+    HEAP.set_array_bytes(bytes_ref, off as usize, &buffer[..read_bytes])?;
 
     Ok(read_bytes as i32)
 }

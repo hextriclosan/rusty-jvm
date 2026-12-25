@@ -893,16 +893,9 @@ pub(crate) fn copy_memory0(
     // the offsets and size are not negative
     let bytes = bytes as usize;
     if src_base_ref != 0 {
-        // Collect source bytes into a local Vec before acquiring the dest guard to avoid
-        // deadlock when src and dest are in the same DashMap shard.
-        let to_copy = {
-            let raw = HEAP.get_entire_raw_data(src_base_ref)?;
-            raw.iter()
-                .skip(src_offset as usize)
-                .take(bytes)
-                .copied()
-                .collect::<Vec<_>>()
-        };
+        // The source is copied out before any of it is written to the destination, which gives
+        // memmove semantics when the two are ranges of one array that overlap
+        let to_copy = HEAP.get_array_bytes(src_base_ref, src_offset as usize, bytes)?;
 
         if dest_base_ref == 0 {
             // dest_offset is absolute address
@@ -913,9 +906,7 @@ pub(crate) fn copy_memory0(
                 ptr::copy(src, dst, len);
             }
         } else {
-            let mut arr_copy_to = HEAP.get_entire_raw_data_mut(dest_base_ref)?;
-            let input = &mut arr_copy_to[dest_offset as usize..dest_offset as usize + bytes];
-            input.copy_from_slice(to_copy.as_slice());
+            HEAP.set_array_bytes(dest_base_ref, dest_offset as usize, &to_copy)?;
         }
     } else {
         if dest_base_ref == 0 {
@@ -928,13 +919,9 @@ pub(crate) fn copy_memory0(
                 );
             }
         } else {
-            let ptr_copy_from = src_offset as usize as *const u8;
-            let mut arr_copy_to = HEAP.get_entire_raw_data_mut(dest_base_ref)?;
-            unsafe {
-                let output = &mut arr_copy_to[dest_offset as usize..dest_offset as usize + bytes];
-
-                ptr::copy(ptr_copy_from, output.as_mut_ptr(), bytes);
-            }
+            let to_copy =
+                unsafe { std::slice::from_raw_parts(src_offset as usize as *const u8, bytes) };
+            HEAP.set_array_bytes(dest_base_ref, dest_offset as usize, to_copy)?;
         }
     }
 
@@ -957,16 +944,13 @@ pub(crate) fn copy_swap_memory0(
     let total_bytes = bytes as usize;
     let elem_size = elem_size as usize;
 
-    // Copying the source out first gives memmove semantics for overlapping ranges, and avoids a
-    // deadlock when src and dest are in the same DashMap shard
+    // Copying the source out first gives memmove semantics for overlapping ranges
     let src_data = if src_base_ref == 0 {
         unsafe {
             std::slice::from_raw_parts(src_offset as usize as *const u8, total_bytes).to_vec()
         }
     } else {
-        let src_raw = HEAP.get_entire_raw_data(src_base_ref)?;
-        let src_start = src_offset as usize;
-        src_raw[src_start..src_start + total_bytes].to_vec()
+        HEAP.get_array_bytes(src_base_ref, src_offset as usize, total_bytes)?
     };
 
     let swapped = src_data
@@ -982,9 +966,7 @@ pub(crate) fn copy_swap_memory0(
             );
         }
     } else {
-        let mut dest_raw = HEAP.get_entire_raw_data_mut(dest_base_ref)?;
-        let dest_start = dest_offset as usize;
-        dest_raw[dest_start..dest_start + total_bytes].copy_from_slice(&swapped);
+        HEAP.set_array_bytes(dest_base_ref, dest_offset as usize, &swapped)?;
     }
 
     Ok(())
@@ -1041,15 +1023,14 @@ pub(crate) fn set_memory0(
         // Unsafe.setMemory has already checked that the object is a primitive array and that
         // offset and bytes are not negative. HotSpot doesn't check the range; we can't write
         // outside the array, so that is an error
-        let start = offset as usize;
-        let mut data = HEAP.get_entire_raw_data_mut(obj_ref)?;
-        let region = data.get_mut(start..start + bytes as usize).ok_or_else(|| {
-            Error::new_execution(&format!(
-                "setMemory of {bytes} bytes at offset {offset} is out of bounds of the array"
-            ))
-        })?;
-        region.fill(value as u8);
-        return Ok(());
+        let filled = vec![value as u8; bytes as usize];
+        return HEAP
+            .set_array_bytes(obj_ref, offset as usize, &filled)
+            .map_err(|_| {
+                Error::new_execution(&format!(
+                    "setMemory of {bytes} bytes at offset {offset} is out of bounds of the array"
+                ))
+            });
     }
 
     let dst_ptr = offset as *mut u8;

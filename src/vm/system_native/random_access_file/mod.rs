@@ -111,8 +111,7 @@ pub(crate) fn write_bytes0(obj_ref: i32, bytes_ref: i32, offset: i32, len: i32) 
 
     // Copied out of the array first: the write may block, and the array is not to be held on to
     // by a thread that is blocked.
-    let input =
-        HEAP.get_entire_raw_data(bytes_ref)?[offset as usize..(offset + len) as usize].to_vec();
+    let input = HEAP.get_array_bytes(bytes_ref, offset as usize, len as usize)?;
     safepoint::blocking(|| file.write_all(&input))?;
 
     Ok(())
@@ -140,8 +139,7 @@ pub(crate) fn read_bytes0(obj_ref: i32, bytes_ref: i32, offset: i32, len: i32) -
     match read {
         Ok(n) if n == 0 => Ok(-1),
         Ok(n) => {
-            let mut array = HEAP.get_entire_raw_data_mut(bytes_ref)?;
-            array[offset as usize..offset as usize + n].copy_from_slice(&input[..n]);
+            HEAP.set_array_bytes(bytes_ref, offset as usize, &input[..n])?;
             Ok(n as i32)
         }
         Err(e) => {

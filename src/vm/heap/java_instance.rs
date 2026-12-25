@@ -2,7 +2,8 @@
 //!
 //! An instance is a block of words of 64 bits, a header and then a word for every field
 //! ([`JavaInstance`]). Which field is in which word is the business of the class, which has a
-//! [`Layout`] for all its instances; the block has the values and nothing else. See
+//! [`Layout`] for all its instances; the block has the values and nothing else. An array is its
+//! elements, one after the other in words of the same kind ([`Array`]). See
 //! `docs/object_layout.md`.
 
 use crate::vm::error::{Error, Result};
@@ -14,7 +15,8 @@ use crate::vm::method_area::loaded_classes::CLASSES;
 use dashmap::DashMap;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::alloc;
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
 
 /// An instance of a class: its fields, a word each, behind a header.
@@ -246,7 +248,7 @@ impl Serialize for Array {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         let mut array = serializer.serialize_map(Some(2))?;
         array.serialize_entry("type_name", self.of.name)?;
-        array.serialize_entry("data", &self.data)?;
+        array.serialize_entry("data", &self.read(0, self.bytes).unwrap_or_default())?;
         array.end()
     }
 }
@@ -264,16 +266,133 @@ impl Serialize for JavaInstance {
     }
 }
 
-/// An array: its elements as bytes, and what its type says of them.
+/// An array: its elements, and what its type says of them.
 ///
 /// The type is the same for every array of it, and is kept once ([`ArrayType`]). The array
-/// itself has only its elements, in the bytes each takes: one for a `byte` or a `boolean`, two
-/// for a `char` or a `short`, four for an `int`, a `float` or a reference, eight for a `long` or
-/// a `double`. Its length is the number of its bytes by that.
-#[derive(Debug, Clone)]
+/// itself has only its elements, one after the other, each in the bytes it takes: one for a
+/// `byte` or a `boolean`, two for a `char` or a `short`, four for an `int`, a `float` or a
+/// reference, eight for a `long` or a `double`. An `int[3]`:
+///
+/// ```text
+///   byte 0        4        8        12       16
+///      ┌────────┬────────┬────────┬ ─ ─ ─ ─ ┐
+///      │ [0]    │ [1]    │ [2]    │
+///      └────────┴────────┴────────┴ ─ ─ ─ ─ ┘
+///        word 0            word 1
+/// ```
+///
+/// The bytes are in words of 64 bits, so that an element of any size lies where the machine
+/// reads and writes one at once, and the words are atomics. An element is read and written
+/// through a shared reference to the array, by any number of threads at once, as Java allows it
+/// of an element, and compared and swapped as one. Nothing here takes a lock.
+///
+/// **An element is read and written as a whole**, by an atomic of its own size: no thread sees
+/// half of what another wrote. So is what `Unsafe` reads and writes in another size than the
+/// elements have, a `long` in an array of bytes, wherever a whole one of its size lies, at a
+/// multiple of that size. Anywhere else it goes byte by byte, and another thread may see half
+/// of it, as it may on the machine itself.
+///
+/// Every read and write of an element is ordered as strictly as that of a `volatile` variable
+/// has to be, for the reason [`JavaInstance`] gives. Bytes copied in and out by the lot
+/// ([`read`](Self::read), [`write`](Self::write)) are not: no such copy is one a program can
+/// declare `volatile`.
+#[derive(Debug)]
 pub(crate) struct Array {
     of: &'static ArrayType,
-    data: Vec<u8>,
+    /// How many bytes its elements take together.
+    bytes: usize,
+    /// The elements, from the first byte of the first word on.
+    words: Box<[AtomicU64]>,
+}
+
+/// How an element is read and written.
+const ELEMENT: Ordering = Ordering::SeqCst;
+/// How bytes are copied in and out by the lot.
+const BULK: Ordering = Ordering::Relaxed;
+
+/// An atomic integer of one, two, four or eight bytes, by which an array is read and written. A
+/// value goes in and out of it as the lowest of its bytes in a `u64`.
+///
+/// # Safety
+///
+/// It is to be what [`Array::atoms`] takes the bytes of an array for: [`BYTES`](Self::BYTES)
+/// bytes, any bits of which are a value of it, aligned no more strictly than an `AtomicU64`,
+/// and read and written through a shared reference.
+unsafe trait Atom {
+    /// How many bytes it is of.
+    const BYTES: usize;
+
+    fn get(&self, order: Ordering) -> u64;
+
+    fn set(&self, value: u64, order: Ordering);
+
+    /// Sets it to `new` if it holds `expected`. Returns what it held, and whether that was
+    /// `expected`.
+    fn exchange(&self, expected: u64, new: u64, order: Ordering) -> (u64, bool);
+
+    /// The value whose bytes in memory are `bytes`, [`BYTES`](Self::BYTES) of them.
+    fn of_bytes(bytes: &[u8]) -> u64;
+
+    /// Writes the bytes `value` has in memory to `bytes`, [`BYTES`](Self::BYTES) of them.
+    fn to_bytes(value: u64, bytes: &mut [u8]);
+}
+
+macro_rules! impl_atom {
+    ($atomic:ty, $integer:ty) => {
+        // SAFETY: an atomic integer has the size and the bits of its integer, and is aligned
+        // to its size.
+        unsafe impl Atom for $atomic {
+            const BYTES: usize = size_of::<$integer>();
+
+            fn get(&self, order: Ordering) -> u64 {
+                self.load(order) as u64
+            }
+
+            fn set(&self, value: u64, order: Ordering) {
+                self.store(value as $integer, order)
+            }
+
+            fn exchange(&self, expected: u64, new: u64, order: Ordering) -> (u64, bool) {
+                match self.compare_exchange(expected as $integer, new as $integer, order, order) {
+                    Ok(held) => (held as u64, true),
+                    Err(held) => (held as u64, false),
+                }
+            }
+
+            fn of_bytes(bytes: &[u8]) -> u64 {
+                let mut value = [0; size_of::<$integer>()];
+                value.copy_from_slice(bytes);
+                <$integer>::from_ne_bytes(value) as u64
+            }
+
+            fn to_bytes(value: u64, bytes: &mut [u8]) {
+                bytes.copy_from_slice(&(value as $integer).to_ne_bytes())
+            }
+        }
+    };
+}
+impl_atom!(AtomicU8, u8);
+impl_atom!(AtomicU16, u16);
+impl_atom!(AtomicU32, u32);
+impl_atom!(AtomicU64, u64);
+
+/// `count` words that hold zero, in memory the allocator hands out zeroed: an array of any
+/// length is made without a write to its words, and takes its memory as it is written to.
+fn zeroed_words(count: usize) -> Box<[AtomicU64]> {
+    if count == 0 {
+        return Box::default();
+    }
+    let layout = alloc::Layout::array::<AtomicU64>(count).expect("an array too large for memory");
+    // SAFETY: `layout` is not of size zero. The memory is that of `count` atomics by its layout,
+    // and an atomic integer whose bits are all zero is one that holds zero. The box frees it
+    // with the allocator and the layout it was allocated with.
+    unsafe {
+        let words = alloc::alloc_zeroed(layout).cast::<AtomicU64>();
+        if words.is_null() {
+            alloc::handle_alloc_error(layout);
+        }
+        Box::from_raw(std::ptr::slice_from_raw_parts_mut(words, count))
+    }
 }
 
 /// What all the arrays of one type have in common. There is one for each type an array was ever
@@ -364,9 +483,15 @@ impl ArrayType {
 impl Array {
     pub fn new(type_name: &str, len: i32) -> Self {
         let of = ArrayType::of(type_name);
+        Self::zeroed(of, len as usize * of.element_bytes)
+    }
+
+    /// An array of the type `of` whose elements take `bytes` bytes together, each of them zero.
+    fn zeroed(of: &'static ArrayType, bytes: usize) -> Self {
         Self {
             of,
-            data: vec![0; len as usize * of.element_bytes],
+            bytes,
+            words: zeroed_words(bytes.div_ceil(size_of::<AtomicU64>())),
         }
     }
 
@@ -378,27 +503,145 @@ impl Array {
 
     /// What this array takes of the heap.
     pub(crate) fn size(&self) -> u64 {
-        object_size::of_array(1, self.data.len() as u64)
+        object_size::of_array(1, self.bytes as u64)
     }
 
+    /// An array of the type `type_name` with an element for each of `array`.
     pub fn new_with_values(type_name: &str, array: &[i32]) -> Self {
-        let of = ArrayType::of(type_name);
-        let size = of.element_bytes;
-        let converted_arr: Vec<u8> = array
-            .iter()
-            .flat_map(|&value| {
-                let bytes = value.to_ne_bytes();
-                if cfg!(target_endian = "big") {
-                    bytes[4 - size..4].to_vec()
-                } else {
-                    bytes[0..size].to_vec()
-                }
-            })
-            .collect();
+        let new = Self::new(type_name, array.len() as i32);
+        let size = new.of.element_bytes;
+        for (index, value) in array.iter().enumerate() {
+            new.store(index * size, size, *value as i64 as u64, BULK);
+        }
+        new
+    }
 
-        Self {
-            of,
-            data: converted_arr,
+    /// An array of the type `type_name` whose elements are `bytes`, as they lie in memory.
+    pub(crate) fn new_with_bytes(type_name: &str, bytes: &[u8]) -> Self {
+        let new = Self::zeroed(ArrayType::of(type_name), bytes.len());
+        new.write(0, bytes);
+        new
+    }
+
+    /// The array as atomics of the size of `A`: as many as there are whole ones in its bytes.
+    ///
+    /// The elements of an array are only ever got at as atomics of their own size, so the
+    /// threads of a program that reads and writes them never get in each other's way. Bytes of
+    /// an array that `Unsafe` reads and writes in another size while another thread writes them
+    /// are a matter of the machine, as they are on HotSpot: one whole store or the other, on
+    /// every machine this runs on.
+    fn atoms<A: Atom>(&self) -> &[A] {
+        // SAFETY: the words are at least `self.bytes` bytes that `self` owns, and the slice
+        // borrows `self`. They are aligned for an `AtomicU64`, and so for any `Atom`, any bits
+        // of whose bytes are a value of it. The words are atomics themselves: nothing reads or
+        // writes them but through a shared reference to an atomic.
+        unsafe {
+            std::slice::from_raw_parts(self.words.as_ptr().cast::<A>(), self.bytes / A::BYTES)
+        }
+    }
+
+    /// What the `size` bytes at `offset` hold, as [`Atom`] has it. `None` if they are not bytes
+    /// of the array, or the size is that of no value.
+    fn load(&self, offset: usize, size: usize, order: Ordering) -> Option<u64> {
+        match size {
+            1 => self.load_as::<AtomicU8>(offset, order),
+            2 => self.load_as::<AtomicU16>(offset, order),
+            4 => self.load_as::<AtomicU32>(offset, order),
+            8 => self.load_as::<AtomicU64>(offset, order),
+            _ => None,
+        }
+    }
+
+    fn load_as<A: Atom>(&self, offset: usize, order: Ordering) -> Option<u64> {
+        if offset % A::BYTES == 0 {
+            return Some(self.atoms::<A>().get(offset / A::BYTES)?.get(order));
+        }
+        // not where a whole one lies: byte by byte
+        let atoms = self.atoms::<AtomicU8>();
+        let atoms = atoms.get(offset..offset.checked_add(A::BYTES)?)?;
+        let mut bytes = [0; 8];
+        for (byte, atom) in bytes.iter_mut().zip(atoms) {
+            *byte = atom.load(order);
+        }
+        Some(A::of_bytes(&bytes[..A::BYTES]))
+    }
+
+    /// Sets the `size` bytes at `offset` to the lowest bytes of `value`. `None` if they are not
+    /// bytes of the array, or the size is that of no value.
+    fn store(&self, offset: usize, size: usize, value: u64, order: Ordering) -> Option<()> {
+        match size {
+            1 => self.store_as::<AtomicU8>(offset, value, order),
+            2 => self.store_as::<AtomicU16>(offset, value, order),
+            4 => self.store_as::<AtomicU32>(offset, value, order),
+            8 => self.store_as::<AtomicU64>(offset, value, order),
+            _ => None,
+        }
+    }
+
+    fn store_as<A: Atom>(&self, offset: usize, value: u64, order: Ordering) -> Option<()> {
+        if offset % A::BYTES == 0 {
+            self.atoms::<A>().get(offset / A::BYTES)?.set(value, order);
+            return Some(());
+        }
+        // not where a whole one lies: byte by byte
+        let atoms = self.atoms::<AtomicU8>();
+        let atoms = atoms.get(offset..offset.checked_add(A::BYTES)?)?;
+        let mut bytes = [0; 8];
+        A::to_bytes(value, &mut bytes[..A::BYTES]);
+        for (byte, atom) in bytes.iter().zip(atoms) {
+            atom.store(*byte, order);
+        }
+        Some(())
+    }
+
+    /// Sets the `size` bytes at `offset` to `new` if they hold `expected`, at once: returns what
+    /// they held, and whether that was `expected`. `None` if they are not bytes of the array, or
+    /// do not lie where a whole value of the size does: there is no doing it at once then.
+    fn exchange(
+        &self,
+        offset: usize,
+        size: usize,
+        expected: u64,
+        new: u64,
+    ) -> Option<(u64, bool)> {
+        match size {
+            1 => self.exchange_as::<AtomicU8>(offset, expected, new),
+            2 => self.exchange_as::<AtomicU16>(offset, expected, new),
+            4 => self.exchange_as::<AtomicU32>(offset, expected, new),
+            8 => self.exchange_as::<AtomicU64>(offset, expected, new),
+            _ => None,
+        }
+    }
+
+    fn exchange_as<A: Atom>(&self, offset: usize, expected: u64, new: u64) -> Option<(u64, bool)> {
+        if offset % A::BYTES != 0 {
+            return None;
+        }
+        let atom = self.atoms::<A>().get(offset / A::BYTES)?;
+        Some(atom.exchange(expected, new, ELEMENT))
+    }
+
+    /// The value of `size` bytes that `held` is, as the VM hands values about: one `i32`, or two
+    /// for a value of eight bytes, the upper half first. A value of two bytes has no sign in an
+    /// array of `char`.
+    fn chunks(&self, held: u64, size: usize) -> Vec<i32> {
+        match size {
+            1 => vec![held as u8 as i8 as i32],
+            2 if self.of.unsigned => vec![held as u16 as i32],
+            2 => vec![held as u16 as i16 as i32],
+            4 => vec![held as u32 as i32],
+            _ => i64_to_vec(held as i64),
+        }
+    }
+
+    /// What `chunks` are to an [`Atom`] of `size` bytes: the reverse of [`chunks`](Self::chunks).
+    fn value_of(chunks: &[i32], size: usize) -> Result<u64> {
+        match (size, chunks) {
+            (8, [_, _]) => Ok(vec_to_i64(chunks) as u64),
+            (1 | 2 | 4, [value, ..]) => Ok(*value as u32 as u64),
+            _ => Err(Error::new_execution(&format!(
+                "{chunks:?} is no value of {size} bytes for an array"
+            ))),
         }
     }
 
@@ -410,43 +653,13 @@ impl Array {
     }
 
     pub fn get_value_by_raw_offset(&self, offset: usize, size: usize) -> Result<Vec<i32>> {
-        let src = self.data.get(offset..offset + size)
-            .ok_or_else(|| Error::new_execution(&format!(
-                "get_value_by_raw_offset: offset out of bounds: offset={offset}, size={size}, data_len={}",
-                self.data.len()
-            )))?;
-
-        match size {
-            1 => Ok(vec![src[0] as i8 as i32]),
-            2 => {
-                let bytes: [u8; 2] = src.try_into()?;
-                let value = if self.of.unsigned {
-                    u16::from_ne_bytes(bytes) as i32
-                } else {
-                    i16::from_ne_bytes(bytes) as i32
-                };
-                Ok(vec![value])
-            }
-            4 => {
-                let bytes: [u8; 4] = src.try_into()?;
-                Ok(vec![i32::from_ne_bytes(bytes)])
-            }
-            8 => {
-                let bytes: [u8; 8] = src.try_into()?;
-                let (high, low) = bytes.split_at(4);
-                let high = i32::from_ne_bytes(high.try_into()?);
-                let low = i32::from_ne_bytes(low.try_into()?);
-                if cfg!(target_endian = "big") {
-                    Ok(vec![high, low])
-                } else {
-                    Ok(vec![low, high])
-                }
-            }
-            _ => Err(Error::new_execution(&format!("Invalid size: {size}"))),
-        }
+        let held = self
+            .load(offset, size, ELEMENT)
+            .ok_or_else(|| self.out_of_bounds("get_value_by_raw_offset", offset, size))?;
+        Ok(self.chunks(held, size))
     }
 
-    pub fn set_value(&mut self, index: i32, value: Vec<i32>) -> Result<()> {
+    pub fn set_value(&self, index: i32, value: Vec<i32>) -> Result<()> {
         let size = self.of.element_bytes;
         let offset = index as usize * size;
 
@@ -454,59 +667,109 @@ impl Array {
     }
 
     pub fn set_array_value_by_raw_offset(
-        &mut self,
+        &self,
         offset: usize,
         value: Vec<i32>,
         size: usize,
     ) -> Result<()> {
-        let data_len = self.data.len();
-        match size {
-            1..=4 => {
-                let bytes = value[0].to_ne_bytes();
-                let slice = if cfg!(target_endian = "big") {
-                    &bytes[4 - size..]
-                } else {
-                    &bytes[..size]
-                };
-                self.data
-                    .get_mut(offset..offset + size)
-                    .ok_or_else(|| Error::new_execution(&format!(
-                        "set_array_value_by_raw_offset: offset out of bounds (offset={offset}, size={size}, data_len={data_len})"
-                    )))?
-                    .copy_from_slice(slice);
-            }
-            8 => {
-                let mut buf = [0u8; 8];
-                if cfg!(target_endian = "big") {
-                    buf[..4].copy_from_slice(&value[0].to_ne_bytes());
-                    buf[4..].copy_from_slice(&value[1].to_ne_bytes());
-                } else {
-                    buf[..4].copy_from_slice(&value[1].to_ne_bytes());
-                    buf[4..].copy_from_slice(&value[0].to_ne_bytes());
-                }
-
-                self.data
-                    .get_mut(offset..offset + 8)
-                    .ok_or_else(|| Error::new_execution(&format!(
-                        "set_array_value_by_raw_offset: offset out of bounds (offset={offset}, size=8, data_len={data_len})"
-                    )))?
-                    .copy_from_slice(&buf);
-            }
-            _ => return Err(Error::new_execution(&format!("Invalid size: {size}"))),
-        }
-
-        Ok(())
+        let value = Self::value_of(&value, size)?;
+        self.store(offset, size, value, ELEMENT)
+            .ok_or_else(|| self.out_of_bounds("set_array_value_by_raw_offset", offset, size))
     }
 
-    pub fn set_entire_value(&mut self, value: Array) -> Result<()> {
-        self.data = value.data;
-        Ok(())
+    /// Sets the value of `size` bytes at `offset` to `new` if it is `expected`, at once, as a
+    /// thread that compares and swaps expects it. Returns the value it was, and whether it was
+    /// swapped.
+    pub(crate) fn compare_and_exchange_by_raw_offset(
+        &self,
+        offset: usize,
+        size: usize,
+        expected: &[i32],
+        new: &[i32],
+    ) -> Result<(Vec<i32>, bool)> {
+        let expected = Self::value_of(expected, size)?;
+        let new = Self::value_of(new, size)?;
+        let (held, swapped) = self.exchange(offset, size, expected, new).ok_or_else(|| {
+            self.out_of_bounds("compare_and_exchange_by_raw_offset", offset, size)
+        })?;
+        Ok((self.chunks(held, size), swapped))
+    }
+
+    /// The error of `operation` on `size` bytes at `offset` that are not there to do it on.
+    fn out_of_bounds(&self, operation: &str, offset: usize, size: usize) -> Error {
+        Error::new_execution(&format!(
+            "{operation}: no value of {size} bytes at offset {offset} of an array of {} bytes",
+            self.bytes
+        ))
+    }
+
+    /// The `len` bytes from `offset` on, as they lie in memory: a copy of them. `None` if they
+    /// are not all bytes of the array.
+    ///
+    /// Whole elements are read as elements are, each at once.
+    pub(crate) fn read(&self, offset: usize, len: usize) -> Option<Vec<u8>> {
+        let end = offset.checked_add(len).filter(|end| *end <= self.bytes)?;
+        let mut bytes = vec![0; len];
+        match self.element_size_for(offset, len) {
+            2 => self.read_as::<AtomicU16>(offset, end, &mut bytes),
+            4 => self.read_as::<AtomicU32>(offset, end, &mut bytes),
+            8 => self.read_as::<AtomicU64>(offset, end, &mut bytes),
+            _ => self.read_as::<AtomicU8>(offset, end, &mut bytes),
+        }
+        Some(bytes)
+    }
+
+    fn read_as<A: Atom>(&self, offset: usize, end: usize, bytes: &mut [u8]) {
+        let atoms = &self.atoms::<A>()[offset / A::BYTES..end / A::BYTES];
+        for (atom, bytes) in atoms.iter().zip(bytes.chunks_exact_mut(A::BYTES)) {
+            A::to_bytes(atom.get(BULK), bytes);
+        }
+    }
+
+    /// Sets the bytes from `offset` on to `bytes`, as they lie in memory. `None`, with nothing
+    /// written, if they are not all bytes of the array.
+    ///
+    /// Whole elements are written as elements are, each at once.
+    pub(crate) fn write(&self, offset: usize, bytes: &[u8]) -> Option<()> {
+        let end = offset
+            .checked_add(bytes.len())
+            .filter(|end| *end <= self.bytes)?;
+        match self.element_size_for(offset, bytes.len()) {
+            2 => self.write_as::<AtomicU16>(offset, end, bytes),
+            4 => self.write_as::<AtomicU32>(offset, end, bytes),
+            8 => self.write_as::<AtomicU64>(offset, end, bytes),
+            _ => self.write_as::<AtomicU8>(offset, end, bytes),
+        }
+        Some(())
+    }
+
+    fn write_as<A: Atom>(&self, offset: usize, end: usize, bytes: &[u8]) {
+        let atoms = &self.atoms::<A>()[offset / A::BYTES..end / A::BYTES];
+        for (atom, bytes) in atoms.iter().zip(bytes.chunks_exact(A::BYTES)) {
+            atom.set(A::of_bytes(bytes), BULK);
+        }
+    }
+
+    /// The size bytes are copied in and out by, `len` of them from `offset` on: that of an
+    /// element if they are whole elements, and one byte if they are not.
+    fn element_size_for(&self, offset: usize, len: usize) -> usize {
+        let size = self.of.element_bytes;
+        if offset % size == 0 && len % size == 0 {
+            size
+        } else {
+            1
+        }
+    }
+
+    /// How many bytes the elements take together.
+    pub(crate) fn byte_len(&self) -> usize {
+        self.bytes
     }
 
     pub fn get_entire_value(&self) -> Vec<Vec<i32>> {
         let size = self.of.element_bytes;
         let mut result = Vec::new();
-        for i in 0..self.data.len() / size {
+        for i in 0..self.bytes / size {
             let value = self.get_value(i as i32).unwrap();
             result.push(value);
         }
@@ -521,31 +784,30 @@ impl Array {
     /// The objects the elements refer to, null ones included as zero; nothing for an array of
     /// primitives.
     pub(crate) fn references(&self) -> impl Iterator<Item = i32> + '_ {
-        let elements: &[u8] = if self.holds_references() {
-            &self.data
+        let elements: &[AtomicU32] = if self.holds_references() {
+            self.atoms()
         } else {
             &[]
         };
-        elements
-            .chunks_exact(4)
-            .map(|chunk| i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        elements.iter().map(|element| element.load(BULK) as i32)
     }
 
     pub fn get_length(&self) -> i32 {
-        let length = self.data.len() / self.of.element_bytes;
+        let length = self.bytes / self.of.element_bytes;
         length as i32
     }
 
     pub fn type_name(&self) -> &str {
         self.of.name
     }
+}
 
-    pub fn raw_data(&self) -> &Vec<u8> {
-        &self.data
-    }
-
-    pub fn raw_data_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.data
+/// A copy of an array has the same elements: what `Object.clone()` makes.
+impl Clone for Array {
+    fn clone(&self) -> Self {
+        let copy = Self::zeroed(self.of, self.bytes);
+        copy.write(0, &self.read(0, self.bytes).unwrap_or_default());
+        copy
     }
 }
 
@@ -876,9 +1138,255 @@ mod tests {
             assert_eq!(of.name, type_name);
             assert_eq!(of.element_bytes, bytes, "{type_name}");
             assert_eq!(of.references, references, "{type_name}");
-            assert_eq!(Array::new(type_name, 5).raw_data().len(), 5 * bytes);
+            assert_eq!(Array::new(type_name, 5).byte_len(), 5 * bytes);
             assert_eq!(Array::new(type_name, 5).get_length(), 5);
         }
+    }
+
+    #[test]
+    fn should_read_an_element_of_any_type_as_it_was_written() {
+        for (type_name, value) in [
+            ("[Z", vec![1]),
+            ("[B", vec![-128]),
+            ("[C", vec![0xfffe]),
+            ("[S", vec![-32768]),
+            ("[I", vec![i32::MIN + 7]),
+            ("[F", vec![f32::MIN.to_bits() as i32]),
+            ("[J", vec![i32::MIN + 7, -9]),
+            ("[D", vec![0x7ff0_0000, 1]),
+            ("[Ljava/lang/Object;", vec![i32::MAX]),
+        ] {
+            let array = Array::new(type_name, 3);
+            array.set_value(1, value.clone()).unwrap();
+            assert_eq!(array.get_value(1).unwrap(), value, "{type_name}");
+            // and its neighbours are as they were
+            let zero = vec![0; value.len()];
+            assert_eq!(array.get_value(0).unwrap(), zero, "{type_name}");
+            assert_eq!(array.get_value(2).unwrap(), zero, "{type_name}");
+            // there is no element past the last
+            assert!(array.get_value(3).is_err(), "{type_name}");
+            assert!(array.set_value(3, value).is_err(), "{type_name}");
+        }
+    }
+
+    #[test]
+    fn should_make_an_array_of_any_length_with_every_element_zero() {
+        for length in [0, 1, 7, 8, 9, 1000] {
+            let array = Array::new("[B", length);
+            assert_eq!(array.get_length(), length);
+            assert_eq!(
+                array.read(0, length as usize).unwrap(),
+                vec![0; length as usize]
+            );
+        }
+        let longs = Array::new("[J", 100_000);
+        assert!(longs
+            .get_entire_value()
+            .iter()
+            .all(|value| value == &[0, 0]));
+    }
+
+    #[test]
+    fn should_have_its_elements_as_they_lie_in_memory() {
+        let ints = Array::new_with_values("[I", &[1, -2, 0x0102_0304]);
+        let bytes: Vec<u8> = [1i32, -2, 0x0102_0304]
+            .iter()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        assert_eq!(ints.read(0, 12).unwrap(), bytes);
+        // a part of them: whole elements, and bytes of them that are none
+        assert_eq!(ints.read(4, 8).unwrap(), bytes[4..]);
+        assert_eq!(ints.read(1, 9).unwrap(), bytes[1..10]);
+        assert_eq!(ints.read(12, 0).unwrap(), Vec::<u8>::new());
+        // nothing that is not all there
+        assert!(ints.read(8, 5).is_none());
+        assert!(ints.read(13, 0).is_none());
+        assert!(ints.read(usize::MAX, 2).is_none());
+
+        // and made of its bytes, it is what it was
+        let copy = Array::new_with_bytes("[I", &bytes);
+        assert_eq!(copy.get_entire_value(), ints.get_entire_value());
+        let longs = Array::new_with_bytes("[J", &0x0102_0304_0506_0708_i64.to_ne_bytes());
+        assert_eq!(longs.get_value(0).unwrap(), vec![0x0102_0304, 0x0506_0708]);
+    }
+
+    #[test]
+    fn should_write_the_bytes_of_its_elements() {
+        let shorts = Array::new_with_values("[S", &[1, 2, 3, 4]);
+        // whole elements
+        let two: Vec<u8> = [-5i16, 600]
+            .iter()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        shorts.write(2, &two).unwrap();
+        assert_eq!(
+            shorts.get_entire_value(),
+            vec![vec![1], vec![-5], vec![600], vec![4]]
+        );
+        // bytes that are no whole elements
+        shorts.write(1, &[0xff, 0xff, 0xff]).unwrap();
+        let mut bytes: Vec<u8> = [1i16, -5, 600, 4]
+            .iter()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        bytes[1..4].fill(0xff);
+        assert_eq!(shorts.read(0, 8).unwrap(), bytes);
+        // nothing is written of what does not all fit
+        assert!(shorts.write(6, &[9, 9, 9]).is_none());
+        assert_eq!(shorts.read(0, 8).unwrap(), bytes);
+    }
+
+    #[test]
+    fn should_read_and_write_a_value_of_another_size_than_its_elements() {
+        // a long, an int and a short in an array of bytes, where a whole one of the size lies
+        let bytes = Array::new("[B", 16);
+        let long = 0x0102_0304_0506_0708_i64;
+        bytes
+            .set_array_value_by_raw_offset(8, i64_to_vec(long), 8)
+            .unwrap();
+        bytes.set_array_value_by_raw_offset(4, vec![-7], 4).unwrap();
+        bytes.set_array_value_by_raw_offset(2, vec![-3], 2).unwrap();
+        let mut memory = vec![0; 2];
+        memory.extend((-3i16).to_ne_bytes());
+        memory.extend((-7i32).to_ne_bytes());
+        memory.extend(long.to_ne_bytes());
+        assert_eq!(bytes.read(0, 16).unwrap(), memory);
+        assert_eq!(
+            bytes.get_value_by_raw_offset(8, 8).unwrap(),
+            i64_to_vec(long)
+        );
+        assert_eq!(bytes.get_value_by_raw_offset(4, 4).unwrap(), vec![-7]);
+        assert_eq!(bytes.get_value_by_raw_offset(2, 2).unwrap(), vec![-3]);
+
+        // and where none does
+        bytes
+            .set_array_value_by_raw_offset(3, i64_to_vec(long), 8)
+            .unwrap();
+        assert_eq!(bytes.read(3, 8).unwrap(), long.to_ne_bytes());
+        assert_eq!(
+            bytes.get_value_by_raw_offset(3, 8).unwrap(),
+            i64_to_vec(long)
+        );
+        bytes
+            .set_array_value_by_raw_offset(13, vec![0x0a0b], 2)
+            .unwrap();
+        assert_eq!(bytes.get_value_by_raw_offset(13, 2).unwrap(), vec![0x0a0b]);
+
+        // a byte of an int
+        let ints = Array::new_with_values("[I", &[0x0102_0304]);
+        let first = 0x0102_0304_i32.to_ne_bytes()[0] as i32;
+        assert_eq!(ints.get_value_by_raw_offset(0, 1).unwrap(), vec![first]);
+
+        // not past the end, and in no size a value has none of
+        assert!(bytes.get_value_by_raw_offset(9, 8).is_err());
+        assert!(bytes.get_value_by_raw_offset(16, 1).is_err());
+        assert!(bytes.get_value_by_raw_offset(0, 3).is_err());
+        assert!(bytes.set_array_value_by_raw_offset(15, vec![1], 2).is_err());
+        assert!(Array::new("[B", 13).get_value_by_raw_offset(8, 8).is_err());
+    }
+
+    #[test]
+    fn should_compare_and_swap_an_element() {
+        for (type_name, size, held, new) in [
+            ("[B", 1, vec![-1], vec![5]),
+            ("[C", 2, vec![0xffff], vec![5]),
+            ("[S", 2, vec![-1], vec![5]),
+            ("[I", 4, vec![-1], vec![5]),
+            ("[J", 8, vec![-1, 7], vec![5, -6]),
+            ("[Ljava/lang/Object;", 4, vec![77], vec![0]),
+        ] {
+            let array = Array::new(type_name, 4);
+            array.set_value(2, held.clone()).unwrap();
+            let offset = 2 * size;
+
+            // not swapped for a value it does not hold, which it tells
+            let other = vec![3; held.len()];
+            let (was, swapped) = array
+                .compare_and_exchange_by_raw_offset(offset, size, &other, &new)
+                .unwrap();
+            assert_eq!((was, swapped), (held.clone(), false), "{type_name}");
+            assert_eq!(array.get_value(2).unwrap(), held, "{type_name}");
+
+            // swapped for the one it does hold
+            let (was, swapped) = array
+                .compare_and_exchange_by_raw_offset(offset, size, &held, &new)
+                .unwrap();
+            assert_eq!((was, swapped), (held, true), "{type_name}");
+            assert_eq!(array.get_value(2).unwrap(), new, "{type_name}");
+        }
+
+        let ints = Array::new("[I", 2);
+        // not where no whole value lies, nor past the end
+        assert!(ints
+            .compare_and_exchange_by_raw_offset(2, 4, &[0], &[1])
+            .is_err());
+        assert!(ints
+            .compare_and_exchange_by_raw_offset(8, 4, &[0], &[1])
+            .is_err());
+        assert_eq!(ints.get_entire_value(), vec![vec![0], vec![0]]);
+    }
+
+    #[test]
+    fn should_compare_and_swap_at_once_for_any_number_of_threads() {
+        let array = Array::new("[I", 3);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..20_000 {
+                        loop {
+                            let held = array.get_value(1).unwrap();
+                            let more = [held[0] + 1];
+                            let (_, swapped) = array
+                                .compare_and_exchange_by_raw_offset(4, 4, &held, &more)
+                                .unwrap();
+                            if swapped {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        // no count was lost, and none went into a neighbour
+        assert_eq!(
+            array.get_entire_value(),
+            vec![vec![0], vec![80_000], vec![0]]
+        );
+    }
+
+    #[test]
+    fn should_write_an_element_without_a_care_for_its_neighbours() {
+        // eight bytes of one word, each written by a thread of its own
+        let array = Array::new("[B", 8);
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let array = &array;
+                scope.spawn(move || {
+                    for round in 0..20_000 {
+                        let value = round % 100 + index;
+                        array.set_value(index, vec![value]).unwrap();
+                        assert_eq!(array.get_value(index).unwrap(), vec![value]);
+                    }
+                });
+            }
+        });
+        let last = |index: i32| vec![99 + index];
+        assert_eq!(
+            array.get_entire_value(),
+            (0..8).map(last).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn should_copy_an_array_with_its_elements() {
+        let array = Array::new_with_values("[C", &[65, 66, 67]);
+        let copy = array.clone();
+        array.set_value(0, vec![90]).unwrap();
+
+        assert_eq!(copy.type_name(), "[C");
+        assert_eq!(copy.get_entire_value(), vec![vec![65], vec![66], vec![67]]);
+        assert_eq!(array.get_value(0).unwrap(), vec![90]);
+        assert_eq!(Array::new("[J", 0).clone().get_length(), 0);
     }
 
     #[test]

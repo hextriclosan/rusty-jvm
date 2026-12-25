@@ -219,10 +219,8 @@ fn get_primitive_type_array_elements<T: Copy>(array_ref: i32, is_copy: *mut jboo
     }
 
     let raw_data = HEAP
-        .get_entire_raw_data(array_ref)
-        .expect("Failed to get array elements")
-        .value()
-        .clone();
+        .get_entire_array_bytes(array_ref)
+        .expect("Failed to get array elements");
     let boxed_slice = raw_data.into_boxed_slice();
     let raw_ptr = Box::into_raw(boxed_slice) as *mut u8 as *mut T;
 
@@ -298,9 +296,8 @@ pub(super) fn release_primitive_array_critical(
     // TODO(GC): Unpin object and re-enable GC here
     let array_ref = handles::resolve(array);
     let len = HEAP
-        .get_entire_raw_data(array_ref)
-        .expect("Failed to get critical array length")
-        .len();
+        .get_array_byte_len(array_ref)
+        .expect("Failed to get critical array length");
     let elements = elements.cast::<u8>();
 
     match mode {
@@ -429,18 +426,15 @@ fn free_buffer(elems: *mut u8, len: usize) {
 
 fn write_to_array(array_ref: i32, elems: *const u8, start: usize, len: usize) {
     let slice = unsafe { std::slice::from_raw_parts(elems, len) };
-    let mut guard = HEAP
-        .get_entire_raw_data_mut(array_ref)
+    HEAP.set_array_bytes(array_ref, start, slice)
         .expect("Failed to commit array elements");
-    let _ = &guard[start..(start + len)].copy_from_slice(slice);
 }
 
 fn read_from_array(array_ref: i32, elems: *mut u8, start: usize, len: usize) {
-    let guard = HEAP
-        .get_entire_raw_data(array_ref)
+    let bytes = HEAP
+        .get_array_bytes(array_ref, start, len)
         .expect("Failed to read array elements");
-    let slice = &guard[start..(start + len)];
     unsafe {
-        std::ptr::copy_nonoverlapping(slice.as_ptr(), elems, len);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), elems, len);
     }
 }
