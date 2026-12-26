@@ -290,6 +290,16 @@ pub(crate) struct Array {
     words: Box<[AtomicU64]>,
 }
 
+/// The value of an element of an array, as an instruction puts it on the operand stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Element {
+    /// One chunk: an `int`, the bits of a `float`, a reference, or anything smaller with its
+    /// sign.
+    Narrow(i32),
+    /// The two chunks of a `long`, or the bits of a `double`.
+    Wide(i64),
+}
+
 /// How an element is read and written.
 const ELEMENT: Ordering = Ordering::SeqCst;
 /// How bytes are copied in and out by the lot.
@@ -589,17 +599,41 @@ impl Array {
         Some(atom.exchange(expected, new, ELEMENT))
     }
 
-    /// The value of `size` bytes that `held` is, as the VM hands values about: one `i32`, or two
-    /// for a value of eight bytes, the upper half first. A value of two bytes has no sign in an
-    /// array of `char`.
-    fn chunks(&self, held: u64, size: usize) -> Vec<i32> {
+    /// The value of `size` bytes that `held` is. A value of two bytes has no sign in an array
+    /// of `char`.
+    fn value(&self, held: u64, size: usize) -> Element {
         match size {
-            1 => vec![held as u8 as i8 as i32],
-            2 if self.of.unsigned => vec![held as u16 as i32],
-            2 => vec![held as u16 as i16 as i32],
-            4 => vec![held as u32 as i32],
-            _ => i64_to_vec(held as i64),
+            1 => Element::Narrow(held as u8 as i8 as i32),
+            2 if self.of.unsigned => Element::Narrow(held as u16 as i32),
+            2 => Element::Narrow(held as u16 as i16 as i32),
+            4 => Element::Narrow(held as u32 as i32),
+            _ => Element::Wide(held as i64),
         }
+    }
+
+    /// The value of `size` bytes that `held` is, as the VM hands values about: one `i32`, or two
+    /// for a value of eight bytes, the upper half first.
+    fn chunks(&self, held: u64, size: usize) -> Vec<i32> {
+        match self.value(held, size) {
+            Element::Narrow(value) => vec![value],
+            Element::Wide(value) => i64_to_vec(value),
+        }
+    }
+
+    /// The element at `index`, for an instruction that loads one: `None` if the array has no
+    /// such element.
+    pub(crate) fn element(&self, index: i32) -> Option<Element> {
+        let size = self.of.element_bytes;
+        let offset = usize::try_from(index).ok()?.checked_mul(size)?;
+        Some(self.value(self.load(offset, size, ELEMENT)?, size))
+    }
+
+    /// Sets the element at `index` to the lowest of the bytes of `word`, as many as an element
+    /// takes, for an instruction that stores one: `None` if the array has no such element.
+    pub(crate) fn set_element(&self, index: i32, word: u64) -> Option<()> {
+        let size = self.of.element_bytes;
+        let offset = usize::try_from(index).ok()?.checked_mul(size)?;
+        self.store(offset, size, word, ELEMENT)
     }
 
     /// What `chunks` are to an [`Atom`] of `size` bytes: the reverse of [`chunks`](Self::chunks).
@@ -732,6 +766,11 @@ impl Array {
     /// How many bytes the elements take together.
     pub(crate) fn byte_len(&self) -> usize {
         self.bytes
+    }
+
+    /// How many bytes an element takes.
+    pub(crate) fn element_bytes(&self) -> usize {
+        self.of.element_bytes
     }
 
     pub fn get_entire_value(&self) -> Vec<Vec<i32>> {
@@ -1158,6 +1197,88 @@ mod tests {
             // there is no element past the last
             assert!(array.get_value(3).is_err(), "{type_name}");
             assert!(array.set_value(3, value).is_err(), "{type_name}");
+        }
+    }
+
+    /// An instruction takes an element as one value and gives one, and they are what the rest
+    /// of the VM takes and gives in chunks.
+    #[test]
+    fn should_load_and_store_an_element_as_one_value() {
+        use Element::{Narrow, Wide};
+        for (type_name, word, element, chunks) in [
+            ("[Z", 1, Narrow(1), vec![1]),
+            // the sign of a byte and of a short, and none for a char
+            ("[B", 0x80, Narrow(-128), vec![-128]),
+            ("[B", 0x1_7f, Narrow(127), vec![127]),
+            ("[C", 0xfffe, Narrow(0xfffe), vec![0xfffe]),
+            ("[S", 0x8000, Narrow(-32768), vec![-32768]),
+            (
+                "[I",
+                (i32::MIN + 7) as u32 as u64,
+                Narrow(i32::MIN + 7),
+                vec![i32::MIN + 7],
+            ),
+            (
+                "[F",
+                f32::MIN.to_bits() as u64,
+                Narrow(f32::MIN.to_bits() as i32),
+                vec![f32::MIN.to_bits() as i32],
+            ),
+            (
+                "[J",
+                (i64::MIN + 9) as u64,
+                Wide(i64::MIN + 9),
+                i64_to_vec(i64::MIN + 9),
+            ),
+            (
+                "[D",
+                f64::MAX.to_bits(),
+                Wide(f64::MAX.to_bits() as i64),
+                i64_to_vec(f64::MAX.to_bits() as i64),
+            ),
+            (
+                "[Ljava/lang/Object;",
+                i32::MAX as u64,
+                Narrow(i32::MAX),
+                vec![i32::MAX],
+            ),
+            ("[[I", 77, Narrow(77), vec![77]),
+        ] {
+            let array = Array::new(type_name, 3);
+            assert_eq!(array.set_element(1, word), Some(()), "{type_name}");
+            assert_eq!(array.element(1), Some(element), "{type_name}");
+            assert_eq!(array.get_value(1).unwrap(), chunks, "{type_name}");
+            // and its neighbours are as they were
+            let zero = if matches!(element, Wide(_)) {
+                Wide(0)
+            } else {
+                Narrow(0)
+            };
+            assert_eq!(array.element(0), Some(zero), "{type_name}");
+            assert_eq!(array.element(2), Some(zero), "{type_name}");
+            // what is set in chunks is loaded as one value
+            array.set_value(2, chunks).unwrap();
+            assert_eq!(array.element(2), Some(element), "{type_name}");
+        }
+    }
+
+    /// There is no element before the first or past the last, however the index would come out
+    /// as an offset.
+    #[test]
+    fn should_have_no_element_out_of_its_bounds() {
+        for type_name in ["[B", "[C", "[I", "[J", "[Ljava/lang/Object;"] {
+            let array = Array::new(type_name, 3);
+            for index in [3, 4, -1, -2, i32::MAX, i32::MIN, i32::MIN / 2, 0x2000_0000] {
+                assert_eq!(array.element(index), None, "{type_name} at {index}");
+                assert_eq!(array.set_element(index, 7), None, "{type_name} at {index}");
+            }
+            // and nothing was written by trying
+            for index in 0..3 {
+                assert_eq!(array.get_value(index).unwrap().iter().sum::<i32>(), 0);
+            }
+            let none = Array::new(type_name, 0);
+            assert_eq!(none.element(0), None, "{type_name}");
+            assert_eq!(none.set_element(0, 7), None, "{type_name}");
         }
     }
 
