@@ -11,7 +11,7 @@
 //! each can be read, written and compared and swapped as one atomic word, and is at a fixed
 //! offset of eight times its place from the start of the block. See `docs/object_layout.md`.
 
-use crate::vm::helper::is_reference;
+use crate::vm::helper::{i64_to_vec, is_reference, vec_to_i64};
 use indexmap::IndexMap;
 use jdescriptor::TypeDescriptor;
 
@@ -33,12 +33,32 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(descriptor: &TypeDescriptor) -> Self {
+    pub(crate) fn of(descriptor: &TypeDescriptor) -> Self {
         match descriptor {
             TypeDescriptor::Long | TypeDescriptor::Double => Kind::Wide,
             descriptor if is_reference(descriptor) => Kind::Reference,
             _ => Kind::Narrow,
         }
+    }
+}
+
+/// The chunks of 32 bits the rest of the VM takes the value of a field in: one, or the two of a
+/// `long` or a `double`, the upper one first.
+pub(crate) fn chunks(kind: Kind, word: u64) -> Vec<i32> {
+    match kind {
+        Kind::Narrow | Kind::Reference => vec![word as u32 as i32],
+        Kind::Wide => i64_to_vec(word as i64),
+    }
+}
+
+/// The word of a field that holds `chunks`. A value that does not come in as many chunks as the
+/// field takes is taken for what it says all the same: the lower chunk of two for a field of
+/// one, and one chunk as a number for a field of two.
+pub(crate) fn to_word(kind: Kind, chunks: &[i32]) -> u64 {
+    match kind {
+        Kind::Narrow | Kind::Reference => chunks.last().copied().unwrap_or(0) as u32 as u64,
+        Kind::Wide if chunks.is_empty() => 0,
+        Kind::Wide => vec_to_i64(chunks) as u64,
     }
 }
 

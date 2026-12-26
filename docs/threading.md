@@ -153,15 +153,14 @@ re-acquire window is real).
 A field of an object and an element of an array are atomics
 ([object_layout.md](object_layout.md) §4, §5): a read is a load and a write a store,
 each ordered as strictly as an access to a `volatile` variable has to be, so
-cross-thread visibility holds for every one of them. Static fields are behind a
-`RwLock` each, which carries acquire/release ordering. The one thing that needs more
-than a single access is **compare-and-swap**, which must be atomic across its
-read-compare-write:
+cross-thread visibility holds for every one of them. A static field is such an atomic
+word too. The one thing that needs more than a single access is **compare-and-swap**,
+which must be atomic across its read-compare-write:
 
 - `Heap::compare_and_exchange_object_field` / `..._array_by_raw_offset` are one
   compare-and-exchange of the field's word or of the element.
-- `FieldValue::compare_and_exchange` does the same for static fields, under the
-  field's own write lock.
+- `FieldValue::compare_and_exchange` is the same for a static field: one
+  compare-and-exchange of its word.
 - `Unsafe.compareAndSet{Int,Long,Reference}` / `compareAndExchangeLong` are built on
   these (including the `java/lang/Class` static-field case).
 

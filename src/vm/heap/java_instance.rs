@@ -7,7 +7,7 @@
 //! `docs/object_layout.md`.
 
 use crate::vm::error::{Error, Result};
-use crate::vm::heap::layout::{Field, Kind, Layout};
+use crate::vm::heap::layout::{chunks, to_word, Field, Layout};
 use crate::vm::heap::object_size;
 use crate::vm::heap::zeroed;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
@@ -211,26 +211,6 @@ impl JavaInstance {
             Ok(old) => (chunks(field.kind, old), true),
             Err(old) => (chunks(field.kind, old), false),
         })
-    }
-}
-
-/// The chunks of 32 bits the rest of the VM takes the value of a field in: one, or the two of a
-/// `long` or a `double`, the upper one first.
-fn chunks(kind: Kind, word: u64) -> Vec<i32> {
-    match kind {
-        Kind::Narrow | Kind::Reference => vec![word as u32 as i32],
-        Kind::Wide => i64_to_vec(word as i64),
-    }
-}
-
-/// The word of a field that holds `chunks`. A value that does not come in as many chunks as the
-/// field takes is taken for what it says all the same: the lower chunk of two for a field of
-/// one, and one chunk as a number for a field of two.
-fn to_word(kind: Kind, chunks: &[i32]) -> u64 {
-    match kind {
-        Kind::Narrow | Kind::Reference => chunks.last().copied().unwrap_or(0) as u32 as u64,
-        Kind::Wide if chunks.is_empty() => 0,
-        Kind::Wide => vec_to_i64(chunks) as u64,
     }
 }
 
