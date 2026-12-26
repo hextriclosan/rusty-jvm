@@ -289,6 +289,49 @@ jobs:
       - name: Run tests under GC stress
         run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile gc-stress
 
+  measure-performance:
+    needs:
+      - should-run
+      - build-and-test
+
+    if: |
+      always() &&
+      needs.build-and-test.result == 'success' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule'
+      )
+
+    name: performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # What is measured is the build a user runs, without the checks of a debug build that the
+      # other jobs keep in their release builds.
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: false
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Measure what a round of each work takes
+        # On this VM and on the JDK above, which is the reference JVM of the tests. The table is
+        # in the summary of the run: see tests/performance.rs.
+        run: cargo test --release --locked --test performance -- --ignored --nocapture
+
   build-and-test-with-coverage:
     needs:
       - should-run
