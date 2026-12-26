@@ -102,11 +102,59 @@ fn perform_return<T: StackValue + Copy + Display>(
     let result: T = stack_frame.pop();
 
     stack_frames.exit_frame();
-    // if we have next frame - populate return value to it
-    if let Some(next_frame) = stack_frames.last_mut() {
-        next_frame.push(result)?;
-    }
+    let returned = match stack_frames.last_mut() {
+        // the value goes to the frame that made the call, and nowhere else
+        Some(next_frame) => {
+            next_frame.push(result)?;
+            Vec::new()
+        }
+        // the first frame of a run returns to whoever started the run
+        None => result.to_vec(),
+    };
 
     trace!("{name} -> {result}");
-    Ok(result.to_vec())
+    Ok(returned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames_returning<T: StackValue>(value: T, callers: usize) -> StackFrames {
+        let mut frames: Vec<_> = (0..callers).map(|_| StackFrame::for_test(0, 2)).collect();
+        let mut returning = StackFrame::for_test(0, 2);
+        returning.push(value).unwrap();
+        frames.push(returning);
+        StackFrames::new(frames)
+    }
+
+    /// A value a method returns goes to the frame that called it, as what it is.
+    #[test]
+    fn should_return_a_value_to_the_frame_that_made_the_call() {
+        let mut stack_frames = frames_returning(Slot::Ref(7), 1);
+        let returned = perform_return::<Slot>(&mut stack_frames, "ARETURN").unwrap();
+        assert!(returned.is_empty());
+        let caller = last_frame_mut(&mut stack_frames).unwrap();
+        assert_eq!(caller.ref_slots().collect::<Vec<_>>(), vec![7]);
+
+        let mut stack_frames = frames_returning(i64::MIN + 5, 1);
+        let returned = perform_return::<i64>(&mut stack_frames, "LRETURN").unwrap();
+        assert!(returned.is_empty());
+        let caller = last_frame_mut(&mut stack_frames).unwrap();
+        assert_eq!(caller.pop::<i64>(), i64::MIN + 5);
+    }
+
+    /// The first frame of a run returns to whoever started the run, which is where its value
+    /// goes.
+    #[test]
+    fn should_return_the_value_of_the_first_frame_to_whoever_started_the_run() {
+        let mut stack_frames = frames_returning(42i32, 0);
+        let returned = perform_return::<i32>(&mut stack_frames, "IRETURN").unwrap();
+        assert_eq!(returned, vec![42]);
+        assert!(stack_frames.is_empty());
+
+        let mut stack_frames = frames_returning(1.5f64, 0);
+        let returned = perform_return::<f64>(&mut stack_frames, "DRETURN").unwrap();
+        assert_eq!(f64::from_vec(&returned), 1.5);
+    }
 }

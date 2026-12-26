@@ -43,8 +43,8 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
         ),
         LDC | LDC_W | LDC2_W => {
             // a constant is one of the class whose code the frame runs
-            let class = stack_frame.shared_class_name();
-            handle_ldc_cases(stack_frame, code, &class)
+            let class = stack_frame.current_class_name();
+            handle_ldc_cases(stack_frame, code, class)
         }
         _ => Err(Error::new_execution(&format!(
             "Unknown constant opcode: {}",

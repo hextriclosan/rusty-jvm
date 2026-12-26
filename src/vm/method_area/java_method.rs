@@ -3,11 +3,9 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
-use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
-use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::{ExceptionTable, StackFrame};
+use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame};
 use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::LocalVariableInfo;
@@ -37,17 +35,12 @@ pub(crate) struct JavaMethod {
     slot: i32,
     /// Which of this method's argument chunks are references — see [`JavaMethod::arg_ref_chunks`].
     arg_ref_chunks: OnceCell<Vec<bool>>,
-    /// Which of this method's locals hold a reference at each of its instructions, for its
-    /// frames to list their roots by. Made at the first call; `None` inside if there is no telling
-    /// what a call sets the locals to.
-    reference_locals: OnceCell<Option<Arc<ReferenceLocals>>>,
     /// Whether this is the constructor of `java.lang.Object`, at whose return an object is
     /// registered for finalization.
     object_constructor: bool,
-    /// The fields the instructions of this method's class were found to mean, and the methods
-    /// they were found to call, for its frames to look them up in ([`Refs`]). Fetched at the
-    /// first call; `None` inside if the class is not to be had by its name.
-    refs: OnceCell<Option<&'static Refs>>,
+    /// What the frames of this method have of it, each by a reference to this ([`FrameMethod`]).
+    /// Made at the first call.
+    frame_method: OnceCell<&'static FrameMethod>,
 }
 
 #[derive(Debug, new, Getters, CopyGetters)]
@@ -100,57 +93,59 @@ impl JavaMethod {
             signature,
             slot,
             arg_ref_chunks: OnceCell::new(),
-            reference_locals: OnceCell::new(),
             object_constructor: class_name == "java/lang/Object" && name == "<init>",
-            refs: OnceCell::new(),
+            frame_method: OnceCell::new(),
         }
     }
 
     pub fn new_stack_frame(&self) -> Result<StackFrame> {
-        match &self.code_context {
-            Some(context) => {
-                let reference_locals = self.reference_locals.get_or_init(|| {
-                    let arguments = self.arg_ref_chunks().ok()?;
-                    Some(Arc::new(ReferenceLocals::new(arguments)))
-                });
-                let frame = StackFrame::new(
-                    Arc::clone(&self.name_signature),
-                    context.max_locals() as usize,
-                    context.max_stack() as usize,
-                    Arc::clone(context.bytecode()),
-                    Arc::clone(&self.class_name),
-                    Arc::clone(context.line_numbers()),
-                    Arc::clone(context.exception_table()),
-                );
-                let refs = self.refs.get_or_init(|| {
-                    let class = CLASSES.get(&self.class_name).ok()?;
-                    Some(class.refs())
-                });
-                let frame = frame
-                    .with_reference_locals(reference_locals.clone())
-                    .with_refs(*refs);
-                Ok(if self.object_constructor {
-                    frame.of_the_object_constructor()
-                } else {
-                    frame
-                })
-            }
-            None => Err(Error::new_execution(&format!(
-                "Code context is missing for {}.{}",
-                self.class_name, self.name_signature
-            ))),
-        }
+        Ok(StackFrame::new(self.frame_method_of_code()?))
     }
 
-    /// Builds a synthetic stack frame for this native method so it appears on the thread's stack
-    /// chain while it executes (native methods carry no `code_context`, hence no `new_stack_frame`),
-    /// holding `args` so its reference arguments stay visible as roots for the duration.
-    pub fn new_native_stack_frame(&self, args: Vec<Slot>) -> StackFrame {
-        StackFrame::new_native(
-            Arc::clone(&self.name_signature),
-            Arc::clone(&self.class_name),
-            args,
-        )
+    /// [`Self::frame_method`] of a method that has code, for a frame that runs it.
+    pub(crate) fn frame_method_of_code(&self) -> Result<&'static FrameMethod> {
+        if self.code_context.is_none() {
+            return Err(Error::new_execution(&format!(
+                "Code context is missing for {}.{}",
+                self.class_name, self.name_signature
+            )));
+        }
+        Ok(self.frame_method())
+    }
+
+    /// What the frames of this method have of it: of its code, if it has any, and of a native
+    /// method otherwise.
+    pub(crate) fn frame_method(&self) -> &'static FrameMethod {
+        self.frame_method.get_or_init(|| {
+            let name = Arc::clone(&self.name_signature);
+            let class_name = Arc::clone(&self.class_name);
+            let Some(context) = &self.code_context else {
+                return FrameMethod::native(name, class_name).kept();
+            };
+            // which of the locals hold a reference at each of the instructions, for the frames
+            // to list their roots by: not to be told if there is no telling what a call sets
+            // the locals to
+            let reference_locals = self.arg_ref_chunks().ok().map(ReferenceLocals::new);
+            // the fields the instructions of the class were found to mean, and the methods they
+            // were found to call: none if the class is not to be had by its name
+            let refs = CLASSES.get(&self.class_name).ok().map(|class| class.refs());
+            let method = FrameMethod::new(
+                name,
+                class_name,
+                context.max_locals() as usize,
+                context.max_stack() as usize,
+                Arc::clone(context.bytecode()),
+                Arc::clone(context.line_numbers()),
+                Arc::clone(context.exception_table()),
+            )
+            .with_reference_locals(reference_locals)
+            .with_refs(refs);
+            if self.object_constructor {
+                method.of_the_object_constructor().kept()
+            } else {
+                method.kept()
+            }
+        })
     }
 
     pub fn get_method_descriptor(&self) -> &MethodDescriptor {

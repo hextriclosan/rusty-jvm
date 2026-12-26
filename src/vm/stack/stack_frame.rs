@@ -8,25 +8,113 @@ use crate::vm::method_area::method_refs::MethodRefs;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack::Stack;
 use crate::vm::stack::stack_value::StackValue;
 use derive_new::new;
 use jclassmodel::exception_table::ExceptionTableRecord;
 use jclassmodel::CatchType;
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering::SeqCst;
 use std::sync::Arc;
 use tracing::trace;
 
-static COUNTER: AtomicU32 = AtomicU32::new(0);
+/// What every frame of a method has of it. It is made once, for a method that is called, and is
+/// there for as long as the VM runs, as the method is: a frame refers to it, and neither copies
+/// it nor counts itself among those that hold it.
+#[derive(Debug)]
+pub(crate) struct FrameMethod {
+    method_name: Arc<String>,
+    class_name: Arc<String>,
+    /// How many locals a frame of the method has, and how many slots of operand stack.
+    locals: usize,
+    operand_stack: usize,
+    bytecode: Arc<Vec<u8>>,
+    line_numbers: Arc<BTreeMap<u16, u16>>,
+    exception_table: Arc<ExceptionTable>,
+    /// Which of the locals the method still holds a reference in at each of its instructions,
+    /// for [`StackFrame::ref_slots`]. `None` for a method with no code to tell by, whose frames go
+    /// by what their slots say alone.
+    reference_locals: Option<ReferenceLocals>,
+    /// Whether the method is the constructor of `java.lang.Object`. See
+    /// [`StackFrame::constructed_object`].
+    object_constructor: bool,
+    /// The fields the instructions of the method's class were found to mean, and the methods
+    /// they were found to call. `None` for a method that has no instructions, or whose class is
+    /// not to be had.
+    refs: Option<&'static Refs>,
+}
+
+impl FrameMethod {
+    pub fn new(
+        method_name: Arc<String>,
+        class_name: Arc<String>,
+        locals: usize,
+        operand_stack: usize,
+        bytecode: Arc<Vec<u8>>,
+        line_numbers: Arc<BTreeMap<u16, u16>>,
+        exception_table: Arc<ExceptionTable>,
+    ) -> Self {
+        FrameMethod {
+            method_name,
+            class_name,
+            locals,
+            operand_stack,
+            bytecode,
+            line_numbers,
+            exception_table,
+            reference_locals: None,
+            object_constructor: false,
+            refs: None,
+        }
+    }
+
+    /// Of a native method, which has no bytecode, line numbers or exception handlers: those are
+    /// left empty. Its frames have its arguments for locals, and run no instructions.
+    pub fn native(method_name: Arc<String>, class_name: Arc<String>) -> Self {
+        Self::new(
+            method_name,
+            class_name,
+            0,
+            0,
+            Arc::new(Vec::new()),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        )
+    }
+
+    /// The same, with its frames looking the fields their instructions mean and the methods
+    /// they call up in `refs`: those of the method's class.
+    pub(crate) fn with_refs(mut self, refs: Option<&'static Refs>) -> Self {
+        self.refs = refs;
+        self
+    }
+
+    /// The same, as the constructor of `java.lang.Object`.
+    pub(crate) fn of_the_object_constructor(mut self) -> Self {
+        self.object_constructor = true;
+        self
+    }
+
+    /// The same, with its frames listing their locals by `reference_locals`.
+    pub(crate) fn with_reference_locals(
+        mut self,
+        reference_locals: Option<ReferenceLocals>,
+    ) -> Self {
+        self.reference_locals = reference_locals;
+        self
+    }
+
+    /// The same, for good: where a frame can refer to it.
+    pub(crate) fn kept(self) -> &'static Self {
+        Box::leak(Box::new(self))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct StackFrame {
-    #[allow(dead_code)]
-    index: u32, // this field is only for debugging, it isn't involved in any program logic
-    method_name: Arc<String>, // this field is only for debugging, it isn't involved in any program logic
+    /// What the frame has of its method, as every other frame of the method has it.
+    method: &'static FrameMethod,
+    /// The instructions of the method, at hand for every one of them that is read.
+    bytecode: &'static [u8],
     pc: usize,
     /// Start pc of the instruction currently being dispatched, stamped by the interpreter loop
     /// before the opcode's operands are decoded. Unlike `pc` (which the handler advances while
@@ -43,25 +131,14 @@ pub(crate) struct StackFrame {
     /// released, oldest first and with repeats for nested blocks on one object: HotSpot's monitor
     /// block. A `monitorexit` on anything else is JVMS §6.5's `IllegalMonitorStateException`.
     entered_monitors: Vec<i32>,
-    /// What this frame takes of the thread's Java stack. See `execution_engine::thread_stack`.
-    stack_bytes: usize,
-    locals: Box<[Slot]>,
-    operand_stack: Stack<Slot>,
-    bytecode_ref: Arc<Vec<u8>>,
-    current_class_name: Arc<String>,
-    line_numbers: Arc<BTreeMap<u16, u16>>,
-    exception_table: Arc<ExceptionTable>,
-    /// Which of the locals the method still holds a reference in at each of its instructions,
-    /// for [`Self::ref_slots`]. `None` for a frame with no code to tell by, which goes by what its
-    /// slots say alone.
-    reference_locals: Option<Arc<ReferenceLocals>>,
-    /// Whether the frame is one of the constructor of `java.lang.Object`. See
-    /// [`Self::constructed_object`].
-    object_constructor: bool,
-    /// The fields the instructions of the method's class were found to mean, and the methods
-    /// they were found to call. `None` for a frame that runs no instructions, or whose class is
-    /// not to be had.
-    refs: Option<&'static Refs>,
+    /// The locals of the frame, and after them its operand stack, as far as it may grow: the two
+    /// in one piece of memory, which is all a frame has of its own on the heap. A frame that
+    /// [`StackFrames`] makes for a call has it from a frame that returned.
+    slots: Vec<Slot>,
+    /// How many of the slots are locals.
+    locals: usize,
+    /// Where the next value pushed goes: one past the top of the operand stack.
+    top: usize,
 }
 
 #[derive(Debug, new)]
@@ -106,11 +183,17 @@ impl ExceptionTable {
     }
 }
 
+/// How many frames that returned a segment keeps the slots of.
+const SPARE_SLOTS: usize = 256;
+
 /// One segment of a thread's Java stack: the frames an interpreter run pushes, on top of those of
 /// the runs it was started from.
 #[derive(Debug)]
 pub struct StackFrames {
     frames: Vec<StackFrame>,
+    /// The slots of frames that have returned, for the frames of the calls to come, which then
+    /// take no memory of their own.
+    spare_slots: Vec<Vec<Slot>>,
     /// What the frames of the thread's Java stack take of it: this segment's, and those of the
     /// segments below, as they were when it started. See `execution_engine::thread_stack`.
     stack_used: usize,
@@ -123,6 +206,7 @@ impl StackFrames {
     pub fn new_segment() -> Self {
         StackFrames {
             frames: Vec::new(),
+            spare_slots: Vec::new(),
             stack_used: JavaThread::stack_used(),
             stack_limit: thread_stack::stack_limit(),
         }
@@ -135,6 +219,7 @@ impl StackFrames {
             stack_used: frames.iter().map(StackFrame::stack_bytes).sum(),
             stack_limit: usize::MAX,
             frames,
+            spare_slots: Vec::new(),
         }
     }
 
@@ -175,10 +260,67 @@ impl StackFrames {
         Ok(())
     }
 
-    /// Pops the top stack frame from the stack frames and returns it.
+    /// Pushes a new frame of `method` for a call of it with `arguments`, as [`Self::new_frame`]
+    /// pushes one, and returns it. The arguments are in its first locals, the receiver first:
+    /// each as a reference if `references` says so of it, which is what tells, as the arguments
+    /// come with no tags of their own.
+    pub(crate) fn new_frame_of(
+        &mut self,
+        method: &'static FrameMethod,
+        arguments: &[i32],
+        references: &[bool],
+    ) -> Result<&mut StackFrame> {
+        self.new_frame_with(
+            method,
+            method.locals,
+            method.operand_stack,
+            arguments,
+            references,
+        )
+    }
+
+    /// Pushes a synthetic frame for a call of the native method `method` with `arguments`, and
+    /// returns it.
+    ///
+    /// The frame is never run by the interpreter loop; it exists so that a native method
+    /// appears on the thread's stack chain (e.g. as `(Native Method)` in stack traces) while it
+    /// runs, including when it calls back into Java.
+    ///
+    /// It does carry the call's arguments as locals, as [`Self::new_frame_of`] puts them there.
+    /// They were popped off the caller's operand stack before dispatch, so this frame is the only
+    /// place a reference argument — the receiver included — can be seen as a root while the
+    /// native runs. That window is not brief: resolving a native symbol re-enters Java, and any
+    /// native may call back.
+    pub(crate) fn new_native_frame_of(
+        &mut self,
+        method: &'static FrameMethod,
+        arguments: &[i32],
+        references: &[bool],
+    ) -> Result<&mut StackFrame> {
+        self.new_frame_with(method, arguments.len(), 0, arguments, references)
+    }
+
+    fn new_frame_with(
+        &mut self,
+        method: &'static FrameMethod,
+        locals: usize,
+        operand_stack: usize,
+        arguments: &[i32],
+        references: &[bool],
+    ) -> Result<&mut StackFrame> {
+        let slots = self.spare_slots.pop().unwrap_or_default();
+        let mut frame = StackFrame::with_slots(method, slots, locals, operand_stack);
+        frame.set_arguments(arguments, references);
+        self.new_frame(frame)?;
+        self.frames
+            .last_mut()
+            .ok_or_else(|| Error::new_execution("No stack frame"))
+    }
+
+    /// Pops the top stack frame from the stack frames, and tells whether there was one.
     /// Resets the exception program counter (ex_pc) of the next frame if it exists since it is normal stack unwinding.
-    pub fn exit_frame(&mut self) -> Option<StackFrame> {
-        let popped_frame = self.pop();
+    pub fn exit_frame(&mut self) -> bool {
+        let popped = self.pop();
 
         // Resetting the exception program counter (ex_pc) of the next frame is an intentional
         // part of the normal stack unwinding process.
@@ -186,12 +328,12 @@ impl StackFrames {
             next_frame.reset_ex_pc()
         }
 
-        popped_frame
+        popped
     }
 
-    /// Pops the top stack frame from the stack frames and returns it.
+    /// Pops the top stack frame from the stack frames, and tells whether there was one.
     /// Doesn't reset the exception program counter (ex_pc) of the next frame since it is not normal stack unwinding, and it will be used for correct exception handling.
-    pub fn propagate_exception(&mut self) -> Option<StackFrame> {
+    pub fn propagate_exception(&mut self) -> bool {
         self.pop()
     }
 
@@ -200,150 +342,120 @@ impl StackFrames {
     /// the monitors their `synchronized` methods held must not stay owned by a thread that will
     /// never exit them.
     pub fn release_held_monitors(&mut self) {
-        while self.pop().is_some() {}
+        while self.pop() {}
     }
 
-    /// Pops the top stack frame from the stack frames and returns it, releasing the monitor its
-    /// `synchronized` method held: a method gives its monitor up on every exit, a return as much as
-    /// an exception unwinding through it (JVMS §2.11.10). A monitor the method body already gave
-    /// up itself (through JNI `MonitorExit`, say) is left alone, as HotSpot leaves it.
-    fn pop(&mut self) -> Option<StackFrame> {
-        let popped_frame = self.frames.pop();
-        if let Some(frame) = &popped_frame {
-            self.stack_used -= frame.stack_bytes();
-        }
-        if let Some(obj_ref) = popped_frame.as_ref().and_then(StackFrame::held_monitor) {
+    /// Pops the top stack frame from the stack frames, and tells whether there was one,
+    /// releasing the monitor its `synchronized` method held: a method gives its monitor up on
+    /// every exit, a return as much as an exception unwinding through it (JVMS §2.11.10). A
+    /// monitor the method body already gave up itself (through JNI `MonitorExit`, say) is left
+    /// alone, as HotSpot leaves it.
+    fn pop(&mut self) -> bool {
+        let Some(mut frame) = self.frames.pop() else {
+            return false;
+        };
+        self.stack_used -= frame.stack_bytes();
+        if let Some(obj_ref) = frame.held_monitor() {
             if !monitor::exit_if_owned(obj_ref) {
                 trace!(
                     "the frame of {} gave up the monitor of {obj_ref} before its exit",
-                    popped_frame.as_ref().map_or("?", StackFrame::method_name)
+                    frame.method_name()
                 );
             }
         }
-        popped_frame
+        // The slots are for the next frame of the segment. One with no frame left is at its
+        // end, and has no frame to come.
+        if !self.frames.is_empty() && self.spare_slots.len() < SPARE_SLOTS {
+            self.spare_slots.push(std::mem::take(&mut frame.slots));
+        }
+        true
     }
 }
 
 impl StackFrame {
-    pub fn new(
-        method_name: Arc<String>,
-        locals_size: usize,
-        stack_size: usize,
-        bytecode_ref: Arc<Vec<u8>>,
-        current_class_name: Arc<String>,
-        line_numbers: Arc<BTreeMap<u16, u16>>,
-        exception_table: Arc<ExceptionTable>,
+    /// A frame of `method`, at its first instruction, with nothing in its locals yet.
+    pub fn new(method: &'static FrameMethod) -> Self {
+        Self::with_slots(method, Vec::new(), method.locals, method.operand_stack)
+    }
+
+    /// A frame of `method` with as many locals and slots of operand stack as told, in the
+    /// memory of `slots`, whatever that held, and in more only if that is too little.
+    fn with_slots(
+        method: &'static FrameMethod,
+        mut slots: Vec<Slot>,
+        locals: usize,
+        operand_stack: usize,
     ) -> Self {
+        slots.clear();
+        slots.resize(locals + operand_stack, Slot::Value(0));
         StackFrame {
-            index: COUNTER.fetch_add(1, SeqCst),
-            method_name,
+            method,
+            bytecode: &method.bytecode,
             pc: 0,
             bci: 0,
             ex_pc: None,
             held_monitor: None,
             entered_monitors: Vec::new(),
-            stack_bytes: thread_stack::frame_bytes(locals_size, stack_size),
-            locals: vec![Slot::Value(0); locals_size].into_boxed_slice(),
-            operand_stack: Stack::with_capacity(stack_size),
-            bytecode_ref,
-            current_class_name,
-            line_numbers,
-            exception_table,
-            reference_locals: None,
-            object_constructor: false,
-            refs: None,
+            slots,
+            locals,
+            top: locals,
         }
-    }
-
-    /// The frame, looking the fields its instructions mean and the methods they call up in
-    /// `refs` from here on: those of its method's class.
-    pub(crate) fn with_refs(mut self, refs: Option<&'static Refs>) -> Self {
-        self.refs = refs;
-        self
     }
 
     /// Where the fields the instructions of this frame mean are kept once found, if anywhere.
     pub(crate) fn field_refs(&self) -> Option<&'static FieldRefs> {
-        self.refs.map(Refs::fields)
+        self.method.refs.map(Refs::fields)
     }
 
     /// Where the methods the instructions of this frame call are kept once found, if anywhere.
     pub(crate) fn method_refs(&self) -> Option<&'static MethodRefs> {
-        self.refs.map(Refs::methods)
-    }
-
-    /// The frame, as one of the constructor of `java.lang.Object`.
-    pub(crate) fn of_the_object_constructor(mut self) -> Self {
-        self.object_constructor = true;
-        self
+        self.method.refs.map(Refs::methods)
     }
 
     /// The object this frame constructs, if it is one of the constructor of `java.lang.Object`:
     /// when that returns, the object is constructed as far as finalization goes, whatever the
     /// constructors of its own class go on to do.
     pub(crate) fn constructed_object(&self) -> Option<i32> {
-        self.object_constructor
-            .then(|| self.locals.first().map_or(0, Slot::value))
-    }
-
-    /// The frame, listing its locals by `reference_locals` from here on: those of its method.
-    pub(crate) fn with_reference_locals(
-        mut self,
-        reference_locals: Option<Arc<ReferenceLocals>>,
-    ) -> Self {
-        self.reference_locals = reference_locals;
-        self
+        self.method
+            .object_constructor
+            .then(|| self.locals().first().map_or(0, Slot::value))
     }
 
     /// A bare frame with no bytecode, for tests that exercise slot handling rather than execution.
     #[cfg(test)]
     pub(crate) fn for_test(locals_size: usize, stack_size: usize) -> Self {
-        Self::new(
+        let method = FrameMethod::new(
             Arc::new("test:()V".to_string()),
+            Arc::new("Test".to_string()),
             locals_size,
             stack_size,
             Arc::new(Vec::new()),
-            Arc::new("Test".to_string()),
             Arc::new(BTreeMap::new()),
             Arc::new(ExceptionTable::new(Vec::new())),
-        )
+        );
+        Self::new(method.kept())
     }
 
-    /// Builds a synthetic frame representing a native method that is currently executing.
-    ///
-    /// Native methods have no bytecode, line numbers or exception handlers, so those are left
-    /// empty. The frame is never run by the interpreter loop; it exists so that a native method
-    /// appears on the thread's stack chain (e.g. as `(Native Method)` in stack traces) while it
-    /// runs, including when it calls back into Java.
-    ///
-    /// It does carry the call's arguments as locals. They were popped off the caller's operand
-    /// stack before dispatch, so this frame is the only place a reference argument — the receiver
-    /// included — can be seen as a root while the native runs. That window is not brief: resolving
-    /// a native symbol re-enters Java, and any native may call back.
-    pub fn new_native(
-        method_name: Arc<String>,
-        current_class_name: Arc<String>,
-        args: Vec<Slot>,
-    ) -> Self {
-        StackFrame {
-            index: COUNTER.fetch_add(1, SeqCst),
-            method_name,
-            pc: 0,
-            bci: 0,
-            ex_pc: None,
-            held_monitor: None,
-            entered_monitors: Vec::new(),
-            stack_bytes: thread_stack::frame_bytes(args.len(), 0),
-            locals: args.into_boxed_slice(),
-            operand_stack: Stack::with_capacity(0),
-            bytecode_ref: Arc::new(Vec::new()),
-            current_class_name,
-            line_numbers: Arc::new(BTreeMap::new()),
-            exception_table: Arc::new(ExceptionTable::new(Vec::new())),
-            reference_locals: None,
-            object_constructor: false,
-            refs: None,
+    /// Puts the arguments of the call the frame is for in its first locals. See
+    /// [`StackFrames::new_frame_of`].
+    fn set_arguments(&mut self, arguments: &[i32], references: &[bool]) {
+        let locals = &mut self.slots[..self.locals][..arguments.len()];
+        for ((local, &argument), &is_reference) in locals.iter_mut().zip(arguments).zip(references)
+        {
+            *local = if is_reference {
+                Slot::Ref(argument)
+            } else {
+                Slot::Value(argument)
+            };
         }
+    }
+
+    fn locals(&self) -> &[Slot] {
+        &self.slots[..self.locals]
+    }
+
+    fn operand_stack(&self) -> &[Slot] {
+        &self.slots[self.locals..self.top]
     }
 
     pub fn pc(&self) -> usize {
@@ -362,32 +474,28 @@ impl StackFrame {
         self.bci = bci;
     }
 
-    pub fn current_class_name(&self) -> &str {
-        &self.current_class_name
-    }
-
-    /// [`current_class_name`](Self::current_class_name) for whoever goes on to change the frames
-    /// while it has the name: the name the frame has, shared with it, and no copy of it.
-    pub(crate) fn shared_class_name(&self) -> Arc<String> {
-        Arc::clone(&self.current_class_name)
+    /// The name of the class whose code the frame runs. It is the method's, and so there for
+    /// whoever goes on to change the frames while it has the name.
+    pub fn current_class_name(&self) -> &'static str {
+        &self.method.class_name
     }
 
     pub fn get_bytecode_byte(&self) -> u8 {
-        self.bytecode_ref[self.pc]
+        self.bytecode[self.pc]
     }
 
     pub fn get_two_bytes_ahead(&self) -> i16 {
-        let branchbyte1 = self.bytecode_ref[self.pc + 1] as u16;
-        let branchbyte2 = self.bytecode_ref[self.pc + 2] as u16;
+        let branchbyte1 = self.bytecode[self.pc + 1] as u16;
+        let branchbyte2 = self.bytecode[self.pc + 2] as u16;
 
         ((branchbyte1 << 8) | branchbyte2) as i16
     }
 
     pub fn get_four_bytes_ahead(&self) -> i32 {
-        let byte1 = self.bytecode_ref[self.pc + 1] as u32;
-        let byte2 = self.bytecode_ref[self.pc + 2] as u32;
-        let byte3 = self.bytecode_ref[self.pc + 3] as u32;
-        let byte4 = self.bytecode_ref[self.pc + 4] as u32;
+        let byte1 = self.bytecode[self.pc + 1] as u32;
+        let byte2 = self.bytecode[self.pc + 2] as u32;
+        let byte3 = self.bytecode[self.pc + 3] as u32;
+        let byte4 = self.bytecode[self.pc + 4] as u32;
 
         ((byte1 << 24) | (byte2 << 16) | (byte3 << 8) | byte4) as i32
     }
@@ -466,7 +574,7 @@ impl StackFrame {
 
     /// What this frame takes of the thread's Java stack. See `execution_engine::thread_stack`.
     pub fn stack_bytes(&self) -> usize {
-        self.stack_bytes
+        thread_stack::frame_bytes(self.locals, self.slots.len() - self.locals)
     }
 
     /// Records that a `monitorenter` of this frame acquired `obj_ref`. See `entered_monitors`.
@@ -491,7 +599,7 @@ impl StackFrame {
     }
 
     pub fn clear_stack(&mut self) {
-        self.operand_stack.clear()
+        self.top = self.locals;
     }
 
     pub fn push<T: StackValue>(&mut self, stack_value: T) -> Result<()> {
@@ -523,15 +631,21 @@ impl StackFrame {
     /// type they do not know (`dup`, `swap`, ...) push a `Slot` for exactly that reason — going
     /// through `push_raw` would strip the reference tag off every value they touch.
     pub(crate) fn push_slot(&mut self, slot: Slot) -> Result<()> {
-        self.operand_stack
-            .push(slot)
-            .map_err(|e| Error::new_execution(&e))
+        let place = self
+            .slots
+            .get_mut(self.top)
+            .ok_or_else(|| Error::new_execution("Exceeded max stack size"))?;
+        *place = slot;
+        self.top += 1;
+        Ok(())
     }
 
     /// Pops a slot with its tag intact; the counterpart of [`Self::push_slot`], and likewise
     /// reached through [`Self::pop`] rather than called directly.
     pub(crate) fn pop_slot(&mut self) -> Slot {
-        self.operand_stack.pop().expect("Empty stack")
+        assert!(self.top > self.locals, "Empty stack");
+        self.top -= 1;
+        self.slots[self.top]
     }
 
     pub fn set_local<T: StackValue>(&mut self, index: usize, stack_value: T) {
@@ -544,7 +658,7 @@ impl StackFrame {
 
     /// Stores non-reference bits in a local. See [`Self::push_raw`].
     pub fn set_local_raw(&mut self, index: usize, val: i32) {
-        self.locals[index] = Slot::Value(val);
+        self.set_local_slot(index, Slot::Value(val));
     }
 
     pub fn get_local_raw(&self, index: usize) -> i32 {
@@ -554,13 +668,13 @@ impl StackFrame {
     /// Stores a local with its tag intact; the locals counterpart of [`Self::push_slot`], reached
     /// through [`Self::set_local`].
     pub(crate) fn set_local_slot(&mut self, index: usize, slot: Slot) {
-        self.locals[index] = slot;
+        self.slots[..self.locals][index] = slot;
     }
 
     /// Reads a local with its tag intact; the counterpart of [`Self::set_local_slot`], reached
     /// through [`Self::get_local`].
     pub(crate) fn get_local_slot(&self, index: usize) -> Slot {
-        *self.locals.get(index).expect("No value at index")
+        *self.locals().get(index).expect("No value at index")
     }
 
     /// Every heap reference this frame holds, in locals and on the operand stack — the frame's
@@ -573,22 +687,22 @@ impl StackFrame {
     /// at ([`ReferenceLocals`]). A variable that went out of scope leaves its reference behind in
     /// its slot, and the object is not held for that.
     pub(crate) fn ref_slots(&self) -> impl Iterator<Item = i32> + '_ {
-        let held = self.reference_locals.as_ref().and_then(|locals| {
+        let held = self.method.reference_locals.as_ref().and_then(|locals| {
             locals.at(
                 self.bci,
-                &self.bytecode_ref,
-                &self.exception_table,
-                self.locals.len(),
+                self.bytecode,
+                &self.method.exception_table,
+                self.locals,
             )
         });
         let locals = self
-            .locals
+            .locals()
             .iter()
             .enumerate()
             .filter(move |(index, _)| held.map_or(true, |held| held.holds(*index)))
             .map(|(_, slot)| slot);
         locals
-            .chain(self.operand_stack.iter())
+            .chain(self.operand_stack())
             .filter(|slot| slot.is_ref())
             .map(|slot| slot.value())
     }
@@ -601,16 +715,16 @@ impl StackFrame {
             .chain(self.entered_monitors.iter().copied())
     }
 
-    pub fn line_numbers(&self) -> &BTreeMap<u16, u16> {
-        &self.line_numbers
+    pub fn line_numbers(&self) -> &'static BTreeMap<u16, u16> {
+        &self.method.line_numbers
     }
 
-    pub fn exception_table(&self) -> &Arc<ExceptionTable> {
-        &self.exception_table
+    pub fn exception_table(&self) -> &'static ExceptionTable {
+        &self.method.exception_table
     }
 
-    pub fn method_name(&self) -> &str {
-        &self.method_name
+    pub fn method_name(&self) -> &'static str {
+        &self.method.method_name
     }
 
     /// Returns the exception program counter (ex_pc) if it is set, otherwise returns the current program counter (pc).
@@ -623,16 +737,17 @@ impl Display for StackFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            r#"StackFrame {{ method_name: "{}", pc: {}, ex_pc: {:?}, locals: {:?}, operand_stack: {:?}, bytecode_ref: {:?}, current_class_name: "{}", line_numbers: {:?}, exception_table: {:?} }}"#,
-            self.method_name,
+            r#"StackFrame {{ method_name: "{}", pc: {}, ex_pc: {:?}, locals: {:?}, operand_stack: Stack {{ max_size: {}, data: {:?} }}, bytecode_ref: {:?}, current_class_name: "{}", line_numbers: {:?}, exception_table: {:?} }}"#,
+            self.method.method_name,
             self.pc,
             self.ex_pc,
-            self.locals,
-            self.operand_stack,
-            self.bytecode_ref,
-            self.current_class_name,
-            self.line_numbers,
-            self.exception_table,
+            self.locals(),
+            self.slots.len() - self.locals,
+            self.operand_stack(),
+            self.bytecode,
+            self.method.class_name,
+            self.method.line_numbers,
+            self.method.exception_table,
         )
     }
 }
@@ -675,16 +790,17 @@ mod tests {
             GOTO, 0xff, 0xfa,  // 6: to 0
             RETURN,            // 9
         ];
-        StackFrame::new(
+        let method = FrameMethod::new(
             Arc::new("loop:(I)V".to_string()),
+            Arc::new("Test".to_string()),
             2,
             2,
             Arc::new(code),
-            Arc::new("Test".to_string()),
             Arc::new(BTreeMap::new()),
             Arc::new(ExceptionTable::new(Vec::new())),
         )
-        .with_reference_locals(Some(Arc::new(ReferenceLocals::new(&[false]))))
+        .with_reference_locals(Some(ReferenceLocals::new(&[false])));
+        StackFrame::new(method.kept())
     }
 
     #[test]
@@ -772,13 +888,19 @@ mod tests {
     /// dispatch. The synthetic frame is what keeps them reachable.
     #[test]
     fn should_report_a_native_frames_arguments_as_roots() {
-        let frame = StackFrame::new_native(
+        let method = FrameMethod::native(
             Arc::new("read:(Ljava/lang/Object;I)I".to_string()),
             Arc::new("Test".to_string()),
-            vec![Slot::Ref(3), Slot::Ref(8), Slot::Value(64)],
         );
+        let mut stack_frames = StackFrames::new(vec![]);
+        let frame = stack_frames
+            .new_native_frame_of(method.kept(), &[3, 8, 64], &[true, true, false])
+            .unwrap();
 
         assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![3, 8]);
+        assert_eq!(frame.get_local_slot(2), Slot::Value(64));
+        // it has no operand stack to push on
+        assert!(frame.push(1i32).is_err());
     }
 
     /// Raw bits from the heap carry no tag, and a `Slot` must never invent one. `aaload` and
@@ -825,6 +947,147 @@ mod tests {
         frame.set_local(0, f64::MAX);
 
         assert_eq!(frame.ref_slots().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod frames_of_calls_tests {
+    use super::*;
+    use crate::vm::error::ErrorKind;
+
+    fn method(locals: usize, operand_stack: usize) -> &'static FrameMethod {
+        FrameMethod::new(
+            Arc::new("called:()V".to_string()),
+            Arc::new("Test".to_string()),
+            locals,
+            operand_stack,
+            Arc::new(Vec::new()),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        )
+        .kept()
+    }
+
+    fn locals_of(frame: &StackFrame) -> Vec<Slot> {
+        frame.locals().to_vec()
+    }
+
+    #[test]
+    fn should_put_the_arguments_of_a_call_in_the_first_locals() {
+        let mut stack_frames = StackFrames::new(vec![]);
+        let frame = stack_frames
+            .new_frame_of(method(4, 2), &[7, 5, 9], &[true, false, true])
+            .unwrap();
+
+        // a reference where the method says one is, whatever the value looks like
+        assert_eq!(
+            locals_of(frame),
+            vec![Slot::Ref(7), Slot::Value(5), Slot::Ref(9), Slot::Value(0)]
+        );
+        assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7, 9]);
+        assert_eq!(frame.pc(), 0);
+    }
+
+    /// A frame is made in the memory of one that returned, and nothing of that one is to show in
+    /// it: a reference left behind would be a root for an object nobody holds, or for whatever
+    /// took its place on the heap.
+    #[test]
+    fn should_give_a_frame_nothing_of_the_one_whose_slots_it_has() {
+        let mut stack_frames = StackFrames::new(vec![StackFrame::for_test(0, 1)]);
+        let returned = stack_frames
+            .new_frame_of(method(3, 2), &[7, 8, 9], &[true, true, true])
+            .unwrap();
+        returned.push(Slot::Ref(10)).unwrap();
+        returned.push(Slot::Ref(11)).unwrap();
+        returned.hold_monitor(12);
+        returned.note_monitor_entered(13);
+        returned.set_pc(5);
+        stack_frames.exit_frame();
+        assert_eq!(stack_frames.spare_slots.len(), 1);
+
+        for (locals, operand_stack) in [(4, 3), (2, 1), (0, 0)] {
+            let frame = stack_frames
+                .new_frame_of(method(locals, operand_stack), &[], &[])
+                .unwrap();
+            assert_eq!(locals_of(frame), vec![Slot::Value(0); locals]);
+            assert_eq!(frame.roots().count(), 0);
+            assert_eq!(frame.pc(), 0);
+            assert_eq!(
+                frame.stack_bytes(),
+                StackFrame::new(method(locals, operand_stack)).stack_bytes()
+            );
+            stack_frames.exit_frame();
+        }
+        // the one piece of memory served them all
+        assert_eq!(stack_frames.spare_slots.len(), 1);
+    }
+
+    /// The memory a frame has may be more than it asked for, and its operand stack is still its
+    /// own size.
+    #[test]
+    fn should_hold_an_operand_stack_to_its_size_in_memory_that_has_room_for_more() {
+        let mut stack_frames = StackFrames::new(vec![StackFrame::for_test(0, 1)]);
+        stack_frames.new_frame_of(method(8, 8), &[], &[]).unwrap();
+        stack_frames.exit_frame();
+
+        let frame = stack_frames.new_frame_of(method(1, 1), &[], &[]).unwrap();
+        frame.push(1i32).unwrap();
+        let error = frame.push(2i32).unwrap_err().to_string();
+        assert!(error.contains("Exceeded max stack size"), "{error}");
+    }
+
+    #[test]
+    #[should_panic(expected = "Empty stack")]
+    fn should_not_pop_a_local_off_an_empty_operand_stack() {
+        let mut stack_frames = StackFrames::new(vec![]);
+        let frame = stack_frames
+            .new_frame_of(method(2, 1), &[7, 8], &[false, false])
+            .unwrap();
+        let _: i32 = frame.pop();
+    }
+
+    #[test]
+    #[should_panic]
+    fn should_not_take_a_slot_of_the_operand_stack_for_a_local() {
+        let mut frame = StackFrame::new(method(2, 4));
+        frame.set_local(2, 1i32);
+    }
+
+    /// A segment at its end has no call to come, and one that goes deep does not keep the memory
+    /// of every frame it ever had.
+    #[test]
+    fn should_keep_the_slots_of_frames_that_returned_only_while_they_are_of_use() {
+        let mut stack_frames = StackFrames::new(vec![]);
+        stack_frames.new_frame_of(method(1, 1), &[], &[]).unwrap();
+        stack_frames.exit_frame();
+        assert!(stack_frames.is_empty());
+        assert_eq!(stack_frames.spare_slots.len(), 0);
+
+        for _ in 0..SPARE_SLOTS + 10 {
+            stack_frames.new_frame_of(method(1, 1), &[], &[]).unwrap();
+        }
+        while stack_frames.exit_frame() {}
+        assert_eq!(stack_frames.spare_slots.len(), SPARE_SLOTS);
+    }
+
+    /// A call past the limit pushes nothing and charges nothing, like a frame that was made
+    /// elsewhere.
+    #[test]
+    fn should_refuse_the_frame_of_a_call_past_the_limit() {
+        let frame_bytes = StackFrame::new(method(8, 4)).stack_bytes();
+        let mut stack_frames = StackFrames {
+            frames: Vec::new(),
+            spare_slots: Vec::new(),
+            stack_used: 0,
+            stack_limit: 2 * frame_bytes - 1,
+        };
+        stack_frames.new_frame_of(method(8, 4), &[], &[]).unwrap();
+        let error = stack_frames
+            .new_frame_of(method(8, 4), &[], &[])
+            .unwrap_err();
+        assert!(matches!(error.kind(), ErrorKind::StackOverflow));
+        assert_eq!(stack_frames.iter().count(), 1);
+        assert_eq!(stack_frames.stack_used(), frame_bytes);
     }
 }
 
@@ -925,6 +1188,7 @@ mod stack_bytes_tests {
         let large = StackFrame::for_test(8, 4).stack_bytes();
         let mut stack_frames = StackFrames {
             frames: Vec::new(),
+            spare_slots: Vec::new(),
             stack_used: 1000,
             stack_limit: 1000 + large + small - 1,
         };
