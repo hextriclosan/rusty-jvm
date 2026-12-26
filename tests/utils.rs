@@ -250,7 +250,8 @@ pub fn run_reference_jvm_with_all_args(
     )
 }
 
-fn reference_java() -> PathBuf {
+/// The reference JVM: the `java` of `JAVA_HOME`.
+pub fn reference_java() -> PathBuf {
     let java_home = env::var("JAVA_HOME").expect("JAVA_HOME is not set");
     let mut java = PathBuf::from(java_home).join("bin").join("java");
     if cfg!(windows) {
