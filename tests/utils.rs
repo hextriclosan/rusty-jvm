@@ -524,6 +524,10 @@ pub fn ensure_jni_test_lib_is_built() {
         return;
     }
 
+    // The library has its place before it is built there. The tests themselves are built
+    // elsewhere when cargo is given their place on the command line, as `cargo llvm-cov` gives
+    // it, and then the build of the library is the first to come by this one.
+    fs::create_dir_all(directory).expect("failed to make the place jni_test_lib is built in");
     // the processes a run starts with all come here before the library is built: one builds it,
     // and the others wait and find it built. Windows locks a file that is open for writing, and
     // not one that is open only for appending
