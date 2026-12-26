@@ -5,14 +5,15 @@ use crate::vm::exception::helpers::{
     throw_illegal_monitor_state_exception, throw_negative_array_size_exception,
     throw_null_pointer_exception,
 };
-use crate::vm::execution_engine::common::{last_frame_mut, push_typed, store_ex_pc};
+use crate::vm::execution_engine::common::{last_frame_mut, store_ex_pc};
 use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::layout::{Field, Kind};
-use crate::vm::helper::{argument_length, get_length};
+use crate::vm::helper::argument_length;
+use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
@@ -25,6 +26,7 @@ use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
 use jdescriptor::MethodDescriptor;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
+use std::sync::Arc;
 use tracing::trace;
 
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
@@ -35,61 +37,28 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     match code {
         GETSTATIC => {
             let stack_frame = last_frame_mut(stack_frames)?;
-            let (class_name, field_name) = get_field_info(stack_frame, current_class_name)?;
-
-            let (fields_class_name, field) =
-                lookup::lookup_for_static_field(&class_name, &field_name)?.ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                        "Static field {class_name}.{field_name} not found"
-                    ))
-                })?;
-
-            StaticInit::initialize(&fields_class_name)?;
-
-            let klass = CLASSES.get(&fields_class_name)?;
-            let field_info = klass
-                .field_info(&field_name)
-                .ok_or_else(|| Error::new_execution("Error getting field info"))?;
-            push_typed(
-                stack_frame,
-                field_info.type_descriptor(),
-                &field.raw_value()?,
-            )?;
+            let field = static_field(stack_frame, current_class_name)?;
+            let value = field.word();
+            match field.kind() {
+                Kind::Reference => stack_frame.push(Slot::Ref(value as u32 as i32))?,
+                Kind::Narrow => stack_frame.push(value as u32 as i32)?,
+                Kind::Wide => stack_frame.push(value as i64)?,
+            }
 
             stack_frame.incr_pc();
-            trace!(
-                "GETSTATIC -> {class_name}.{field_name} is {:?}",
-                field.raw_value()
-            );
+            trace!("GETSTATIC -> field={:?}, value={value}", *field);
         }
         PUTSTATIC => {
             let stack_frame = last_frame_mut(stack_frames)?;
-            let (class_name, field_name) = get_field_info(stack_frame, current_class_name)?;
-
-            let (fields_class_name, field_value) =
-                lookup::lookup_for_static_field(&class_name, &field_name)?.ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                        "Static field {class_name}.{field_name} not found"
-                    ))
-                })?;
-
-            let klass = CLASSES.get(&fields_class_name)?;
-            let field_info = klass
-                .field_info(&field_name)
-                .ok_or_else(|| Error::new_execution("Error getting field info"))?;
-            let len = get_length(field_info.type_descriptor())?;
-
-            StaticInit::initialize(&fields_class_name)?;
-
-            let mut value = Vec::with_capacity(len as usize);
-            for _ in 0..len {
-                value.push(stack_frame.pop());
-            }
-
-            field_value.set_raw_value(value.clone())?;
+            let field = static_field(stack_frame, current_class_name)?;
+            let value = match field.kind() {
+                Kind::Wide => stack_frame.pop::<i64>() as u64,
+                Kind::Narrow | Kind::Reference => stack_frame.pop::<i32>() as u32 as u64,
+            };
+            field.set_word(value);
 
             stack_frame.incr_pc();
-            trace!("PUTSTATIC -> {class_name}.{field_name} = {value:?}");
+            trace!("PUTSTATIC -> field={:?}, value={value}", *field);
         }
         GETFIELD => {
             let (field, objectref) = {
@@ -749,23 +718,62 @@ fn find_instance_field(current_class_name: &str, fieldref_constpool_index: u16) 
         })
 }
 
-fn get_field_info(
-    stack_frame: &mut StackFrame,
-    current_class_name: &str,
-) -> Result<(String, String)> {
+/// The static field a `getstatic` or a `putstatic` means: kept with the class of the
+/// instruction, or found for this one run of it.
+enum StaticField {
+    Kept(&'static FieldValue),
+    Found(Arc<FieldValue>),
+}
+
+impl Deref for StaticField {
+    type Target = FieldValue;
+
+    fn deref(&self) -> &FieldValue {
+        match self {
+            StaticField::Kept(kept) => kept,
+            StaticField::Found(found) => found,
+        }
+    }
+}
+
+/// The static field the instruction `stack_frame` is at means, by the constant its two bytes
+/// name, with the class that declares the field initialized (JVMS §5.5).
+///
+/// The field is found the first time and kept with the class of the instruction, by the index
+/// of the constant ([`FieldRefs`]), but only once its class is initialized: a thread that comes
+/// by the field while another runs the initializer has to wait for that to end, and an
+/// instruction that finds the field kept waits for nothing. The thread that runs the initializer
+/// finds it anew each time meanwhile.
+///
+/// [`FieldRefs`]: crate::vm::method_area::field_refs::FieldRefs
+fn static_field(stack_frame: &mut StackFrame, current_class_name: &str) -> Result<StaticField> {
     let fieldref_constpool_index = stack_frame.extract_two_bytes() as u16;
+    let field_refs = stack_frame.field_refs();
+    if let Some(kept) = field_refs.and_then(|found| found.static_at(fieldref_constpool_index)) {
+        return Ok(StaticField::Kept(kept));
+    }
 
-    let klass = CLASSES.get(current_class_name)?;
-    let constant_pool = klass.constant_pool();
-
-    let (class_name, field_name, _) = constant_pool
+    let (class_name, field_name, _) = CLASSES
+        .get(current_class_name)?
+        .constant_pool()
         .get_full_field_info(fieldref_constpool_index)
         .ok_or_else(|| {
             Error::new_constant_pool(&format!(
                 "Error getting full field info by index {fieldref_constpool_index}"
             ))
         })?;
-    Ok((class_name, field_name))
+    let (fields_class_name, field) = lookup::lookup_for_static_field(&class_name, &field_name)?
+        .ok_or_else(|| {
+            Error::new_constant_pool(&format!("Static field {class_name}.{field_name} not found"))
+        })?;
+    let klass = CLASSES.get(&fields_class_name)?;
+    StaticInit::initialize_java_class(&klass)?;
+    if StaticInit::is_initialized(&klass) {
+        if let Some(found) = field_refs {
+            found.keep_static(fieldref_constpool_index, &field);
+        }
+    }
+    Ok(StaticField::Found(field))
 }
 
 #[cfg(test)]

@@ -2,12 +2,12 @@ use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::layout::{chunks, to_word, Kind};
 use crate::vm::helper::{clazz_ref, default_value};
 use getset::{CopyGetters, Getters};
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
-use serde::Serialize;
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Getters, CopyGetters)]
 pub(crate) struct FieldInfo {
@@ -25,56 +25,75 @@ pub(crate) struct FieldInfo {
     annotations_raw: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Serialize)]
+/// The value of a static field: one word, as a field of an instance has one
+/// ([`Layout`](crate::vm::heap::layout::Layout)), read, written and compared and swapped with
+/// no lock. It holds an `int`, a `float`, a reference or anything smaller in its lower half, and
+/// a `long` or a `double` in all of it.
+#[derive(Debug)]
 pub(crate) struct FieldValue {
-    value: RwLock<Vec<i32>>,
+    word: AtomicU64,
+    kind: Kind,
 }
 
 impl FieldValue {
     pub fn new(type_descriptor: TypeDescriptor) -> Result<Self> {
-        let value = default_value(&type_descriptor)?;
+        // a field of a type that has no value is none: the default of every other is zero
+        default_value(&type_descriptor)?;
         Ok(Self {
-            value: RwLock::new(value),
+            word: AtomicU64::new(0),
+            kind: Kind::of(&type_descriptor),
         })
     }
 
+    /// What the word holds.
+    pub(crate) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The word, for whoever goes by its [kind](Self::kind): an instruction that found its
+    /// field once ([`FieldRefs`](crate::vm::method_area::field_refs::FieldRefs)).
+    pub(crate) fn word(&self) -> u64 {
+        self.word.load(Ordering::SeqCst)
+    }
+
+    /// Sets the word to `word`.
+    pub(crate) fn set_word(&self, word: u64) {
+        self.word.store(word, Ordering::SeqCst);
+    }
+
+    /// Sets the field to `value`, which is the chunks [`raw_value`](Self::raw_value) gives.
     pub fn set_raw_value(&self, value: Vec<i32>) -> Result<()> {
-        let mut guard = self.value.write()?;
-        *guard = value;
+        self.set_word(to_word(self.kind, &value));
         Ok(())
     }
 
+    /// The value of the field: one chunk of 32 bits, or the two of a `long` or a `double`, the
+    /// upper one first.
     pub fn raw_value(&self) -> Result<Vec<i32>> {
-        let guard = self.value.read()?;
-        Ok(guard.clone())
+        Ok(chunks(self.kind, self.word()))
     }
 
     /// The value of a field of a reference type: the object it refers to, zero for none.
     pub(crate) fn reference(&self) -> Result<i32> {
-        Ok(self.value.read()?.first().copied().unwrap_or(0))
+        Ok(self.word() as u32 as i32)
     }
 
-    /// Atomically compares the raw value against `expected` and, if equal, stores `new` — all under
-    /// a single write lock, so it is a genuine compare-and-swap. Returns `(old_value, swapped)`.
-    /// Using this instead of a separate [`Self::raw_value`] + [`Self::set_raw_value`] is what keeps
-    /// `Unsafe.compareAndSet*` on a static field race-free (two threads cannot both observe the same
-    /// old value and both store).
+    /// Sets the field to `new` if it holds `expected`, as one step that no other thread gets
+    /// between: a genuine compare-and-swap. Returns `(old_value, swapped)`. Using this instead of
+    /// a separate [`Self::raw_value`] + [`Self::set_raw_value`] is what keeps
+    /// `Unsafe.compareAndSet*` on a static field race-free (two threads cannot both observe the
+    /// same old value and both store).
     pub fn compare_and_exchange(&self, expected: &[i32], new: &[i32]) -> Result<(Vec<i32>, bool)> {
-        let mut guard = self.value.write()?;
-        let swapped = guard.as_slice() == expected;
-        let old = guard.clone();
-        if swapped {
-            *guard = new.to_vec();
-        }
-        Ok((old, swapped))
-    }
-}
-
-impl Clone for FieldValue {
-    fn clone(&self) -> Self {
-        Self {
-            value: RwLock::new(self.value.read().unwrap().clone()),
-        }
+        let exchanged = self.word.compare_exchange(
+            to_word(self.kind, expected),
+            to_word(self.kind, new),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        Ok(match exchanged {
+            Ok(old) => (chunks(self.kind, old), true),
+            Err(old) => (chunks(self.kind, old), false),
+        })
     }
 }
 
@@ -178,5 +197,123 @@ impl FieldInfo {
         )?;
 
         Ok(method_ref)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::helper::i64_to_vec;
+
+    fn value_of(descriptor: &str) -> FieldValue {
+        FieldValue::new(descriptor.parse().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn should_start_a_field_of_every_type_at_its_default() {
+        for descriptor in ["Z", "B", "C", "S", "I", "F", "Ljava/lang/Object;", "[I"] {
+            assert_eq!(value_of(descriptor).raw_value().unwrap(), vec![0]);
+        }
+        for descriptor in ["J", "D"] {
+            assert_eq!(value_of(descriptor).raw_value().unwrap(), vec![0, 0]);
+        }
+        assert!(FieldValue::new("V".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn should_tell_what_its_word_holds() {
+        assert_eq!(value_of("I").kind(), Kind::Narrow);
+        assert_eq!(value_of("F").kind(), Kind::Narrow);
+        assert_eq!(value_of("J").kind(), Kind::Wide);
+        assert_eq!(value_of("D").kind(), Kind::Wide);
+        assert_eq!(value_of("Ljava/lang/String;").kind(), Kind::Reference);
+        assert_eq!(value_of("[[J").kind(), Kind::Reference);
+    }
+
+    #[test]
+    fn should_keep_a_narrow_value_as_it_was_set() {
+        let value = value_of("I");
+        for chunk in [1, -1, i32::MIN, i32::MAX] {
+            value.set_raw_value(vec![chunk]).unwrap();
+            assert_eq!(value.raw_value().unwrap(), vec![chunk]);
+            // an instruction reads it in the lower half of the word
+            assert_eq!(value.word() as u32 as i32, chunk);
+        }
+    }
+
+    #[test]
+    fn should_keep_a_wide_value_as_it_was_set_the_upper_chunk_first() {
+        let value = value_of("J");
+        for long in [1, -1, i64::MIN, i64::MAX, 0x1_0000_0005, -5_000_000_000] {
+            value.set_raw_value(i64_to_vec(long)).unwrap();
+            assert_eq!(value.raw_value().unwrap(), i64_to_vec(long));
+            assert_eq!(value.word() as i64, long);
+        }
+        value.set_word(0x0000_0002_0000_0003);
+        assert_eq!(value.raw_value().unwrap(), vec![2, 3]);
+    }
+
+    #[test]
+    fn should_give_what_a_field_of_a_reference_type_refers_to() {
+        let value = value_of("Ljava/lang/Object;");
+        assert_eq!(value.reference().unwrap(), 0);
+        value.set_raw_value(vec![77]).unwrap();
+        assert_eq!(value.reference().unwrap(), 77);
+        value.set_word(78);
+        assert_eq!(value.reference().unwrap(), 78);
+    }
+
+    #[test]
+    fn should_set_a_value_only_if_it_is_the_one_expected() {
+        let count = value_of("I");
+        count.set_raw_value(vec![5]).unwrap();
+        assert_eq!(
+            count.compare_and_exchange(&[4], &[9]).unwrap(),
+            (vec![5], false)
+        );
+        assert_eq!(count.raw_value().unwrap(), vec![5]);
+        assert_eq!(
+            count.compare_and_exchange(&[5], &[-9]).unwrap(),
+            (vec![5], true)
+        );
+        assert_eq!(count.raw_value().unwrap(), vec![-9]);
+
+        let stamp = value_of("J");
+        let (one, two) = (i64_to_vec(1 << 40), i64_to_vec(2 << 40));
+        stamp.set_raw_value(one.clone()).unwrap();
+        // the upper halves differ, and the lower ones do not
+        assert_eq!(
+            stamp.compare_and_exchange(&i64_to_vec(1), &two).unwrap(),
+            (one.clone(), false)
+        );
+        assert_eq!(stamp.compare_and_exchange(&one, &two).unwrap(), (one, true));
+        assert_eq!(stamp.raw_value().unwrap(), two);
+    }
+
+    /// Threads that add to one field by comparing and swapping lose no step of one another.
+    #[test]
+    fn should_compare_and_swap_as_one_step() {
+        let count = std::sync::Arc::new(value_of("I"));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let count = std::sync::Arc::clone(&count);
+                std::thread::spawn(move || {
+                    for _ in 0..10_000 {
+                        loop {
+                            let old = count.raw_value().unwrap();
+                            let (_, swapped) =
+                                count.compare_and_exchange(&old, &[old[0] + 1]).unwrap();
+                            if swapped {
+                                break;
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(count.raw_value().unwrap(), vec![40_000]);
     }
 }

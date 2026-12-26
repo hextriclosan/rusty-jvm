@@ -4326,6 +4326,33 @@ unparked before they ran code no thread had run before, of 8 threads the permit 
 }
 
 #[test]
+fn should_read_and_write_the_static_field_an_instruction_found_before() {
+    // An instruction that reads or writes a static field finds the field once and goes by it
+    // after. One instruction reads and writes a field of every type two thousand times, the
+    // values that take all the bits of a word among them. A field is named by the class below
+    // the one that declares it, which that does not initialize. A field of an interface is the
+    // same object each time. A field is read by the initializer of its class and, while that
+    // still runs, by seven other threads, which wait for it to end and read what it left; a
+    // field of a class that failed to initialize fails each time it is read or written. What a
+    // method handle sets an instruction reads, and what it sets a method handle reads; a
+    // variable handle compares and swaps a field of two chunks. Eight threads add to one field
+    // a step at a time and lose none, and a field alone holds an object through collections.
+    // Output matches the reference JVM.
+    assert_success(
+        "samples.fields.staticaccess.StaticFieldAccessExample",
+        r#"an instruction reads and writes a field of every type: false -87 63536 31553 1999005997 -666.3333 -9223363451215121119 8.988465674311578E304 true 666334, checks -3090243723495281357
+the field of the class above, by the name of the class below: 166669500 499503, initialized Parent, then Parent Child for 5
+a field of an interface: 1000 shared!
+a field read while its class is initialized: of 8 threads 8 read what it left, and the initializer saw 1, then 43
+a field of a class that failed to initialize: ExceptionInInitializerError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError
+set by a method handle and a variable handle: 5000000007 -6000000011 false true 2199023255552 2199023255552 2199023255555
+added to by eight threads: 16000
+held by a static field alone, through collections: 10180000 null
+"#,
+    );
+}
+
+#[test]
 fn should_call_what_an_instruction_called_before() {
     // An instruction that calls finds its method once and calls the same after. One instruction
     // calls on objects of one class, of two and of eleven, enum constants, lambdas and an

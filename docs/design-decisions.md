@@ -190,8 +190,7 @@ which gives `synchronized`, `wait`/`notify`, and `join` directly.
 
 The shared runtime (`HEAP`, `CLASSES`, `METHOD_AREA`) is safe for any thread to use, so the
 main correctness addition for lock-free code is a genuinely atomic compare-and-swap: one
-instruction on the word of a field or on the element of an array, and a read-compare-write
-under the lock of a static field.
+instruction on the word of a field, static or not, or on the element of an array.
 
 Pausing a thread to read its stack (`Thread.getStackTrace`), and pausing all of them to stop the
 world for a garbage collection, uses a **cooperative safepoint** — the interpreter polls a

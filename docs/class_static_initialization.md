@@ -94,4 +94,10 @@ flowchart TD
   the thread that runs `<clinit>` goes through the lock each time, and so does
   every thread that has to wait for it.
 
+* **A static field that needs no look** - `getstatic` and `putstatic` keep
+  their field the same way, once the class that declares it is `Initialized`
+  ([object_layout.md](object_layout.md) §4).  An instruction that finds its
+  field kept reads or writes it at once.  The stores `<clinit>` itself makes
+  find their field anew each time, as nothing is kept while it runs.
+
 [jvms-5.5]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.5

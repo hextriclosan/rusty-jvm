@@ -268,6 +268,38 @@ narrow field or a reference, two for a `long` or a `double`, the upper one first
   of a `volatile` one has to be (JLS §17.4.5). The interpreter does not tell the two kinds of
   field apart.
 
+### A static field: `getstatic` and `putstatic`
+
+A static field is not in any object. It is a word of its own, kept with the class that
+declares it (`FieldValue` in `vm/method_area/field.rs`), and that word is what a field of an
+instance is: an atomic, with an `int`, a reference or anything smaller in its lower half and
+a `long` or a `double` in all of it. It is read with one load and written with one store, and
+no lock is taken for it.
+
+`getstatic` and `putstatic` name their field by a constant, as `getfield` does, and find it
+the same way: once. What is kept in the `FieldRefs` of the class is the value itself, for the
+constant that names it.
+
+```mermaid
+flowchart TD
+    I["getstatic / putstatic<br/>constant 9"] --> KEPT{"a static field kept<br/>for constant 9?"}
+    KEPT -- yes --> WORD["its word:<br/>one load, or one store"]
+    KEPT -- no --> FIND["read the names out of the pool, and find<br/>the field in the class or one above it"]
+    FIND --> INIT["initialize the class<br/>that declares it"]
+    INIT --> DONE{"is the class<br/>initialized now?"}
+    DONE -- yes --> KEEP["keep the field<br/>for constant 9"]
+    DONE -- "no: this thread<br/>runs its initializer" --> WORD
+    KEEP --> WORD
+```
+
+A field is kept only once the class that declares it is initialized
+([class_static_initialization.md](class_static_initialization.md)): an instruction that
+finds its field kept reads it at once, and a thread that comes by the field while another
+thread runs the initializer has to wait for that to end.
+
+The VM's own code and natives go by the name of the field, or by its offset, and take the
+value in chunks of 32 bits, as they take a field of an instance.
+
 ### Offsets
 
 `Unsafe.objectFieldOffset`, the field offsets of method handles and the JNI's field IDs are
@@ -443,11 +475,9 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 
 ## 8. What is not there yet
 
-- **A static field found once.** `getstatic` and `putstatic` still find their field by the
-  names of its class and of itself each time they run, as `getfield` and `putfield` did.
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
 - **An object in one block.** What a slot points to says what the object is, an instance or
   an array, and where its words are: two loads more to a field. Generated code would want the
   words right there, and the length of an array in front of its elements.
-- **Static fields in a block.** Each static field is a value of its own with a lock, as the
-  fields of instances were.
+- **Static fields in a block.** Each static field is a word of its own on the heap of the
+  process, apart from the other fields of its class.

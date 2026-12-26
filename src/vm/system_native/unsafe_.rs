@@ -196,8 +196,8 @@ fn compare_and_x_int(
             &[x],
         )?
     } else if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        // A `Class<T>` receiver with a static offset is a CAS on T's static field. Done under the
-        // field's own write lock so the compare-and-swap is atomic (e.g. `getAndAddInt` on
+        // A `Class<T>` receiver with a static offset is a CAS on T's static field. It is one
+        // compare-and-exchange of the field's word, and so atomic (e.g. `getAndAddInt` on
         // `Thread$ThreadNumbering`'s counter from concurrently-created threads).
         let t_jc = klass(obj_ref)?;
         let static_field = t_jc.get_static_field_by_offset(offset)?;
@@ -618,8 +618,8 @@ fn compare_and_x_long(
             &i64_to_vec(x),
         )?
     } else if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        // A `Class<T>` receiver with a static offset is a CAS on T's static long field. Done under
-        // the field's own write lock so the compare-and-swap is atomic (mirrors the int path).
+        // A `Class<T>` receiver with a static offset is a CAS on T's static long field: one
+        // compare-and-exchange of the field's word, as on the int path.
         let t_jc = klass(obj_ref)?;
         let static_field = t_jc.get_static_field_by_offset(offset)?;
         static_field.compare_and_exchange(&i64_to_vec(expected), &i64_to_vec(x))?
