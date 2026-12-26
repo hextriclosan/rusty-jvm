@@ -6,6 +6,7 @@ pub(crate) mod java_method;
 pub(crate) mod loaded_classes;
 pub(crate) mod lookup;
 pub(crate) mod method_area;
+pub(crate) mod method_refs;
 pub(crate) mod module_helper;
 pub(crate) mod primitives_helper;
 pub(crate) mod reference_locals;

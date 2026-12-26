@@ -4326,6 +4326,39 @@ unparked before they ran code no thread had run before, of 8 threads the permit 
 }
 
 #[test]
+fn should_call_what_an_instruction_called_before() {
+    // An instruction that calls finds its method once and calls the same after. One instruction
+    // calls on objects of one class, of two and of eleven, enum constants, lambdas and an
+    // anonymous class among them, and on each of them again after it has seen them all; on
+    // arrays of several types as on instances. One name is called by as the method of the class
+    // above and as the method of the object. A static method that touches nothing of its class
+    // is called by the initializer of the class and, while that still runs, by seven other
+    // threads, which wait for it to end; a static method of a class that failed to initialize
+    // fails each time it is called; one is called by the name of a class below its own. A
+    // method takes arguments of one chunk and of two, holds the monitor it is synchronized on,
+    // is called on null and throws, between calls that return. Handles of three kinds are
+    // invoked by one instruction, and eight threads call on objects of many classes at once.
+    // Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.calltargets.CallTargetsExample",
+        r#"an instruction calls on one class: 1694, on two: 442, on eleven: 34490
+and on each of them after: 140 28 9 9 56 840 691 928 55 196 -28
+they are a square, a shape, a dot, UNIT, DOUBLE, a cube, a shape, a shape, a shape, a shape, a shape
+the method of the class above, and the method of the object: 20024 20019 20024 20019 20024 20019
+on arrays as on instances: int[] [I; String text; long[] [J; String[] [Ljava.lang.String;; Integer 7; int[][] [[I; double[] [D; Character c, and so the second time
+arrays cloned: 20
+a static method called while its class is initialized: of 8 threads 8 waited, and the initializer saw 1, then 43
+a static method of a class that failed to initialize: ExceptionInInitializerError NoClassDefFoundError NoClassDefFoundError
+a static method called by the name of a class below: 40, 10 times
+arguments of one chunk and of two: 343597510286 and 25769803784, in a synchronized method: true
+a call on null and a call that throws, between calls that return:  (no 0)  null 2  (no 3) 4  null  (no 6) 7
+handles of three kinds invoked by one instruction: 2603
+eight threads calling on objects of many classes at once: 198831 198820 198886 198886 198845 198818 198830 198818
+"#,
+    );
+}
+
+#[test]
 fn should_support_fork_join_framework_slowtest() {
     // Exercises the ForkJoin framework (RecursiveTask/RecursiveAction/custom & common pools,
     // fork/join, invokeAll) and parallel streams, including nested parallelism and a stress loop
