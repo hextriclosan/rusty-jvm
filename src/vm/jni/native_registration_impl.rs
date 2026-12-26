@@ -8,10 +8,9 @@ use crate::vm::jni::utils::{set_pending_internal_error, set_pending_no_such_meth
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use dashmap::DashMap;
 use jni_sys::{jclass, jint, JNIEnv, JNINativeMethod, JNI_ERR, JNI_OK};
 use std::ffi::{c_char, CStr};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 /// What `RegisterNatives` bound to a native method.
 #[derive(Clone, Copy, Debug)]
@@ -24,11 +23,6 @@ pub(crate) enum RegisteredNative {
     /// here.
     Unlinked,
 }
-
-/// The bindings of `RegisterNatives`, by the declaring class and `name:descriptor` of their native
-/// method. A native method without one is linked by its JNI symbol name.
-static REGISTERED_NATIVES: LazyLock<DashMap<(String, String), RegisteredNative>> =
-    LazyLock::new(DashMap::new);
 
 /// `RegisterNatives`. Like HotSpot, binds the methods one by one: those before a failing one stay
 /// bound.
@@ -108,10 +102,9 @@ unsafe fn register_native(
     } else {
         RegisteredNative::Function(method.fnPtr as usize as i64)
     };
-    REGISTERED_NATIVES.insert(
-        (java_method.class_name().to_string(), name_signature),
-        binding,
-    );
+    // The binding is kept with the method, where a call of it looks: a native method without
+    // one is linked by its JNI symbol name.
+    java_method.native_call().register(binding);
     Ok(())
 }
 
@@ -177,25 +170,20 @@ pub(crate) fn unregister_natives(_env: *mut JNIEnv, clazz: jclass) -> jint {
         let _ = set_pending_null_pointer_exception();
         return JNI_ERR;
     }
-    let class_name = match klass(handles::resolve(clazz)) {
-        Ok(class) => class.this_class_name().to_owned(),
+    let class = match klass(handles::resolve(clazz)) {
+        Ok(class) => class,
         Err(error) => {
             let _ = set_pending_internal_error(&error.to_string());
             return JNI_ERR;
         }
     };
-    REGISTERED_NATIVES.retain(|(declaring_class, _), _| declaring_class != &class_name);
+    // the bindings of the methods the class declares itself, as they are kept with each
+    for (_, method) in class.get_methods() {
+        if let Some(native_call) = method.made_native_call() {
+            native_call.unregister();
+        }
+    }
     JNI_OK
-}
-
-/// What `RegisterNatives` bound to a native method, by its declaring class and `name:descriptor`.
-pub(crate) fn registered_native(
-    class_name: &str,
-    name_signature: &str,
-) -> Option<RegisteredNative> {
-    REGISTERED_NATIVES
-        .get(&(class_name.to_owned(), name_signature.to_owned()))
-        .map(|entry| *entry)
 }
 
 /// A modified UTF-8 string from JNI, with any undecodable bytes replaced.

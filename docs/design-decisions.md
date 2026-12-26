@@ -105,10 +105,11 @@ holds an `i32` reference.
 JNI functions and dispatched through the **same** `libffi` path as third-party
 native libraries. The VM's built-ins are declared with the `builtin_natives!`
 macro (`system_native/dispatcher/builtin_natives.rs`), which registers each one
-in `BUILTIN_NATIVE_TABLE` keyed by its JNI descriptor-mangled C-name and valued
-by the wrapper's address. On a native call the dispatcher resolves the address
-from that registry first, falling back to `dlsym`/`GetProcAddress` for symbols in
-loaded libraries; both are then invoked identically via a `libffi` CIF.
+in `BUILTIN_NATIVE_TABLE` keyed by the class that declares the method, its name
+and its descriptor, and valued by the wrapper's address. The first call of a native
+method resolves the address from that registry, falling back to
+`dlsym`/`GetProcAddress` for symbols in loaded libraries, and keeps it with the
+method; both are then invoked identically via a `libffi` CIF.
 
 **Reasoning:**
 Loading the JDK's *own* native libraries at runtime is impractical — they call
