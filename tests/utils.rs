@@ -2,6 +2,7 @@
 use assert_cmd::{cargo_bin, cargo_bin_cmd, Command};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -505,7 +506,45 @@ pub fn get_output_with_idle_stdin(args: &[&str], timeout: Duration) -> String {
 /// Builds the library of native methods the JNI tests load, for the profile the tests are built
 /// for themselves, which is where `JNI_TEST_LIB_PATH` points. A test binary with such tests calls
 /// it before they run.
+///
+/// Under nextest that is once for every test, each in a process of its own, and the library is
+/// built once for a run: the first process to come here builds it and notes the run beside it,
+/// and the others find the note. They are not to build it again, though there would be nothing
+/// to compile: on macOS a cargo older than 1.102 still puts the library in its place anew, and
+/// the VM of another test does not find it if it looks in that moment.
 pub fn ensure_jni_test_lib_is_built() {
+    // `cargo test` runs a test binary once, and so builds once
+    let Ok(run) = env::var("NEXTEST_RUN_ID") else {
+        return build_jni_test_lib();
+    };
+    let directory = Path::new(env!("JNI_TEST_LIB_PATH"));
+    let built_for = directory.join(".jni_test_lib.run");
+    let is_built = || fs::read_to_string(&built_for).is_ok_and(|of| of == run);
+    if is_built() {
+        return;
+    }
+
+    // the processes a run starts with all come here before the library is built: one builds it,
+    // and the others wait and find it built. Windows locks a file that is open for writing, and
+    // not one that is open only for appending
+    let lock = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(directory.join(".jni_test_lib.lock"))
+        .expect("failed to open the lock of the build of jni_test_lib");
+    // `File::lock` is newer than the Rust the crate asks for, which holds for what it publishes:
+    // the tests are not published, and their dependencies ask for a newer Rust as well
+    #[allow(clippy::incompatible_msrv)]
+    lock.lock()
+        .expect("failed to lock the build of jni_test_lib");
+    if !is_built() {
+        build_jni_test_lib();
+        fs::write(&built_for, &run).expect("failed to note the run jni_test_lib is built for");
+    }
+}
+
+fn build_jni_test_lib() {
     let mut build = std::process::Command::new("cargo");
     build.args(["build", "-p", "jni_test_lib"]);
     if env!("JNI_TEST_LIB_PROFILE") == "release" {
