@@ -171,6 +171,11 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-cp <path>`, `-classpath <path>` | Class search path of directories and JAR files |
 | `-jar <jarfile>` | Run the main class of a JAR file (from its manifest) |
 | `-D<name>=<value>` | Set a system property |
+| `-Xmx<size>` | Maximum size of the heap, such as `-Xmx512m` |
+| `-Xms<size>` | Size the heap starts with |
+| `-Xss<size>` | Size of the stack of a thread |
+| `-Xlog:gc` | Log every garbage collection |
+| `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |
 | `-da`, `-da:<package>...`, `-da:<class>`, `-disableassertions` | Disable assertions, optionally for a package or class only |
 | `-esa`, `-enablesystemassertions` | Enable assertions in system classes |

@@ -3967,7 +3967,7 @@ Options:
 #[case::by_its_short_name_after_another_option(&["-Xmx64m", "-V"])]
 fn should_print_version_message(#[case] options: &[&str]) {
     // wherever it is among the options before the main class, as `java` has it
-    let expected_stdout = "rusty-jvm 0.6.0\n";
+    let expected_stdout = "rusty-jvm 0.7.0\n";
     utils::assert_with_all_args(
         options,
         "",
