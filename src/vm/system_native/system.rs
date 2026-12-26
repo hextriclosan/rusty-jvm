@@ -5,6 +5,7 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::Element;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::lookup;
@@ -165,12 +166,22 @@ pub(crate) fn arraycopy(
         return Ok(());
     }
 
+    // Elements that need no look each are copied by the lot: those of an array of primitives,
+    // and references to an array of a type that takes every one of them.
+    if primitive || fast_path {
+        return HEAP.copy_array_elements(
+            src_ref,
+            src_pos as usize,
+            dest_ref,
+            dest_pos as usize,
+            length as usize,
+        );
+    }
+
+    // The others go one by one, each as far as the first that the type of the destination
+    // does not take: those before it are copied.
     let overlapping = src_ref == dest_ref && dest_pos > src_pos && dest_pos < src_pos + length;
-    let dest_element_type_name = if !primitive && !fast_path {
-        Some(undecorate(&dest_name[1..]).to_string())
-    } else {
-        None
-    };
+    let dest_element_type = undecorate(&dest_name[1..]);
 
     let (mut i, end, step): (i32, i32, i32) = if overlapping {
         (length - 1, -1, -1)
@@ -178,20 +189,24 @@ pub(crate) fn arraycopy(
         (0, length, 1)
     };
     while i != end {
-        let value_to_set = HEAP.get_array_value(src_ref, src_pos + i)?;
+        let Some(Element::Narrow(value_to_set)) = HEAP.get_array_element(src_ref, src_pos + i)?
+        else {
+            return Err(Error::new_execution(&format!(
+                "arraycopy: no reference at index {} of the source array",
+                src_pos + i
+            )));
+        };
 
-        if let Some(ref dest_element_type) = dest_element_type_name {
-            if !InstanceChecker::can_store_in_array(value_to_set[0], dest_element_type)? {
-                set_pending_array_store_exception(&format!(
-                    "arraycopy: element type mismatch: can not cast one of the elements of {}[] to the type of the destination array, {}",
-                    to_external(undecorate(&src_name[1..])),
-                    to_external(dest_element_type),
-                ))?;
-                return Ok(());
-            }
+        if !InstanceChecker::can_store_in_array(value_to_set, dest_element_type)? {
+            set_pending_array_store_exception(&format!(
+                "arraycopy: element type mismatch: can not cast one of the elements of {}[] to the type of the destination array, {}",
+                to_external(undecorate(&src_name[1..])),
+                to_external(dest_element_type),
+            ))?;
+            return Ok(());
         }
 
-        HEAP.set_array_value(dest_ref, dest_pos + i, value_to_set)?;
+        HEAP.set_array_element(dest_ref, dest_pos + i, value_to_set as u32 as u64)?;
 
         i += step;
     }

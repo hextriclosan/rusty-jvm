@@ -53,6 +53,10 @@ pub trait StackValue {
 
     fn from_vec(v: &[i32]) -> Self;
     fn to_vec(&self) -> Vec<i32>;
+
+    /// The value as a word of the heap holds it: in the lower half, or in all of the word for
+    /// a value of two chunks.
+    fn to_word(&self) -> u64;
 }
 
 impl StackValue for i32 {
@@ -78,6 +82,10 @@ impl StackValue for i32 {
 
     fn to_vec(&self) -> Vec<i32> {
         vec![*self]
+    }
+
+    fn to_word(&self) -> u64 {
+        *self as u32 as u64
     }
 }
 
@@ -129,6 +137,10 @@ impl StackValue for Slot {
     fn to_vec(&self) -> Vec<i32> {
         vec![self.value()]
     }
+
+    fn to_word(&self) -> u64 {
+        self.value() as u32 as u64
+    }
 }
 
 impl StackValue for i64 {
@@ -172,6 +184,10 @@ impl StackValue for i64 {
     fn to_vec(&self) -> Vec<i32> {
         i64_to_vec(*self)
     }
+
+    fn to_word(&self) -> u64 {
+        *self as u64
+    }
 }
 
 impl StackValue for f32 {
@@ -201,6 +217,10 @@ impl StackValue for f32 {
     fn to_vec(&self) -> Vec<i32> {
         vec![self.to_bits() as i32]
     }
+
+    fn to_word(&self) -> u64 {
+        self.to_bits() as u64
+    }
 }
 
 impl StackValue for f64 {
@@ -229,5 +249,44 @@ impl StackValue for f64 {
 
     fn to_vec(&self) -> Vec<i32> {
         StackValue::to_vec(&(self.to_bits() as i64))
+    }
+
+    fn to_word(&self) -> u64 {
+        self.to_bits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value is to a word what its chunks are, the upper one first.
+    #[test]
+    fn should_be_the_word_its_chunks_are() {
+        fn of_chunks(chunks: &[i32]) -> u64 {
+            match chunks {
+                [high, low] => i32toi64(*high, *low) as u64,
+                [one] => *one as u32 as u64,
+                _ => unreachable!(),
+            }
+        }
+        for value in [0, 1, -1, i32::MIN, i32::MAX] {
+            assert_eq!(value.to_word(), of_chunks(&value.to_vec()));
+            assert_eq!(
+                Slot::Ref(value).to_word(),
+                of_chunks(&Slot::Ref(value).to_vec())
+            );
+            let float = f32::from_bits(value as u32);
+            assert_eq!(float.to_word(), of_chunks(&float.to_vec()));
+        }
+        // in the lower half, with nothing of its sign in the upper one
+        assert_eq!((-1i32).to_word(), 0xffff_ffff);
+        assert_eq!((-0.0f32).to_word(), 0x8000_0000);
+        for value in [0, 1, -1, i64::MIN, i64::MAX, 0x1_0000_0005, -5_000_000_000] {
+            assert_eq!(value.to_word(), of_chunks(&value.to_vec()));
+            let double = f64::from_bits(value as u64);
+            assert_eq!(double.to_word(), of_chunks(&double.to_vec()));
+        }
+        assert_eq!(f64::MAX.to_word(), f64::MAX.to_bits());
     }
 }

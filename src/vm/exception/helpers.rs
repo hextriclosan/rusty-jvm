@@ -75,19 +75,29 @@ pub fn check_array_access(
 
     let length = HEAP.get_array_len(array_ref)?;
     if index < 0 || index >= length {
-        // Same message as HotSpot, which the (int) constructor would not give
-        let message = format!("Index {index} out of bounds for length {length}");
-        let message_ref = StringPoolHelper::create_string(&message)?;
-        construct_exception_and_throw(
-            "java/lang/ArrayIndexOutOfBoundsException",
-            "<init>:(Ljava/lang/String;)V",
-            &[StackValueKind::from(message_ref)],
-            stack_frames,
-        )?;
+        throw_array_index_out_of_bounds(index, length, stack_frames)?;
         return Ok(false);
     }
 
     Ok(true)
+}
+
+/// Throws the `ArrayIndexOutOfBoundsException` of an array of `length` elements that was asked
+/// for the one at `index`.
+pub fn throw_array_index_out_of_bounds(
+    index: i32,
+    length: i32,
+    stack_frames: &mut StackFrames,
+) -> Result<()> {
+    // Same message as HotSpot, which the (int) constructor would not give
+    let message = format!("Index {index} out of bounds for length {length}");
+    let message_ref = StringPoolHelper::create_string(&message)?;
+    construct_exception_and_throw(
+        "java/lang/ArrayIndexOutOfBoundsException",
+        "<init>:(Ljava/lang/String;)V",
+        &[StackValueKind::from(message_ref)],
+        stack_frames,
+    )
 }
 
 /// Checks that `value_ref` can be stored in the reference array `array_ref`, as `aastore` requires,

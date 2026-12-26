@@ -4326,6 +4326,36 @@ unparked before they ran code no thread had run before, of 8 threads the permit 
 }
 
 #[test]
+fn should_load_and_store_the_elements_of_an_array() {
+    // An instruction loads an element of an array and stores one as a value, with one look at
+    // the array. One instruction loads and stores an element of every type two thousand times,
+    // the values that take all the bits of an element among them; what is smaller than an int
+    // comes back with its sign, and a char with none. An index before the first element or past
+    // the last, the smallest and the largest an int can be among them, is an
+    // ArrayIndexOutOfBoundsException with HotSpot's message, to load as to store, and writes
+    // nothing; no array is a NullPointerException. An array of objects takes what its own type
+    // takes, and its bounds come before that. System.arraycopy copies elements by the lot to
+    // another array and onto their own, towards the end and towards the start; references into
+    // an array that may not take them go one by one, as far as the first it does not take; a
+    // copy out of bounds or between types that do not go together is refused with HotSpot's
+    // message. Eight threads write elements next to one another, of one byte and of eight, and
+    // an array alone holds its objects through collections. Output matches the reference JVM.
+    assert_success(
+        "samples.arrays.elements.ArrayElementAccessExample",
+        r#"an instruction loads and stores an element of every type: false 127 63542 31655 1993005979 -664.3333 -9223363476984924985 9.01551221094441E304 true null [94905, 95570, 94240], checks -2874551459310613006
+what is smaller than an int has its sign: [-56, 127, -128, 127] [-25536, 32767, -32768, 32767] 65535 0 65535 truefalse [-0.0, NaN, 1.4E-45, -Infinity] 138467
+no element out of the bounds: ok; ArrayIndexOutOfBoundsException (Index 3 out of bounds for length 3); ArrayIndexOutOfBoundsException (Index -1 out of bounds for length 3); ArrayIndexOutOfBoundsException (Index -2147483648 out of bounds for length 3); ArrayIndexOutOfBoundsException (Index 2147483647 out of bounds for length 3); ArrayIndexOutOfBoundsException (Index 536870912 out of bounds for length 3); ArrayIndexOutOfBoundsException (Index 2 out of bounds for length 2); ArrayIndexOutOfBoundsException (Index 2 out of bounds for length 2); ArrayIndexOutOfBoundsException (Index 1 out of bounds for length 1); ArrayIndexOutOfBoundsException (Index -7 out of bounds for length 1); ArrayIndexOutOfBoundsException (Index 0 out of bounds for length 0); [0, 0, 1][0, 0][null]
+and none of no array: NullPointerException NullPointerException NullPointerException NullPointerException
+an array of objects takes what its type takes: ok; ArrayStoreException (java.lang.Integer); ok; ok; ArrayStoreException (java.lang.Long); ok; ArrayStoreException ([J); ok; ArrayIndexOutOfBoundsException (Index 2 out of bounds for length 2); xnull7null3nully
+copied by the lot: [0, 0, 0, 0, 0, 3, 4, 5, 6, 0][1, 2, 1, 2, 3, 4, 5, 8][-1, 2, 9223372036854775807, 4, 4][-1, -1, 2, -3, 4]defghfgh[0.5, -1.5, NaN, 0.0, 0.0][null, a, a, b, null, d]23true
+a copy refused: ok; ArrayStoreException (arraycopy: element type mismatch: can not cast one of the elements of java.lang.Object[] to the type of the destination array, java.lang.String); [a, b, null, null][x, y, null]; ArrayIndexOutOfBoundsException (arraycopy: last source index 7 out of bounds for int[5]); ArrayIndexOutOfBoundsException (arraycopy: last destination index 4 out of bounds for int[3]); ArrayIndexOutOfBoundsException (arraycopy: source index -1 out of bounds for int[5]); ArrayIndexOutOfBoundsException (arraycopy: length -1 is negative); ArrayStoreException (arraycopy: type mismatch: can not copy int[] into long[]); ArrayStoreException (arraycopy: type mismatch: can not copy int[] into object array[]); ArrayStoreException (arraycopy: type mismatch: can not copy object array[] into int[]); ArrayStoreException (arraycopy: source type java.lang.String is not an array); NullPointerException
+eight threads on neighbours: [0, -120, 16, -104, 32, -88, 48, -72][0, 5000, 10000, 15000, 20000, 25000, 30000, -30536][0, 21474836555000, 42949673110000, 64424509665000, 85899346220000, 107374182775000, 128849019330000, 150323855885000][0, 5000, 10000, 15000, 20000, 25000, 30000, 35000]
+held by an array alone, through collections: 227600
+"#,
+    );
+}
+
+#[test]
 fn should_read_and_write_the_static_field_an_instruction_found_before() {
     // An instruction that reads or writes a static field finds the field once and goes by it
     // after. One instruction reads and writes a field of every type two thousand times, the

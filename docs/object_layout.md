@@ -382,6 +382,28 @@ graph LR
   a `double` included.
 - **Ordered like `volatile`**, as the fields are (§4).
 
+### An instruction on an element
+
+An instruction that loads an element or stores one looks at its array once
+(`HEAP.get_array_element`, `set_array_element`). The look gives the element, or says that the
+array has none at that index, and only then is the array asked how long it is, for the
+message of the exception.
+
+```mermaid
+flowchart TD
+    I["iaload / iastore<br/>array, index"] --> NULL{"an array?"}
+    NULL -- "no: null" --> NPE["NullPointerException"]
+    NULL -- yes --> LOOK["one look at the array:<br/>the element at the index"]
+    LOOK --> THERE{"is there one?"}
+    THERE -- no --> AIOOBE["ArrayIndexOutOfBoundsException<br/>Index 7 out of bounds for length 3"]
+    THERE -- yes --> VALUE["the value itself:<br/>one chunk, or the two of a long or a double"]
+```
+
+The element goes to the operand stack and comes off it as a value, with no memory taken for
+it on the way. What is smaller than an `int` gets its sign as it is loaded, and a `char` none;
+what is stored is cut to the size of an element. `aastore` first asks whether the array may
+take the object, by the type of the array and the class of the object.
+
 ### A value of another size
 
 `Unsafe` reads and writes the bytes of an array in sizes other than its elements have: a
@@ -416,6 +438,12 @@ sequenceDiagram
 
 Whole elements are copied as elements are, each at once. Such a copy is not ordered like
 `volatile`: no program can ask for that of a copy.
+
+`System.arraycopy` copies the same way (`HEAP.copy_array_elements`): the elements of an array
+of primitives, and references to an array of a type that takes every one of them. It reads
+them all before it writes any, so an array is copied onto itself as if by way of another.
+Only references to an array that may not take them all go one by one, each asked about, as far
+as the first that the array does not take.
 
 ## 6. What the collector reads
 

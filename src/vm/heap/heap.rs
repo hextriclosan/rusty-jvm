@@ -3,7 +3,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
-use crate::vm::heap::java_instance::{Array, ClassKey, HeapValue, JavaInstance};
+use crate::vm::heap::java_instance::{Array, ClassKey, Element, HeapValue, JavaInstance};
 use crate::vm::heap::table::Table;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
@@ -367,6 +367,29 @@ impl Heap {
         self.with_array(array_ref, |array| array.write(offset, bytes))
     }
 
+    /// Copies `length` elements of the array `src`, from the one at `src_pos` on, to the array
+    /// `dest`, from the one at `dest_pos` on, by the lot. They are all read before any is
+    /// written, so an array is copied onto itself as if by way of another.
+    ///
+    /// Whoever asks has seen that the arrays have such elements, and that each of them may go
+    /// into `dest`: nothing is checked of what is copied.
+    pub(crate) fn copy_array_elements(
+        &self,
+        src: i32,
+        src_pos: usize,
+        dest: i32,
+        dest_pos: usize,
+        length: usize,
+    ) -> Result<()> {
+        let bytes = self.with_array(src, |array| {
+            let size = array.element_bytes();
+            array.read(src_pos * size, length * size)
+        })?;
+        self.with_array(dest, |array| {
+            array.write(dest_pos * array.element_bytes(), &bytes)
+        })
+    }
+
     /// How many bytes the elements of an array take together.
     pub(crate) fn get_array_byte_len(&self, array_ref: i32) -> Result<usize> {
         self.with_array(array_ref, |array| Some(array.byte_len()))
@@ -383,6 +406,35 @@ impl Heap {
                 _ => None,
             })
             .ok_or_else(|| Error::new_execution("error getting array value from heap"))
+    }
+
+    /// The element at `index` of the array `arrayref`, for an instruction that loads one: one
+    /// look at the array, and no memory taken for the value. `None` inside if the array has no
+    /// such element.
+    pub(crate) fn get_array_element(&self, arrayref: i32, index: i32) -> Result<Option<Element>> {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) => Ok(array.element(index)),
+            _ => Err(Error::new_execution(&format!(
+                "error getting an element of an array by ref={arrayref}"
+            ))),
+        }
+    }
+
+    /// Sets the element at `index` of the array `arrayref` to the lowest bytes of `word`, as
+    /// many as an element of it takes, for an instruction that stores one. `None` inside if the
+    /// array has no such element.
+    pub(crate) fn set_array_element(
+        &self,
+        arrayref: i32,
+        index: i32,
+        word: u64,
+    ) -> Result<Option<()>> {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) => Ok(array.set_element(index, word)),
+            _ => Err(Error::new_execution(&format!(
+                "error setting an element of an array by ref={arrayref}"
+            ))),
+        }
     }
 
     pub(crate) fn get_array_value_by_raw_offset(
@@ -669,6 +721,74 @@ mod tests {
         heap.set_array_bytes(longs, 8, &(-2i64).to_ne_bytes())
             .unwrap();
         assert_eq!(heap.get_array_value(longs, 1).unwrap(), vec![-1, -2]);
+    }
+
+    #[test]
+    fn should_load_and_store_an_element_of_an_array() {
+        use crate::vm::heap::java_instance::Element;
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        let longs = heap.create_array("[J", 2);
+        assert_eq!(
+            heap.set_array_element(longs, 1, -5i64 as u64).unwrap(),
+            Some(())
+        );
+        assert_eq!(
+            heap.get_array_element(longs, 1).unwrap(),
+            Some(Element::Wide(-5))
+        );
+        assert_eq!(heap.get_array_value(longs, 1).unwrap(), vec![-1, -5]);
+        // no such element: that is no error of the VM, and for an exception of Java to tell
+        assert_eq!(heap.get_array_element(longs, 2).unwrap(), None);
+        assert_eq!(heap.set_array_element(longs, -1, 1).unwrap(), None);
+
+        // of null, of an object that is no array, of no object
+        assert!(heap.get_array_element(0, 0).is_err());
+        assert!(heap.set_array_element(0, 0, 1).is_err());
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        assert!(heap.get_array_element(instance, 0).is_err());
+        assert!(heap.set_array_element(instance, 0, 1).is_err());
+        assert!(heap.get_array_element(longs + 100, 0).is_err());
+    }
+
+    #[test]
+    fn should_copy_the_elements_of_an_array_by_the_lot() {
+        let heap = Heap::default();
+        let numbered = |type_name: &str, length: i32| {
+            let array = heap.create_array(type_name, length);
+            for index in 0..length {
+                heap.set_array_element(array, index, (index + 1) as u64)
+                    .unwrap();
+            }
+            array
+        };
+        let elements = |array: i32| -> Vec<i32> {
+            (0..heap.get_array_len(array).unwrap())
+                .map(|index| *heap.get_array_value(array, index).unwrap().last().unwrap())
+                .collect()
+        };
+
+        for type_name in ["[B", "[C", "[I", "[J", "[Ljava/lang/Object;"] {
+            // to another array
+            let (from, to) = (numbered(type_name, 6), heap.create_array(type_name, 8));
+            heap.copy_array_elements(from, 1, to, 3, 4).unwrap();
+            assert_eq!(elements(to), vec![0, 0, 0, 2, 3, 4, 5, 0], "{type_name}");
+            assert_eq!(elements(from), vec![1, 2, 3, 4, 5, 6], "{type_name}");
+            // onto itself, towards its end and towards its start: as if by way of another
+            let up = numbered(type_name, 6);
+            heap.copy_array_elements(up, 0, up, 2, 4).unwrap();
+            assert_eq!(elements(up), vec![1, 2, 1, 2, 3, 4], "{type_name}");
+            let down = numbered(type_name, 6);
+            heap.copy_array_elements(down, 2, down, 0, 4).unwrap();
+            assert_eq!(elements(down), vec![3, 4, 5, 6, 5, 6], "{type_name}");
+            // none
+            heap.copy_array_elements(from, 6, to, 8, 0).unwrap();
+            assert_eq!(elements(to), vec![0, 0, 0, 2, 3, 4, 5, 0], "{type_name}");
+            // and none past the end of either, with nothing written
+            assert!(heap.copy_array_elements(from, 3, to, 0, 4).is_err());
+            assert!(heap.copy_array_elements(from, 0, to, 5, 4).is_err());
+            assert_eq!(elements(to), vec![0, 0, 0, 2, 3, 4, 5, 0], "{type_name}");
+        }
     }
 
     #[test]

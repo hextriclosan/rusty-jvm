@@ -1,8 +1,11 @@
 use crate::vm::error::{Error, Result};
-use crate::vm::exception::helpers::check_array_access;
+use crate::vm::exception::helpers::{
+    throw_array_index_out_of_bounds, throw_null_pointer_exception,
+};
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::Element;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
@@ -82,15 +85,15 @@ fn handle_ref_array_load(stack_frames: &mut StackFrames) -> Result<()> {
         let arrayref = stack_frame.pop();
         (arrayref, index)
     };
-    if !check_array_access(arrayref, index, stack_frames)? {
+    let Some(element) = element(arrayref, index, stack_frames)? else {
         return Ok(());
-    }
-    let raw_value = HEAP.get_array_value(arrayref, index)?;
-    let value = Slot::Ref(*raw_value.first().ok_or_else(|| {
-        Error::new_execution(&format!(
-            "AALOAD -> no value at index {index} of array {arrayref}"
-        ))
-    })?);
+    };
+    let Element::Narrow(reference) = element else {
+        return Err(Error::new_execution(&format!(
+            "AALOAD -> no reference at index {index} of array {arrayref}"
+        )));
+    };
+    let value = Slot::Ref(reference);
 
     let stack_frame = last_frame_mut(stack_frames)?;
     stack_frame.push(value)?;
@@ -110,16 +113,33 @@ fn handle_array_load<T: StackValue + Display + Copy>(
         let arrayref = stack_frame.pop();
         (arrayref, index)
     };
-    if !check_array_access(arrayref, index, stack_frames)? {
+    let Some(element) = element(arrayref, index, stack_frames)? else {
         return Ok(());
-    }
-    let raw_value = HEAP.get_array_value(arrayref, index)?;
-
-    let value: T = T::from_vec(&raw_value);
+    };
+    let value: T = match element {
+        Element::Narrow(chunk) => T::from_vec(&[chunk]),
+        Element::Wide(chunks) => T::from_vec(&[(chunks >> 32) as i32, chunks as i32]),
+    };
     let stack_frame = last_frame_mut(stack_frames)?;
     stack_frame.push(value)?;
     stack_frame.incr_pc();
     trace!("{name_starts} -> arrayref={arrayref}, index={index}, value={value}");
 
     Ok(())
+}
+
+/// The element at `index` of the array `arrayref`, with one look at the array. `None` if there
+/// is none, and then the exception for it is thrown: a `NullPointerException` for no array, an
+/// `ArrayIndexOutOfBoundsException` for an array that has no such element.
+fn element(arrayref: i32, index: i32, stack_frames: &mut StackFrames) -> Result<Option<Element>> {
+    if arrayref == 0 {
+        throw_null_pointer_exception(stack_frames)?;
+        return Ok(None);
+    }
+    let element = HEAP.get_array_element(arrayref, index)?;
+    if element.is_none() {
+        let length = HEAP.get_array_len(arrayref)?;
+        throw_array_index_out_of_bounds(index, length, stack_frames)?;
+    }
+    Ok(element)
 }
