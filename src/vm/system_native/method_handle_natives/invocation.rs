@@ -128,7 +128,7 @@ fn bound_method_handle_invocation(
             method_to_invoke.name_signature(),
             SignatureOrigin::ResolvedMethod,
             &new_args,
-            Arc::clone(&method_to_invoke),
+            &method_to_invoke,
             class_name_to_load,
         )
     })?
@@ -260,7 +260,7 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
             method_to_invoke.name_signature(),
             SignatureOrigin::ResolvedMethod,
             method_args.as_slice(),
-            Arc::clone(&method_to_invoke),
+            &method_to_invoke,
             method_to_invoke.class_name(),
         )
     })?

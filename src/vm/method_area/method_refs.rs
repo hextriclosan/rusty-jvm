@@ -1,0 +1,502 @@
+//! The methods the instructions of a class call, found once.
+//!
+//! An `invoke` instruction names its method by an index into the constant pool of its class,
+//! where the name of a class, the name of a method and its descriptor are. Reading them out
+//! copies the three, a fourth text puts two of them together, and the method is then found by
+//! them: a class by its name, and a method of it by its signature. But the answer is the same
+//! every time the instruction runs:
+//!
+//! - `invokestatic` and `invokespecial` call the one method the names stand for, whatever
+//!   they are run on;
+//! - `invokevirtual` and `invokeinterface` call what the class of the object they are run on
+//!   has for the names, and an instruction is run on objects of one class, or of a few, nearly
+//!   every time.
+//!
+//! So what is read is kept here, by the index of the constant and with what was found for it,
+//! for every later run of any instruction of the class that means it. No class is ever
+//! unloaded and none comes by other methods, so what was found once is found for good.
+
+use crate::vm::error::{Error, Result};
+use crate::vm::heap::java_instance::ClassKey;
+use crate::vm::helper::argument_length;
+use crate::vm::method_area::java_method::JavaMethod;
+use jdescriptor::MethodDescriptor;
+use once_cell::race::OnceBox;
+use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
+
+/// What the constants of one class were found to call. There is one of these for each class
+/// whose code ran, and it lives as long as the VM does, as the class does.
+#[derive(Debug)]
+pub(crate) struct MethodRefs {
+    /// For each constant of the class, which of `found` is its own; [`NO_METHOD`] for one that
+    /// names no method. One constant in ten names a method, and this is a quarter of what a
+    /// place in `found` takes.
+    numbers: Box<[u16]>,
+    /// What was read for each constant that names a method, once an instruction called by it.
+    found: Box<[OnceBox<MethodRef>]>,
+}
+
+/// The number of a constant that names no method. A class has fewer constants than this, so no
+/// constant that does name one comes to have it.
+const NO_METHOD: u16 = u16::MAX;
+
+impl MethodRefs {
+    /// For a class with `constants` constants, of which those at `of_methods` name a method.
+    pub(crate) fn new(constants: usize, of_methods: impl IntoIterator<Item = usize>) -> Self {
+        let mut numbers = vec![NO_METHOD; constants].into_boxed_slice();
+        let mut next = 0;
+        for index in of_methods {
+            if let Some(number) = numbers.get_mut(index).filter(|_| next < NO_METHOD) {
+                *number = next;
+                next += 1;
+            }
+        }
+        Self {
+            numbers,
+            found: (0..next).map(|_| OnceBox::new()).collect(),
+        }
+    }
+
+    /// The method the constant at `index` names: as it was kept, or else as `read` reads it,
+    /// which is then kept. Two threads may read it at the same time, and both read the same;
+    /// neither waits for the other.
+    pub(crate) fn get_or_read(
+        &self,
+        index: u16,
+        read: impl FnOnce() -> Result<MethodRef>,
+    ) -> Result<&MethodRef> {
+        let kept = self
+            .numbers
+            .get(usize::from(index))
+            .and_then(|number| self.found.get(usize::from(*number)));
+        match kept {
+            Some(kept) => kept.get_or_try_init(|| read().map(Box::new)),
+            // the constant names no method, and `read` says so
+            None => Err(read().err().unwrap_or_else(|| {
+                Error::new_constant_pool(&format!("The constant at index {index} names no method"))
+            })),
+        }
+    }
+}
+
+/// How many classes a constant keeps the method of at hand. Nearly every instruction is run on
+/// objects of one class or of two; the classes after these are kept too, a lock and a hash away.
+const FIRST_CLASSES: usize = 2;
+
+/// A constant that names a method, read out of the pool, and the methods found for it so far.
+#[derive(Debug)]
+pub(crate) struct MethodRef {
+    /// The class the constant names.
+    class_name: Box<str>,
+    /// The name of the method and its descriptor, as a method is found by: `name:descriptor`.
+    signature: Box<str>,
+    /// Whether the constant is one of a method of an interface (JVMS §4.4.2), the only kind
+    /// `invokeinterface` may call by.
+    of_interface: bool,
+    /// How many chunks of the operand stack the arguments take as the descriptor of the
+    /// constant has them. The object the method is called on is not counted.
+    argument_chunks: usize,
+    /// What `invokestatic` calls, kept once the class of it is initialized: from then on there
+    /// is nothing left to do before the call.
+    of_static: OnceLock<Target>,
+    /// What `invokespecial` calls.
+    of_special: OnceLock<Target>,
+    /// What `invokevirtual` and `invokeinterface` call on an object, by the class of the
+    /// object: for the first classes they were run on, in the order they came.
+    of_first_classes: [OnceLock<(ClassKey, Arc<JavaMethod>)>; FIRST_CLASSES],
+    /// The same for the classes that came after. Made for the first of them: few constants are
+    /// called by on objects of so many classes, though the ones that are, are called by a lot.
+    of_later_classes: OnceBox<RwLock<HashMap<ClassKey, Arc<JavaMethod>>>>,
+}
+
+/// The one method an instruction calls whatever it is run on.
+#[derive(Debug)]
+pub(crate) struct Target {
+    method: Arc<JavaMethod>,
+    /// How many chunks of the operand stack the arguments take as the descriptor of the method
+    /// itself has them, the object it is called on not counted.
+    argument_chunks: usize,
+}
+
+impl Target {
+    pub(crate) fn new(method: Arc<JavaMethod>) -> Result<Self> {
+        let argument_chunks = argument_chunks(method.get_method_descriptor())?;
+        Ok(Self {
+            method,
+            argument_chunks,
+        })
+    }
+
+    pub(crate) fn method(&self) -> &JavaMethod {
+        &self.method
+    }
+
+    pub(crate) fn argument_chunks(&self) -> usize {
+        self.argument_chunks
+    }
+}
+
+/// The method an instruction calls on an object of some class.
+#[derive(Debug)]
+pub(crate) enum Implementation<'a> {
+    /// Kept at hand by the constant, with one of the first classes.
+    AtHand(&'a JavaMethod),
+    /// Had together with whoever else has it: kept with a later class, or only just found.
+    Shared(Arc<JavaMethod>),
+}
+
+impl Deref for Implementation<'_> {
+    type Target = JavaMethod;
+
+    fn deref(&self) -> &JavaMethod {
+        match self {
+            Implementation::AtHand(method) => method,
+            Implementation::Shared(method) => method,
+        }
+    }
+}
+
+/// How many chunks of the operand stack the arguments of `descriptor` take.
+fn argument_chunks(descriptor: &MethodDescriptor) -> Result<usize> {
+    let chunks = argument_length(descriptor.parameter_types())?;
+    usize::try_from(chunks).map_err(|_| {
+        Error::new_execution(&format!("{chunks} chunks of arguments in a descriptor"))
+    })
+}
+
+impl MethodRef {
+    /// The constant that names the method `method_name` of the descriptor `descriptor` in the
+    /// class `class_name`, with nothing found for it yet.
+    pub(crate) fn new(
+        class_name: String,
+        method_name: &str,
+        descriptor: &str,
+        of_interface: bool,
+    ) -> Result<Self> {
+        let argument_chunks = argument_chunks(&descriptor.parse()?)?;
+        Ok(Self {
+            class_name: class_name.into(),
+            signature: format!("{method_name}:{descriptor}").into(),
+            of_interface,
+            argument_chunks,
+            of_static: OnceLock::new(),
+            of_special: OnceLock::new(),
+            of_first_classes: Default::default(),
+            of_later_classes: OnceBox::new(),
+        })
+    }
+
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    pub(crate) fn signature(&self) -> &str {
+        &self.signature
+    }
+
+    pub(crate) fn is_of_interface(&self) -> bool {
+        self.of_interface
+    }
+
+    pub(crate) fn argument_chunks(&self) -> usize {
+        self.argument_chunks
+    }
+
+    /// What `invokestatic` calls by this constant, if it was kept.
+    pub(crate) fn of_static(&self) -> Option<&Target> {
+        self.of_static.get()
+    }
+
+    /// Keeps `target` as what `invokestatic` calls by this constant, and gives back what is
+    /// kept. It is for the caller to see that the class is initialized by then, since nobody
+    /// looks after this.
+    pub(crate) fn keep_of_static(&self, target: Target) -> &Target {
+        self.of_static.get_or_init(|| target)
+    }
+
+    /// What `invokespecial` calls by this constant, if it was kept.
+    pub(crate) fn of_special(&self) -> Option<&Target> {
+        self.of_special.get()
+    }
+
+    /// Keeps `target` as what `invokespecial` calls by this constant, and gives back what is
+    /// kept.
+    pub(crate) fn keep_of_special(&self, target: Target) -> &Target {
+        self.of_special.get_or_init(|| target)
+    }
+
+    /// What `invokevirtual` and `invokeinterface` call by this constant on an object of the
+    /// class `class`, if it was kept.
+    pub(crate) fn of_class(&self, class: ClassKey) -> Option<Implementation<'_>> {
+        for kept in &self.of_first_classes {
+            // they fill from the first on, and the later classes come after the last
+            let (of, method) = kept.get()?;
+            if *of == class {
+                return Some(Implementation::AtHand(method));
+            }
+        }
+        let later = self.of_later_classes.get()?.read();
+        later
+            .get(&class)
+            .map(|method| Implementation::Shared(Arc::clone(method)))
+    }
+
+    /// Keeps `method` as what is called by this constant on an object of the class `class`.
+    pub(crate) fn keep_of_class(&self, class: ClassKey, method: &Arc<JavaMethod>) {
+        for kept in &self.of_first_classes {
+            let (of, _) = kept.get_or_init(|| (class, Arc::clone(method)));
+            if *of == class {
+                return;
+            }
+        }
+        self.of_later_classes
+            .get_or_init(Box::default)
+            .write()
+            .entry(class)
+            .or_insert_with(|| Arc::clone(method));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn method(class_name: &str, name: &str, descriptor: &str) -> Arc<JavaMethod> {
+        Arc::new(JavaMethod::new(
+            descriptor.parse().unwrap(),
+            class_name,
+            &format!("{name}:{descriptor}"),
+            None,
+            false,
+            Vec::new(),
+            0,
+            name,
+            None,
+            None,
+            HashSet::new(),
+            None,
+            0,
+        ))
+    }
+
+    fn method_ref(descriptor: &str) -> MethodRef {
+        MethodRef::new("Shape".to_string(), "area", descriptor, false).unwrap()
+    }
+
+    /// Whether `implementation` is the very method `method`.
+    fn is(implementation: Option<Implementation>, method: &Arc<JavaMethod>) -> bool {
+        implementation.is_some_and(|found| std::ptr::eq(&*found, &**method))
+    }
+
+    #[test]
+    fn should_read_a_constant() {
+        let read = MethodRef::new(
+            "Shape".to_string(),
+            "area",
+            "(IJLjava/lang/String;D)I",
+            true,
+        )
+        .unwrap();
+        assert_eq!(read.class_name(), "Shape");
+        assert_eq!(read.signature(), "area:(IJLjava/lang/String;D)I");
+        assert!(read.is_of_interface());
+        // a long and a double take two chunks each
+        assert_eq!(read.argument_chunks(), 6);
+        assert_eq!(method_ref("()V").argument_chunks(), 0);
+        assert!(!method_ref("()V").is_of_interface());
+
+        assert!(MethodRef::new("Shape".to_string(), "area", "not a descriptor", false).is_err());
+    }
+
+    #[test]
+    fn should_keep_what_was_read_for_a_constant() {
+        let refs = MethodRefs::new(10, [3, 4, 9]);
+
+        let read = refs.get_or_read(3, || Ok(method_ref("(I)I"))).unwrap();
+        assert_eq!(read.signature(), "area:(I)I");
+        // it is read once: the same is given the next time, and nothing is read for it
+        let again = refs
+            .get_or_read(3, || panic!("read a second time"))
+            .unwrap();
+        assert!(std::ptr::eq(read, again));
+        // each constant has its own
+        let other = refs.get_or_read(4, || Ok(method_ref("(J)J"))).unwrap();
+        assert_eq!(other.signature(), "area:(J)J");
+        let last = refs.get_or_read(9, || Ok(method_ref("(D)D"))).unwrap();
+        assert_eq!(last.signature(), "area:(D)D");
+        assert_eq!(
+            refs.get_or_read(3, || panic!()).unwrap().signature(),
+            "area:(I)I"
+        );
+        assert_eq!(
+            refs.get_or_read(4, || panic!()).unwrap().signature(),
+            "area:(J)J"
+        );
+    }
+
+    #[test]
+    fn should_have_a_place_for_the_constants_that_name_a_method_only() {
+        let refs = MethodRefs::new(1_000, [7, 300, 999]);
+        assert_eq!(refs.numbers.len(), 1_000);
+        assert_eq!(refs.found.len(), 3);
+        // a class that calls nothing keeps nothing
+        assert!(MethodRefs::new(1_000, []).found.is_empty());
+    }
+
+    #[test]
+    fn should_keep_nothing_that_could_not_be_read() {
+        let refs = MethodRefs::new(10, [3]);
+        let failed = refs.get_or_read(3, || Err(Error::new_constant_pool("no such constant")));
+        assert!(failed.is_err());
+        // and reads it the next time
+        let read = refs.get_or_read(3, || Ok(method_ref("(I)I"))).unwrap();
+        assert_eq!(read.signature(), "area:(I)I");
+    }
+
+    #[test]
+    fn should_keep_nothing_for_a_constant_that_names_no_method() {
+        let refs = MethodRefs::new(4, [2]);
+        // what the reading says is what is told
+        let failed = refs.get_or_read(1, || Err(Error::new_constant_pool("it is a string")));
+        assert!(format!("{:?}", failed.unwrap_err()).contains("it is a string"));
+        // and a reading that found a method all the same is not believed
+        assert!(refs.get_or_read(1, || Ok(method_ref("()V"))).is_err());
+        // nor is there anything for a constant the class has not
+        assert!(refs.get_or_read(4, || Ok(method_ref("()V"))).is_err());
+        assert!(refs
+            .get_or_read(u16::MAX, || Ok(method_ref("()V")))
+            .is_err());
+        assert!(MethodRefs::new(0, [])
+            .get_or_read(0, || Ok(method_ref("()V")))
+            .is_err());
+        // a method said to be at a constant the class has not is left out
+        assert!(MethodRefs::new(4, [4, 17]).found.is_empty());
+    }
+
+    #[test]
+    fn should_keep_the_one_method_of_a_static_and_of_a_special_call() {
+        let read = method_ref("(IJ)I");
+        assert!(read.of_static().is_none());
+        assert!(read.of_special().is_none());
+
+        let first = method("Shape", "area", "(IJ)I");
+        let kept = read.keep_of_static(Target::new(Arc::clone(&first)).unwrap());
+        assert!(std::ptr::eq(kept.method(), &*first));
+        assert_eq!(kept.argument_chunks(), 3);
+        // the two kinds of call have a method each
+        assert!(read.of_special().is_none());
+        let special = method("Shape", "area", "(IJ)I");
+        read.keep_of_special(Target::new(Arc::clone(&special)).unwrap());
+        assert!(std::ptr::eq(read.of_special().unwrap().method(), &*special));
+        assert!(std::ptr::eq(read.of_static().unwrap().method(), &*first));
+
+        // what was kept first stays
+        let late = read.keep_of_static(Target::new(method("Other", "area", "(IJ)I")).unwrap());
+        assert!(std::ptr::eq(late.method(), &*first));
+    }
+
+    #[test]
+    fn should_count_the_arguments_of_a_target_by_its_own_descriptor() {
+        // a method found by its name alone has not the descriptor of the constant
+        let placeholder = method(
+            "Handle",
+            "invoke",
+            "([Ljava/lang/Object;)Ljava/lang/Object;",
+        );
+        assert_eq!(Target::new(placeholder).unwrap().argument_chunks(), 1);
+    }
+
+    #[test]
+    fn should_keep_a_method_for_every_class() {
+        let read = method_ref("(I)I");
+        let count = FIRST_CLASSES + 40;
+        let classes: Vec<ClassKey> = (0..count).map(ClassKey::Instance).collect();
+        let methods: Vec<Arc<JavaMethod>> = (0..count)
+            .map(|class| method(&format!("Shape{class}"), "area", "(I)I"))
+            .collect();
+        assert!(read.of_class(classes[0]).is_none());
+
+        for (class, method) in classes.iter().zip(&methods) {
+            read.keep_of_class(*class, method);
+            assert!(is(read.of_class(*class), method));
+        }
+        // the first of them are at hand, and the rest are shared
+        for (number, (class, method)) in classes.iter().zip(&methods).enumerate() {
+            let found = read.of_class(*class).unwrap();
+            assert!(std::ptr::eq(&*found, &**method));
+            assert_eq!(
+                matches!(found, Implementation::AtHand(_)),
+                number < FIRST_CLASSES
+            );
+        }
+        assert!(read.of_class(ClassKey::Instance(count)).is_none());
+    }
+
+    #[test]
+    fn should_make_nothing_for_later_classes_before_one_comes() {
+        let read = method_ref("(I)I");
+        for class in 0..FIRST_CLASSES {
+            read.keep_of_class(ClassKey::Instance(class), &method("Shape", "area", "(I)I"));
+        }
+        assert!(read.of_later_classes.get().is_none());
+        assert!(read.of_class(ClassKey::Instance(FIRST_CLASSES)).is_none());
+    }
+
+    #[test]
+    fn should_keep_a_class_once() {
+        let read = method_ref("(I)I");
+        let square = method("Square", "area", "(I)I");
+        read.keep_of_class(ClassKey::Instance(7), &square);
+        read.keep_of_class(ClassKey::Instance(7), &method("Other", "area", "(I)I"));
+        assert!(is(read.of_class(ClassKey::Instance(7)), &square));
+        // it took one place, and left the others
+        assert!(read.of_first_classes[1].get().is_none());
+        // an array is not the instance of the same number
+        assert!(read.of_class(ClassKey::Array(7)).is_none());
+
+        // and so with a later class, once the rest of the first have come
+        for class in 101..100 + FIRST_CLASSES {
+            read.keep_of_class(ClassKey::Instance(class), &method("Shape", "area", "(I)I"));
+        }
+        assert!(read.of_later_classes.get().is_none());
+        let line = method("Line", "area", "(I)I");
+        read.keep_of_class(ClassKey::Array(7), &line);
+        read.keep_of_class(ClassKey::Array(7), &method("Other", "area", "(I)I"));
+        assert!(is(read.of_class(ClassKey::Array(7)), &line));
+        assert_eq!(read.of_later_classes.get().unwrap().read().len(), 1);
+    }
+
+    #[test]
+    fn should_keep_the_same_for_threads_that_find_at_once() {
+        let refs = MethodRefs::new(8, [5]);
+        let classes: Vec<(ClassKey, Arc<JavaMethod>)> = (0..FIRST_CLASSES + 6)
+            .map(|class| {
+                let method = method(&format!("Shape{class}"), "area", "(I)I");
+                (ClassKey::Instance(class), method)
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (refs, classes) = (&refs, &classes);
+                scope.spawn(move || {
+                    for round in 0..2_000 {
+                        let read = refs.get_or_read(5, || Ok(method_ref("(I)I"))).unwrap();
+                        let (class, method) = &classes[(round + thread) % classes.len()];
+                        if read.of_class(*class).is_none() {
+                            read.keep_of_class(*class, method);
+                        }
+                        assert!(is(read.of_class(*class), method));
+                    }
+                });
+            }
+        });
+        let read = refs.get_or_read(5, || panic!()).unwrap();
+        for (class, method) in &classes {
+            assert!(is(read.of_class(*class), method));
+        }
+    }
+}

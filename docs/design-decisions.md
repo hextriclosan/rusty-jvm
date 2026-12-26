@@ -58,6 +58,10 @@ A vtable keyed by `(name, descriptor)` string has two advantages over a position
 2. **O(1) lookup** - `IndexMap` provides hash-map lookup speed while preserving insertion order,
    which simplifies debugging and makes the vtable deterministic across runs.
 
+The text of a signature is not hashed for every call. An instruction asks the vtable once for
+each class of object it is run on, and keeps the answer with the constant that names the
+method ([architecture.md](architecture.md) §5.1).
+
 The vtable is built by `lookup::build_vtable` following the priority order mandated by
 [JVMS §5.4.5][jvms-5.4.5]:
 1. Inherit the parent class's vtable.

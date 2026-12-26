@@ -74,6 +74,11 @@ impl JavaInstance {
         self.layout.klass_id()
     }
 
+    /// What tells the class of this instance from every other class.
+    pub(crate) fn class_key(&self) -> ClassKey {
+        ClassKey::Instance(self.klass_id())
+    }
+
     /// For a class mirror, the id of the class it mirrors; `None` for any other object.
     pub(crate) fn mirrored_klass_id(&self) -> Option<usize> {
         let mirrored = self.words[0].load(Ordering::Relaxed) >> MIRRORED_SHIFT;
@@ -783,6 +788,11 @@ impl Array {
     pub fn type_name(&self) -> &str {
         self.of.name
     }
+
+    /// What tells the type of this array from every other class.
+    pub(crate) fn class_key(&self) -> ClassKey {
+        ClassKey::Array(std::ptr::from_ref(self.of) as usize)
+    }
 }
 
 /// A copy of an array has the same elements: what `Object.clone()` makes.
@@ -808,6 +818,25 @@ impl HeapValue {
             HeapValue::Arr(array) => array.size(),
         }
     }
+
+    /// What tells the class of the object from every other class.
+    pub(crate) fn class_key(&self) -> ClassKey {
+        match self {
+            HeapValue::Object(instance) => instance.class_key(),
+            HeapValue::Arr(array) => array.class_key(),
+        }
+    }
+}
+
+/// What tells the class of an object from every other class, for as long as the VM runs: no
+/// class is ever unloaded, and no type of arrays forgotten. It is at hand with the object, where
+/// the name of the class is a class away, and a text to compare.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum ClassKey {
+    /// Of an instance: the id of its class.
+    Instance(usize),
+    /// Of an array: where its [`ArrayType`] is kept, one place for all the arrays of the type.
+    Array(usize),
 }
 
 #[cfg(test)]

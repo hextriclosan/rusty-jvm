@@ -17,12 +17,13 @@ use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::method_refs::{Implementation, MethodRef, Target};
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
-use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup};
+use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
 use jdescriptor::MethodDescriptor;
-use std::sync::Arc;
+use std::ops::Deref;
 use tracing::trace;
 
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
@@ -135,91 +136,112 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
         }
         INVOKEVIRTUAL => {
             store_ex_pc(stack_frames)?;
-            let (class_name_by_ref_type, full_signature, method_signature) =
-                get_class_name_and_signature(
-                    stack_frames,
-                    current_class_name,
-                    ConstantPool::get_full_method_info,
-                )?;
-            let method_descriptor = method_signature.parse()?;
-            let method_args = prepare_invoke_context(stack_frames, &method_descriptor, true)?;
-            let reference = method_args
+            let stack_frame = last_frame_mut(stack_frames)?;
+            let index = stack_frame.extract_two_bytes() as u16;
+            stack_frame.incr_pc();
+
+            let called = called_method(stack_frame, index, ConstantPool::get_full_method_info)?;
+            let method_args = get_args(stack_frames, called.argument_chunks() + 1)?;
+            let reference = *method_args
                 .first()
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
 
-            if *reference == 0 {
+            if reference == 0 {
                 throw_null_pointer_exception(stack_frames)?;
                 return Ok(());
             }
 
-            let class_name_by_instance = HEAP.get_instance_name(*reference)?;
-
-            let exact_implementation =
-                lookup::lookup_instance_method(&class_name_by_instance, &full_signature)?.ok_or_else(
-                    || {
-                        Error::new_constant_pool(&format!(
-                    "Error getting instance type JavaMethod by class name {class_name_by_instance} and full signature {full_signature} getting virtual_method"
-                ))
-                    },
-                )?;
-
+            let exact_implementation = implementation(&called, reference, "virtual_method")?;
             let class_name = exact_implementation.class_name();
+            let full_signature = called.signature();
             invoke(
                 stack_frames,
-                &full_signature,
+                full_signature,
                 SignatureOrigin::CallSite,
                 &method_args,
-                Arc::clone(&exact_implementation),
+                &exact_implementation,
                 class_name,
             )?;
-            trace!("INVOKEVIRTUAL -> invoked {class_name}.{full_signature}({method_args:?}) via {class_name_by_ref_type}.{full_signature}");
+            trace!(
+                "INVOKEVIRTUAL -> invoked {class_name}.{full_signature}({method_args:?}) via {}.{full_signature}",
+                called.class_name()
+            );
         }
         INVOKESPECIAL => {
             store_ex_pc(stack_frames)?;
-            let (class_name_to_start_lookup_from, full_signature, _) =
-                get_class_name_and_signature(
-                    stack_frames,
-                    current_class_name,
-                    ConstantPool::get_full_method_info,
-                )?;
-            let java_method = lookup::lookup_instance_method(&class_name_to_start_lookup_from, &full_signature)?
-                .ok_or_else(|| Error::new_constant_pool(&format!("Error getting instance type JavaMethod by class name {class_name_to_start_lookup_from} and full signature {full_signature} calling invokespecial")))?;
-            let method_args =
-                prepare_invoke_context(stack_frames, java_method.get_method_descriptor(), true)?;
+            let stack_frame = last_frame_mut(stack_frames)?;
+            let index = stack_frame.extract_two_bytes() as u16;
+            stack_frame.incr_pc();
+
+            let called = called_method(stack_frame, index, ConstantPool::get_full_method_info)?;
+            let target = match called.of_special() {
+                Some(target) => target,
+                None => {
+                    let (class_name, full_signature) = (called.class_name(), called.signature());
+                    let java_method = lookup::lookup_instance_method(class_name, full_signature)?
+                        .ok_or_else(|| Error::new_constant_pool(&format!("Error getting instance type JavaMethod by class name {class_name} and full signature {full_signature} calling invokespecial")))?;
+                    called.keep_of_special(Target::new(java_method)?)
+                }
+            };
+            let java_method = target.method();
+            let method_args = get_args(stack_frames, target.argument_chunks() + 1)?;
             let class_name = java_method.class_name();
             invoke(
                 stack_frames,
-                &full_signature,
+                called.signature(),
                 SignatureOrigin::CallSite,
                 &method_args,
-                Arc::clone(&java_method),
+                java_method,
                 class_name,
             )?;
-            trace!("INVOKESPECIAL -> {class_name}.{full_signature}({method_args:?})");
+            trace!(
+                "INVOKESPECIAL -> {class_name}.{}({method_args:?})",
+                called.signature()
+            );
         }
         INVOKESTATIC => {
             store_ex_pc(stack_frames)?;
-            let (class_name_to_start_lookup_from, full_signature, _) =
-                get_class_name_and_signature(
-                    stack_frames,
-                    current_class_name,
-                    ConstantPool::get_full_method_info,
-                )?;
-            let klass = CLASSES.get(&class_name_to_start_lookup_from)?;
-            StaticInit::initialize_java_class(&klass)?;
-            let java_method = lookup::lookup_static_method(&class_name_to_start_lookup_from, &full_signature)?
-                .ok_or_else(|| Error::new_constant_pool(&format!("Error getting static type JavaMethod by class name {class_name_to_start_lookup_from} and full signature {full_signature} calling invokestatic")))?;
-            let method_args =
-                prepare_invoke_context(stack_frames, java_method.get_method_descriptor(), false)?;
+            let stack_frame = last_frame_mut(stack_frames)?;
+            let index = stack_frame.extract_two_bytes() as u16;
+            stack_frame.incr_pc();
+
+            let called = called_method(stack_frame, index, ConstantPool::get_full_method_info)?;
+            let class_name = called.class_name();
+            let found;
+            let target = match called.of_static() {
+                // kept, and so of a class that is initialized
+                Some(target) => target,
+                None => {
+                    let full_signature = called.signature();
+                    let klass = CLASSES.get(class_name)?;
+                    StaticInit::initialize_java_class(&klass)?;
+                    let java_method = lookup::lookup_static_method(class_name, full_signature)?
+                        .ok_or_else(|| Error::new_constant_pool(&format!("Error getting static type JavaMethod by class name {class_name} and full signature {full_signature} calling invokestatic")))?;
+                    let target = Target::new(java_method)?;
+                    // The initializer of the class may be what makes this call, and another
+                    // thread that comes by the method meanwhile has to wait for it to end: the
+                    // method is kept only when there is nothing more to wait for.
+                    if StaticInit::is_initialized(&klass) {
+                        called.keep_of_static(target)
+                    } else {
+                        found = target;
+                        &found
+                    }
+                }
+            };
+            let method_args = get_args(stack_frames, target.argument_chunks())?;
             invoke(
                 stack_frames,
-                &full_signature,
+                called.signature(),
                 SignatureOrigin::CallSite,
                 &method_args,
-                Arc::clone(&java_method),
-                &class_name_to_start_lookup_from,
+                target.method(),
+                class_name,
             )?;
-            trace!("INVOKESTATIC -> {class_name_to_start_lookup_from}.{full_signature}({method_args:?})");
+            trace!(
+                "INVOKESTATIC -> {class_name}.{}({method_args:?})",
+                called.signature()
+            );
         }
         INVOKEINTERFACE => {
             store_ex_pc(stack_frames)?;
@@ -227,46 +249,47 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             let arg_num = last_frame_mut(stack_frames)?.extract_one_byte() as usize;
             let method_args = get_args(stack_frames, arg_num)?;
 
-            let zero = last_frame_mut(stack_frames)?.extract_one_byte();
-            last_frame_mut(stack_frames)?.incr_pc();
+            let stack_frame = last_frame_mut(stack_frames)?;
+            let zero = stack_frame.extract_one_byte();
+            stack_frame.incr_pc();
             if zero != 0 {
                 return Err(Error::new_execution(&format!(
                     "Error calling interface method by index {index}"
                 )));
             }
 
-            let (_, full_signature, _) = get_class_name_and_signature_by_index(
-                current_class_name,
-                ConstantPool::get_full_interfacemethodref_info,
+            let called = called_method(
+                stack_frame,
                 index,
+                ConstantPool::get_full_interfacemethodref_info,
             )?;
-            let reference = method_args
+            if !called.is_of_interface() {
+                return Err(no_method_info(index, stack_frame.current_class_name()));
+            }
+            let reference = *method_args
                 .first()
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
 
-            if *reference == 0 {
+            if reference == 0 {
                 throw_null_pointer_exception(stack_frames)?;
                 return Ok(());
             }
 
-            let instance_name = HEAP.get_instance_name(*reference)?;
-            let java_method =
-                lookup::lookup_instance_method(&instance_name, &full_signature)?.ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                    "Error getting instance type JavaMethod by class name {instance_name} and full signature {full_signature} getting interface implementation"
-                ))
-                })?;
-
+            let java_method = implementation(&called, reference, "interface implementation")?;
             let exact_class_name = java_method.class_name();
+            let full_signature = called.signature();
             invoke(
                 stack_frames,
-                &full_signature,
+                full_signature,
                 SignatureOrigin::CallSite,
                 &method_args,
-                Arc::clone(&java_method),
+                &java_method,
                 exact_class_name,
             )?;
-            trace!("INVOKEINTERFACE -> {exact_class_name}.{full_signature}({method_args:?}) on instance {instance_name}");
+            trace!(
+                "INVOKEINTERFACE -> {exact_class_name}.{full_signature}({method_args:?}) on instance {}",
+                HEAP.get_instance_name(reference).unwrap_or_default()
+            );
         }
         INVOKEDYNAMIC => {
             store_ex_pc(stack_frames)?;
@@ -558,39 +581,88 @@ fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Vec<i32>> 
     Ok(method_args)
 }
 
-fn get_class_name_and_signature<F>(
-    stack_frames: &mut StackFrames,
-    current_class_name: &str,
-    cpool_getter: F,
-) -> Result<(String, String, String)>
+/// The method an `invoke` instruction means: kept with its class, or read for this one call.
+enum Called {
+    Kept(&'static MethodRef),
+    Read(MethodRef),
+}
+
+impl Deref for Called {
+    type Target = MethodRef;
+
+    fn deref(&self) -> &MethodRef {
+        match self {
+            Called::Kept(kept) => kept,
+            Called::Read(read) => read,
+        }
+    }
+}
+
+/// The method the constant at `index` names, for an `invoke` instruction of the frame
+/// `stack_frame`. `cpool_getter` reads the kind of constant the instruction may call by.
+///
+/// The constant is read the first time, and kept with what is then found for it for every later
+/// run of any instruction of the class that means it ([`MethodRefs`]).
+///
+/// [`MethodRefs`]: crate::vm::method_area::method_refs::MethodRefs
+fn called_method<F>(stack_frame: &StackFrame, index: u16, cpool_getter: F) -> Result<Called>
 where
     F: Fn(&ConstantPool, u16) -> Option<(String, String, String)>,
 {
-    let stack_frame = last_frame_mut(stack_frames)?;
-    let index = stack_frame.extract_two_bytes() as u16;
-    stack_frame.incr_pc();
-
-    get_class_name_and_signature_by_index(current_class_name, cpool_getter, index)
+    let read = || read_method_ref(stack_frame.current_class_name(), index, cpool_getter);
+    match stack_frame.method_refs() {
+        Some(kept) => kept.get_or_read(index, read).map(Called::Kept),
+        None => read().map(Called::Read),
+    }
 }
 
-fn get_class_name_and_signature_by_index<F>(
-    current_class_name: &str,
-    cpool_getter: F,
-    index: u16,
-) -> Result<(String, String, String)>
+/// What the constant at `index` of the class `current_class_name` says of the method it names.
+fn read_method_ref<F>(current_class_name: &str, index: u16, cpool_getter: F) -> Result<MethodRef>
 where
     F: Fn(&ConstantPool, u16) -> Option<(String, String, String)>,
 {
     let klass = CLASSES.get(current_class_name)?;
     let constant_pool = klass.constant_pool();
     let (class_name, method_name, method_descriptor) = cpool_getter(constant_pool, index)
-        .ok_or_else(|| {
-            Error::new_constant_pool(&format!(
-                "Error getting full method info by index {index} in {current_class_name}"
-            ))
-        })?;
-    let full_signature = format!("{}:{}", method_name, method_descriptor);
-    Ok((class_name, full_signature, method_descriptor))
+        .ok_or_else(|| no_method_info(index, current_class_name))?;
+    let of_interface =
+        constant_pool.tag_at(usize::from(index)) == Some(ConstantTag::InterfaceMethodref);
+    MethodRef::new(class_name, &method_name, &method_descriptor, of_interface)
+}
+
+fn no_method_info(index: u16, current_class_name: &str) -> Error {
+    Error::new_constant_pool(&format!(
+        "Error getting full method info by index {index} in {current_class_name}"
+    ))
+}
+
+/// What the class of the object at `reference` has for the method `called`: what
+/// `invokevirtual` and `invokeinterface` call on the object. `sought` is what an error calls a
+/// method that was not found.
+///
+/// The method is found by the name of the class the first time the instruction comes by an
+/// object of it, and is kept with the class for the times after.
+fn implementation<'a>(
+    called: &'a MethodRef,
+    reference: i32,
+    sought: &str,
+) -> Result<Implementation<'a>> {
+    let class = HEAP.class_key(reference);
+    if let Some(kept) = class.and_then(|class| called.of_class(class)) {
+        return Ok(kept);
+    }
+
+    let full_signature = called.signature();
+    let instance_name = HEAP.get_instance_name(reference)?;
+    let found = lookup::lookup_instance_method(&instance_name, full_signature)?.ok_or_else(|| {
+        Error::new_constant_pool(&format!(
+            "Error getting instance type JavaMethod by class name {instance_name} and full signature {full_signature} getting {sought}"
+        ))
+    })?;
+    if let Some(class) = class {
+        called.keep_of_class(class, &found);
+    }
+    Ok(Implementation::Shared(found))
 }
 
 /// The field the `getfield` or `putfield` that `stack_frame` is at means: its word in an

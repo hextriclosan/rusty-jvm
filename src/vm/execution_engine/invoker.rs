@@ -11,7 +11,6 @@ use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::system_native::dispatcher::invoke::invoke as invoke_native;
 use crate::vm::system_native::dispatcher::polymorphic::invoke_polymorphic;
 use jdescriptor::MethodDescriptor;
-use std::sync::Arc;
 use tracing::trace;
 
 /// Where a call's `full_signature` came from, and so whether its descriptor describes the types
@@ -38,7 +37,7 @@ pub(crate) fn invoke(
     full_signature: &str,
     signature_origin: SignatureOrigin,
     method_args: &[i32],
-    java_method: Arc<JavaMethod>,
+    java_method: &JavaMethod,
     class_name: &str,
 ) -> Result<()> {
     if java_method.is_native() {
@@ -97,7 +96,7 @@ pub(crate) fn invoke(
                 ))
             })?;
             stack_frames.new_frame(java_method.new_native_stack_frame(args))?;
-            enter_method_monitor(last_frame_mut(stack_frames)?, &java_method)?;
+            enter_method_monitor(last_frame_mut(stack_frames)?, java_method)?;
             let result = invoke_native(&full_native_signature, method_args, is_static);
             // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
             // it, so pending-exception dispatch below is unaffected by the synthetic frame.
@@ -173,7 +172,7 @@ pub(crate) fn invoke(
         }
 
         stack_frames.new_frame(next_frame)?;
-        enter_method_monitor(last_frame_mut(stack_frames)?, &java_method)?;
+        enter_method_monitor(last_frame_mut(stack_frames)?, java_method)?;
     }
     Ok(())
 }

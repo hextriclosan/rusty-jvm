@@ -31,6 +31,16 @@ impl StaticInit {
         Self::initialization_impl(java_class)
     }
 
+    /// Whether `java_class` is initialized, which it then is for good: its initializer ran, and
+    /// threw nothing. It is not yet for the thread that runs the initializer, nor for one that
+    /// asks while another thread has the state in hand, which may ask again.
+    pub(crate) fn is_initialized(java_class: &JavaClass) -> bool {
+        java_class
+            .static_fields_init_state()
+            .try_lock()
+            .is_some_and(|state| state.get_inner_state() == InnerState::Initialized)
+    }
+
     fn initialization_impl(java_class: &JavaClass) -> Result<()> {
         // The lock is held while the state is read and changed and while the superclass and
         // `<clinit>` run, so that other threads wait for the outcome (JVMS §5.5, step 2). It is not

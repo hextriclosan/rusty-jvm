@@ -87,4 +87,11 @@ flowchart TD
   state is still advanced to `Initialized` so further checks are O(1) mutex
   acquires followed by an immediate return.
 
+* **A static call that needs no look** - `invokestatic` keeps the method it
+  calls once the class is `Initialized`, a state a class never leaves
+  ([architecture.md](architecture.md) §5.1).  A call that finds the method kept
+  does not take the lock.  While the class is `Initializing` nothing is kept:
+  the thread that runs `<clinit>` goes through the lock each time, and so does
+  every thread that has to wait for it.
+
 [jvms-5.5]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.5

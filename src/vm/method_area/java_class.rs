@@ -9,12 +9,13 @@ use crate::vm::method_area::field_refs::FieldRefs;
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
+use crate::vm::method_area::method_refs::MethodRefs;
 use crate::vm::stack::stack_frame::ExceptionTable;
 use crate::vm::system_native::dispatcher::is_intrinsic;
 use getset::{CopyGetters, Getters};
 use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
-use jclassmodel::constant_pool::ConstantPool;
+use jclassmodel::constant_pool::{ConstantPool, ConstantTag};
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
 use jclassmodel::{ClassModel, ConstantValue, EnclosingMethodInfo, FieldModel, MethodModel};
 use jdescriptor::TypeDescriptor;
@@ -72,9 +73,8 @@ pub(crate) struct JavaClass {
 
     /// Where the fields of the instances of this class are. See [`JavaClass::layout`].
     layout: OnceCell<&'static Layout>,
-    /// The fields the instructions of this class were found to mean. See
-    /// [`JavaClass::field_refs`].
-    field_refs: OnceCell<&'static FieldRefs>,
+    /// What the instructions of this class were found to mean. See [`JavaClass::refs`].
+    refs: OnceCell<&'static Refs>,
     instance_size: OnceCell<u64>,
     /// Whether the instances of this class are finalized. See [`JavaClass::has_finalizer`].
     has_finalizer: OnceCell<bool>,
@@ -93,6 +93,24 @@ pub(crate) struct JavaClass {
     #[get = "pub"]
     invoke_dynamic_runner: InvokeDynamicRunner,
     mirror_clazz_ref: OnceLock<i32>,
+}
+
+/// What the instructions of one class were found to mean: the fields they read and write, and
+/// the methods they call. The frames of the class have it at hand.
+#[derive(Debug)]
+pub(crate) struct Refs {
+    fields: FieldRefs,
+    methods: MethodRefs,
+}
+
+impl Refs {
+    pub(crate) fn fields(&self) -> &FieldRefs {
+        &self.fields
+    }
+
+    pub(crate) fn methods(&self) -> &MethodRefs {
+        &self.methods
+    }
 }
 
 #[derive(Debug, Default)]
@@ -345,7 +363,7 @@ impl JavaClass {
             nested_class_modifiers,
             static_fields_init_state: Arc::default(),
             layout: OnceCell::new(),
-            field_refs: OnceCell::new(),
+            refs: OnceCell::new(),
             instance_size: OnceCell::new(),
             has_finalizer: OnceCell::new(),
             vtable: OnceCell::new(),
@@ -602,12 +620,24 @@ impl JavaClass {
             .copied()
     }
 
-    /// The fields the `getfield` and `putfield` instructions of this class were found to mean,
-    /// by the index of the constant that names each: kept for as long as the VM runs, as the
-    /// class is.
-    pub(crate) fn field_refs(&self) -> &'static FieldRefs {
-        self.field_refs
-            .get_or_init(|| Box::leak(Box::new(FieldRefs::new(self.constant_pool.len()))))
+    /// What the instructions of this class were found to mean, by the index of the constant
+    /// that names each: the fields of `getfield` and `putfield`, and the methods of the `invoke`
+    /// instructions. Kept for as long as the VM runs, as the class is.
+    pub(crate) fn refs(&self) -> &'static Refs {
+        self.refs.get_or_init(|| {
+            let constants = self.constant_pool.len();
+            let of_methods = (0..constants).filter(|index| {
+                let tag = self.constant_pool.tag_at(*index);
+                matches!(
+                    tag,
+                    Some(ConstantTag::Methodref | ConstantTag::InterfaceMethodref)
+                )
+            });
+            Box::leak(Box::new(Refs {
+                fields: FieldRefs::new(constants),
+                methods: MethodRefs::new(constants, of_methods),
+            }))
+        })
     }
 
     /// The instance fields this class declares, each with its type, in the order of the class

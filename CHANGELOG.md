@@ -20,6 +20,7 @@
 * A thread that was unparked is woken by it: the permit of `LockSupport` is the thread's own, where a `Thread.sleep` or the VM's own waiting could take it and leave the thread parked for good, a pool of threads with it
 * An object is found by its reference with no lock and nothing hashed: the heap keeps its objects in a table with a slot for every reference. An object takes some 20 bytes less of the process for it, and the memory of the process no longer peaks as the heap grows
 * The interpreter runs a loop thirteen times as fast, a call four times, and code of the class library two to three times: for every instruction it ran it made two errors it had no use for, copied the name of the class and looked up the line of the instruction
+* A call is two to three times as fast, and a program starts in seven tenths of the time: an instruction that calls reads the names of its method out of the constants the first time it runs, and keeps the method it found for every time after, one for each class of object it is run on. A program takes a megabyte or two more for it
 * An array of a negative length is a `NegativeArraySizeException`, and an array longer than any array can be is an `OutOfMemoryError`, whether `new` or `Array.newInstance()` asks for it
 * `--help` and `--version` are served wherever they are among the options before the main class, as `java` serves them, not only as the first argument
 

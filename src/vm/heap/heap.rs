@@ -3,7 +3,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
-use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
+use crate::vm::heap::java_instance::{Array, ClassKey, HeapValue, JavaInstance};
 use crate::vm::heap::table::Table;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
@@ -248,6 +248,12 @@ impl Heap {
                 }
             })
             .ok_or_else(|| Error::new_execution(&format!("error getting field value: objectref={objectref} class_name={class_name}, field_name_type={field_name_type}")))
+    }
+
+    /// What tells the class of the object at `reference` from every other class, `None` if
+    /// there is no object there. Nothing is made for it, where its name is a copy.
+    pub(crate) fn class_key(&self, reference: i32) -> Option<ClassKey> {
+        self.objects.get(reference).map(HeapValue::class_key)
     }
 
     pub fn get_instance_name(&self, objectref: i32) -> Result<String> {

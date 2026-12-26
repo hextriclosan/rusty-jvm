@@ -3,6 +3,8 @@ use crate::vm::execution_engine::thread_stack;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::field_refs::FieldRefs;
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_class::Refs;
+use crate::vm::method_area::method_refs::MethodRefs;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
@@ -56,9 +58,10 @@ pub(crate) struct StackFrame {
     /// Whether the frame is one of the constructor of `java.lang.Object`. See
     /// [`Self::constructed_object`].
     object_constructor: bool,
-    /// The fields the instructions of the method's class were found to mean. `None` for a frame
-    /// that runs no instructions, or whose class is not to be had.
-    field_refs: Option<&'static FieldRefs>,
+    /// The fields the instructions of the method's class were found to mean, and the methods
+    /// they were found to call. `None` for a frame that runs no instructions, or whose class is
+    /// not to be had.
+    refs: Option<&'static Refs>,
 }
 
 #[derive(Debug, new)]
@@ -248,20 +251,25 @@ impl StackFrame {
             exception_table,
             reference_locals: None,
             object_constructor: false,
-            field_refs: None,
+            refs: None,
         }
     }
 
-    /// The frame, looking the fields its instructions mean up in `field_refs` from here on:
-    /// those of its method's class.
-    pub(crate) fn with_field_refs(mut self, field_refs: Option<&'static FieldRefs>) -> Self {
-        self.field_refs = field_refs;
+    /// The frame, looking the fields its instructions mean and the methods they call up in
+    /// `refs` from here on: those of its method's class.
+    pub(crate) fn with_refs(mut self, refs: Option<&'static Refs>) -> Self {
+        self.refs = refs;
         self
     }
 
     /// Where the fields the instructions of this frame mean are kept once found, if anywhere.
     pub(crate) fn field_refs(&self) -> Option<&'static FieldRefs> {
-        self.field_refs
+        self.refs.map(Refs::fields)
+    }
+
+    /// Where the methods the instructions of this frame call are kept once found, if anywhere.
+    pub(crate) fn method_refs(&self) -> Option<&'static MethodRefs> {
+        self.refs.map(Refs::methods)
     }
 
     /// The frame, as one of the constructor of `java.lang.Object`.
@@ -334,7 +342,7 @@ impl StackFrame {
             exception_table: Arc::new(ExceptionTable::new(Vec::new())),
             reference_locals: None,
             object_constructor: false,
-            field_refs: None,
+            refs: None,
         }
     }
 

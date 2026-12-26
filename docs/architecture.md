@@ -14,7 +14,7 @@ Each module owns exactly one piece of VM state and exposes a narrow, well-typed 
 graph TD
     CLI["CLI / lib.rs<br/>(Arguments, run())"]
     VM["vm/mod.rs<br/>(bootstrap & wiring)"]
-    MA["method_area<br/>(class loading, vtable)"]
+    MA["method_area<br/>(class loading, vtable, kept call targets)"]
     HEAP["heap<br/>(object & array storage)"]
     EE["execution_engine<br/>(bytecode interpreter)"]
     STACK["stack<br/>(operand stack / frames)"]
@@ -89,7 +89,9 @@ Parsing is a two-stage pipeline provided by the [`jclassmodel`](../jclassmodel/)
 describe - static field values, the instance-field template, initialization state, and the lazy
 vtable and field-offset caches. Bytecode operands that name a constant-pool entry (`getfield`,
 `invokevirtual`, `ldc`, ...) are resolved through `jclassmodel`'s `ConstantPool`, which returns
-already-resolved names and descriptors instead of further indexes. `jclassfile` is a private
+already-resolved names and descriptors instead of further indexes. `getfield`, `putfield` and
+the four `invoke` instructions do that once for each constant, and keep what they found
+([object_layout.md](object_layout.md) §4, and §5.1 below). `jclassfile` is a private
 dependency of `jclassmodel`, not a direct dependency of the VM.
 
 ### 2.2 Class Static Initialization
@@ -195,7 +197,53 @@ flowchart TD
 
 ---
 
-## 5. Virtual Method Dispatch (vtable)
+## 5. Method Dispatch
+
+### 5.1 What an instruction calls, found once
+
+An `invoke` instruction names its method by a constant of its class: the name of a class, the
+name of a method, and its descriptor. It reads them out of the pool the first time it runs,
+and never again. What it read is kept by the index of the constant in the `MethodRefs` of the
+class (`vm/method_area/method_refs.rs`), with what was then found for it, where every later
+run of any instruction of the class that means the same method looks it up. A frame has the
+`MethodRefs` of its method's class at hand.
+
+| Instruction | What is kept for the constant | What a later run still does |
+|---|---|---|
+| `invokestatic` | the method, once its class is initialized | nothing: the class needs no look |
+| `invokespecial` | the method | nothing |
+| `invokevirtual`, `invokeinterface` | the method of every class of object the instruction was run on | asks the heap for the class of the object |
+
+```mermaid
+flowchart TD
+    I["invokevirtual / invokeinterface<br/>constant 23"] --> READ{"constant 23<br/>read before?"}
+    READ -- no --> POOL["read class, name and descriptor<br/>out of the pool, and keep them"]
+    POOL --> KEY
+    READ -- yes --> KEY["the class of the object<br/>HEAP.class_key(reference)"]
+    KEY --> KEPT{"a method kept<br/>for that class?"}
+    KEPT -- "one of the first two classes" --> HAND["at hand:<br/>no lock, nothing hashed"]
+    KEPT -- "a later class" --> MAP["in a map by class:<br/>a lock and a hash"]
+    KEPT -- no --> VTABLE["by the name of the class:<br/>its vtable, §5.2"]
+    VTABLE --> KEEP["keep it for the class"]
+    HAND & MAP & KEEP --> FRAME["new StackFrame<br/>of the method"]
+```
+
+The class of an object is told by a `ClassKey`: the id of the class of an instance, or the
+place where the type of an array is kept. It is at hand with the object, where the name of the
+class is a text to copy and to hash.
+
+Nearly every instruction is run on objects of one class or of two, and finds their methods in
+the constant itself. An instruction that is run on objects of many classes, as
+`key.hashCode()` in `HashMap` is, finds the methods of the later ones in a map of its own.
+
+What is found once stays true: no class is ever unloaded, and none comes by other methods.
+A static method is the one thing that is not kept at once. The call has the class of the
+method initialized first ([class_static_initialization.md](class_static_initialization.md)),
+and a thread that calls while another thread runs the initializer waits for it to end. So the
+method is kept only when the class is initialized, and a call that finds it kept has nothing
+to wait for.
+
+### 5.2 The vtable
 
 Each `JavaClass` holds a lazily-initialized vtable: a `OnceCell<IndexMap<String, Arc<JavaMethod>>>`.
 The vtable is built by `lookup::build_vtable` and cached by `JavaClass::vtable()`, following the order mandated by [JVMS §5.4.5][jvms-5.4.5]:
@@ -203,7 +251,7 @@ parent vtable → interface default methods → own concrete methods.
 
 ```mermaid
 flowchart TD
-    INVOKE[invokevirtual / invokeinterface] --> LOOKUP[lookup_for_implementation\nclass_name + method_sig]
+    INVOKE["a class the instruction has not met<br/>(§5.1)"] --> LOOKUP[lookup_instance_method\nclass_name + method_sig]
     LOOKUP --> VTABLE{vtable initialised?}
     VTABLE -- no --> BUILD[lookup::build_vtable:\n1. inherit parent vtable\n2. overlay interface defaults\n3. insert own methods]
     BUILD --> STORE_VT[store in OnceCell]
