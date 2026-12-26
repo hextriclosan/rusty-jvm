@@ -334,39 +334,60 @@ flowchart TD
 
 Native methods declared in Java class files are all dispatched through **one**
 `libffi`-based path: they look like JNI functions (`extern "system" fn(env,
-class_or_this, args…)`) and differ only in how the function *address* is found —
-a hand-maintained registry for the VM's own built-ins, `dlsym`/`GetProcAddress`
-for symbols in external `.so`/`.dll` libraries. Polymorphic-signature intrinsics
-(`MethodHandle.invoke*`, `VarHandle.*`) have no fixed descriptor and are handled
-by a separate dispatcher instead.
+class_or_this, args…)`) and differ only in how the function *address* is found.
+Polymorphic-signature intrinsics (`MethodHandle.invoke*`, `VarHandle.*`) have no
+fixed descriptor and are handled by a separate dispatcher instead.
+
+What the calls of a native method have in common is found once and kept with the
+method, in its `NativeCall` (`vm/system_native/dispatcher/native_call.rs`):
+
+| Kept with the method | Found |
+|---|---|
+| the function of the VM's own for it, if there is one | when the method is first called, in the table of built-ins, by the class that declares the method, its name and its descriptor |
+| the function a loaded library has for it | when a call first needs it, by the name the JNI gives the method; looked for again until it is found, as the library may be loaded meanwhile |
+| how a function of its descriptor is called (the `libffi` CIF) | at the first call |
+| the `java.lang.Class` a static method is handed | at the first call |
+| what `RegisterNatives` bound to it | whenever native code binds it, and takes it back |
+
+A call looks at the binding of `RegisterNatives` first, which takes precedence as on
+HotSpot and may change between two calls, and goes by what is kept for the rest. The
+method is found by the class that declares it, whatever class the call names: a static
+native method of a class is the same method when it is called by the name of a class
+below it.
 
 ```mermaid
 sequenceDiagram
     participant EE as ExecutionEngine
     participant POLY as polymorphic dispatcher
     participant DISP as libffi Dispatcher
-    participant REG as BUILTIN_NATIVE_TABLE (C-name → addr)
+    participant NC as NativeCall of the method
     participant NLIB as Native .so / .dll
     participant JNI as JNI ABI layer
 
-    EE->>EE: invoke_native(class, method, descriptor, args)
     alt @PolymorphicSignature (MethodHandle/VarHandle)
         EE->>POLY: invoke_polymorphic(class, method, args)
         POLY-->>EE: Vec<i32>
     else JNI-shaped native
-        EE->>DISP: invoke(class:method:descriptor, args, is_static)
-        DISP->>REG: find_builtin_native(c_name)
-        alt built-in
-            REG-->>DISP: Rust wrapper address
+        EE->>DISP: invoke(method, args)
+        DISP->>NC: bound by RegisterNatives?
+        alt bound
+            NC-->>DISP: the function it was bound to
+        else a built-in
+            NC-->>DISP: Rust wrapper address, kept
         else third-party
-            DISP->>NLIB: resolve symbol (dlsym / GetProcAddress)
-            NLIB-->>DISP: address
+            NC-->>DISP: address, kept once found
+            Note over DISP,NLIB: the first time: resolve the symbol<br/>(dlsym / GetProcAddress)
         end
-        DISP->>DISP: build_args + libffi CIF call
+        DISP->>DISP: arguments on the stack + the kept CIF: one libffi call
         NLIB->>JNI: JNIEnv* callbacks (FindClass, GetMethodID, …)
-        DISP-->>EE: Vec<i32>
+        DISP-->>EE: the value returned, or none
     end
 ```
+
+A built-in is listed in `BUILTIN_NATIVE_TABLE` under the class that declares its
+method. A build with debug assertions checks every entry against the JDK's own
+classes as the VM starts: that the method is there, is native, has that descriptor,
+and is declared by that class.
 
 The `JNIEnv` callbacks are Rust functions, except for the variadic ones (`NewObject`,
 `Call<Type>Method`, … and their `va_list` forms ending in `V`). Those enter through a

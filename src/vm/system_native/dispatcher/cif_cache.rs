@@ -12,6 +12,7 @@ pub(super) static CIF_CACHE: LazyLock<Mutex<LruCache<String, Arc<SafeCif>>>> =
             NonZeroUsize::new(10000).expect("NonZeroUsize::new failed"),
         ))
     });
+#[derive(Debug)]
 #[repr(transparent)]
 pub(super) struct SafeCif(pub Cif);
 

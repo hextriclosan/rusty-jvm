@@ -6,11 +6,13 @@ use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecor
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame};
+use crate::vm::system_native::dispatcher::native_call::NativeCall;
 use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::LocalVariableInfo;
 use jclassmodel::modifiers::MethodModifier;
 use jdescriptor::MethodDescriptor;
+use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +43,12 @@ pub(crate) struct JavaMethod {
     /// What the frames of this method have of it, each by a reference to this ([`FrameMethod`]).
     /// Made at the first call.
     frame_method: OnceCell<&'static FrameMethod>,
+    /// Whether this is a `@PolymorphicSignature` method: see
+    /// [`JavaMethod::is_polymorphic_signature`].
+    polymorphic_signature: bool,
+    /// What the calls of this method have in common, if it is a native one ([`NativeCall`]).
+    /// Made when it is first called, or bound by `RegisterNatives`.
+    native_call: OnceBox<NativeCall>,
 }
 
 #[derive(Debug, new, Getters, CopyGetters)]
@@ -77,6 +85,9 @@ impl JavaMethod {
         signature: Option<String>,
         slot: i32,
     ) -> Self {
+        // asked of every call of a native method, and so looked up here, once
+        let polymorphic_signature = runtime_visible_annotations
+            .contains("Ljava/lang/invoke/MethodHandle$PolymorphicSignature;");
         Self {
             method_descriptor,
             class_name: Arc::new(class_name.to_string()),
@@ -95,6 +106,8 @@ impl JavaMethod {
             arg_ref_chunks: OnceCell::new(),
             object_constructor: class_name == "java/lang/Object" && name == "<init>",
             frame_method: OnceCell::new(),
+            polymorphic_signature,
+            native_call: OnceBox::new(),
         }
     }
 
@@ -413,7 +426,19 @@ impl JavaMethod {
     /// types at any particular call site, so it must not be used to reason about argument or return
     /// values. Only the resolved `MethodType` knows those.
     pub fn is_polymorphic_signature(&self) -> bool {
-        self.has_annotation("Ljava/lang/invoke/MethodHandle$PolymorphicSignature;")
+        self.polymorphic_signature
+    }
+
+    /// What the calls of this method, a native one, have in common: made the first time it is
+    /// asked for.
+    pub(crate) fn native_call(&self) -> &NativeCall {
+        self.native_call
+            .get_or_init(|| Box::new(NativeCall::new(&self.class_name, &self.name_signature)))
+    }
+
+    /// [`Self::native_call`], if it was ever asked for.
+    pub(crate) fn made_native_call(&self) -> Option<&NativeCall> {
+        self.native_call.get()
     }
 
     /// Whether the method carries the runtime-visible annotation of type `descriptor`

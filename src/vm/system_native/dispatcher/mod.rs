@@ -2,6 +2,7 @@ mod args;
 mod builtin_natives;
 mod cif_cache;
 pub(crate) mod invoke;
+pub(crate) mod native_call;
 pub(crate) mod polymorphic;
 mod utils;
 
