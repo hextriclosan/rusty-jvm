@@ -23,15 +23,15 @@ use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
 use jdescriptor::MethodDescriptor;
+use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
 use tracing::trace;
 
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     // Most of these instructions name what they work on by a constant of the class whose code
-    // the frame runs, and go on to change the frames: the name is shared with the frame, where
-    // a borrow of it would not do.
-    let class = last_frame_mut(stack_frames)?.shared_class_name();
-    let current_class_name: &str = &class;
+    // the frame runs, and go on to change the frames: the name is the method's, and there
+    // whatever becomes of the frame.
+    let current_class_name = last_frame_mut(stack_frames)?.current_class_name();
     match code {
         GETSTATIC => {
             let stack_frame = last_frame_mut(stack_frames)?;
@@ -567,18 +567,56 @@ pub fn prepare_invoke_context(
     let arg_num = argument_length(method_descriptor.parameter_types())?;
     let arg_num = arg_num + if use_self_ref { 1 } else { 0 };
 
-    get_args(stack_frames, arg_num as usize)
+    Ok(get_args(stack_frames, arg_num as usize)?.to_vec())
 }
 
-fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Vec<i32>> {
-    let mut method_args = Vec::with_capacity(arg_num);
-    for _ in 0..arg_num {
-        let val = last_frame_mut(stack_frames)?.pop();
-        method_args.push(val);
-    }
-    method_args.reverse();
+/// How many arguments a call has at most to keep them where they are taken, and off the heap.
+const FEW_ARGUMENTS: usize = 8;
 
-    Ok(method_args)
+/// The arguments of a call as its instruction took them off the frame, the receiver first.
+enum Arguments {
+    Few([i32; FEW_ARGUMENTS], usize),
+    Many(Vec<i32>),
+}
+
+impl Deref for Arguments {
+    type Target = [i32];
+
+    fn deref(&self) -> &[i32] {
+        match self {
+            Arguments::Few(few, number) => &few[..*number],
+            Arguments::Many(many) => many,
+        }
+    }
+}
+
+impl Debug for Arguments {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(&**self, f)
+    }
+}
+
+fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Arguments> {
+    let stack_frame = last_frame_mut(stack_frames)?;
+    let mut few = [0; FEW_ARGUMENTS];
+    let mut many = Vec::new();
+    let arguments = match few.get_mut(..arg_num) {
+        Some(few) => few,
+        None => {
+            many.resize(arg_num, 0);
+            &mut many[..]
+        }
+    };
+    // the last of them is on top
+    for argument in arguments.iter_mut().rev() {
+        *argument = stack_frame.pop();
+    }
+
+    Ok(if arg_num <= FEW_ARGUMENTS {
+        Arguments::Few(few, arg_num)
+    } else {
+        Arguments::Many(many)
+    })
 }
 
 /// The method an `invoke` instruction means: kept with its class, or read for this one call.
@@ -728,4 +766,42 @@ fn get_field_info(
             ))
         })?;
     Ok((class_name, field_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames_with(values: &[i32]) -> StackFrames {
+        let mut frame = StackFrame::for_test(0, values.len());
+        for &value in values {
+            frame.push(Slot::Ref(value)).unwrap();
+        }
+        StackFrames::new(vec![frame])
+    }
+
+    #[test]
+    fn should_take_the_arguments_of_a_call_in_the_order_they_were_pushed() {
+        let mut stack_frames = frames_with(&[1, 2, 3, 4]);
+
+        let arguments = get_args(&mut stack_frames, 3).unwrap();
+
+        assert_eq!(&*arguments, &[2, 3, 4]);
+        assert_eq!(format!("{arguments:?}"), "[2, 3, 4]");
+        // what the call does not take stays
+        let left: i32 = last_frame_mut(&mut stack_frames).unwrap().pop();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn should_take_more_arguments_than_it_keeps_off_the_heap() {
+        for number in [0, 1, FEW_ARGUMENTS, FEW_ARGUMENTS + 1, 255] {
+            let pushed: Vec<i32> = (1..=number as i32).collect();
+            let mut stack_frames = frames_with(&pushed);
+
+            let arguments = get_args(&mut stack_frames, number).unwrap();
+
+            assert_eq!(&*arguments, &pushed[..], "{number} arguments");
+        }
+    }
 }

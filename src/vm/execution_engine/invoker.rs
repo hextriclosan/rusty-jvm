@@ -1,12 +1,11 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::common::throw_exception_with_ref;
 use crate::vm::execution_engine::common::{last_frame_mut, push_typed};
-use crate::vm::helper::{arg_slots, polymorphic_arg_slots};
+use crate::vm::helper::polymorphic_arg_slots;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::monitor;
-use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::system_native::dispatcher::invoke::invoke as invoke_native;
 use crate::vm::system_native::dispatcher::polymorphic::invoke_polymorphic;
@@ -90,13 +89,21 @@ pub(crate) fn invoke(
             // dispatch and exist otherwise only in a Rust slice. Resolving the native's symbol
             // re-enters Java on its own, so there is a real window in which a receiver or reference
             // argument would sit in no frame at all.
-            let args = arg_slots(java_method.arg_ref_chunks()?, method_args).map_err(|e| {
-                Error::new_execution(&format!(
-                    "invoking native {class_name}.{full_signature}: {e}"
-                ))
-            })?;
-            stack_frames.new_frame(java_method.new_native_stack_frame(args))?;
-            enter_method_monitor(last_frame_mut(stack_frames)?, java_method)?;
+            let ref_chunks = java_method.arg_ref_chunks()?;
+            if ref_chunks.len() != method_args.len() {
+                return Err(Error::new_execution(&format!(
+                    "invoking native {class_name}.{full_signature}: argument mismatch: \
+                     descriptor describes {} chunks but {} were supplied",
+                    ref_chunks.len(),
+                    method_args.len()
+                )));
+            }
+            let frame = stack_frames.new_native_frame_of(
+                java_method.frame_method(),
+                method_args,
+                ref_chunks,
+            )?;
+            enter_method_monitor(frame, java_method)?;
             let result = invoke_native(&full_native_signature, method_args, is_static);
             // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
             // it, so pending-exception dispatch below is unaffected by the synthetic frame.
@@ -148,12 +155,11 @@ pub(crate) fn invoke(
             )?;
         }
     } else {
-        let mut next_frame = java_method.new_stack_frame()?;
+        let method = java_method.frame_method_of_code()?;
 
         // Arguments were popped off the caller's operand stack as raw chunks, losing their tags on
         // the way. The method's cached mask restores them, exactly as it does for the native frame
-        // above — written straight into the locals, since unlike a native frame there is no need to
-        // materialise them first.
+        // above, as they are written into the locals.
         let ref_chunks = java_method.arg_ref_chunks()?;
         if ref_chunks.len() != method_args.len() {
             return Err(Error::new_execution(&format!(
@@ -163,16 +169,8 @@ pub(crate) fn invoke(
                 method_args.len()
             )));
         }
-        for (index, (&value, &is_ref)) in method_args.iter().zip(ref_chunks).enumerate() {
-            if is_ref {
-                next_frame.set_local(index, Slot::Ref(value));
-            } else {
-                next_frame.set_local(index, value);
-            }
-        }
-
-        stack_frames.new_frame(next_frame)?;
-        enter_method_monitor(last_frame_mut(stack_frames)?, java_method)?;
+        let frame = stack_frames.new_frame_of(method, method_args, ref_chunks)?;
+        enter_method_monitor(frame, java_method)?;
     }
     Ok(())
 }

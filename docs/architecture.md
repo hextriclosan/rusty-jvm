@@ -262,6 +262,72 @@ flowchart TD
     FRAME --> EE[continue execution loop]
 ```
 
+### 5.3 The frame of a call
+
+A call pushes a `StackFrame` (`vm/stack/stack_frame.rs`) on the `StackFrames` of the run, and
+a return pops it. A frame has little of its own:
+
+| A frame has | |
+|---|---|
+| `method` | a reference to the `FrameMethod` of its method |
+| `pc`, `bci`, `ex_pc` | where it is in the instructions of the method |
+| its monitors | the one of a `synchronized` method, and those of its `monitorenter`s |
+| `slots` | its locals, and after them its operand stack, in one piece of memory |
+
+What the frames of a method have in common is in the `FrameMethod` of the method: its name
+and the name of its class, its bytecode, line numbers and exception table, how many locals and
+slots of operand stack a frame of it takes, which of the locals hold a reference at each
+instruction ([garbage_collection.md](garbage_collection.md)), and the `Refs` of its class
+(§5.1). It is made when the method is first called and is never dropped, as no class is ever
+unloaded. So a frame refers to it, and neither copies anything of it nor counts itself among
+those that hold it.
+
+```mermaid
+flowchart LR
+    subgraph SEG["StackFrames: a segment of a thread's Java stack"]
+        direction TB
+        F2["StackFrame of add()<br/>pc, monitors"]
+        F1["StackFrame of main()<br/>pc, monitors"]
+        SPARE["the slots of frames<br/>that returned"]
+    end
+    F2 --> S2["slots:<br/>locals | operand stack"]
+    F1 --> S1["slots:<br/>locals | operand stack"]
+    F2 -. refers to .-> M2["FrameMethod of add()<br/>bytecode, line numbers,<br/>exception table, sizes, Refs"]
+    F1 -. refers to .-> M1["FrameMethod of main()"]
+```
+
+The slots are the one thing a frame has on the heap, and a call does not allocate them. A
+segment keeps the slots of the frames that returned, of up to 256 of them, and the frame of a
+call takes its slots from there. It takes them cleared: a reference that the frame before
+left in them would be a root for an object that nobody holds. Only a call that goes deeper
+than the segment has been allocates.
+
+```mermaid
+flowchart TD
+    INV["an invoke instruction,<br/>its method found (§5.1)"] --> ARGS["take the arguments off the<br/>operand stack of the frame"]
+    ARGS --> ROOM{"room on the thread's<br/>Java stack?"}
+    ROOM -- no --> SOE["StackOverflowError"]
+    ROOM -- yes --> SLOTS{"slots of a frame<br/>that returned?"}
+    SLOTS -- yes --> REUSE["take them, cleared"]
+    SLOTS -- no --> ALLOC["allocate them"]
+    REUSE & ALLOC --> LOCALS["the arguments into the first locals,<br/>tagged as references by the<br/>descriptor of the method"]
+    LOCALS --> MON["enter the monitor of a<br/>synchronized method"]
+    MON --> RUN["run its instructions"]
+    RUN --> RET["return: the value goes on the<br/>operand stack of the caller's frame"]
+    RET --> BACK["the slots are kept<br/>for the next call"]
+```
+
+- **The arguments** leave the operand stack of the caller as bare values, and the descriptor
+  of the method says which of them are references. Up to eight of them are carried over with
+  no memory of their own.
+- **A native method** gets a frame as well, with its arguments for locals and no operand
+  stack: the frame is what shows the method in a stack trace, and what holds its arguments
+  for the collector while it runs.
+- **The value a method returns** goes straight on the operand stack of the frame that made
+  the call. Only the first frame of a run returns it to the VM code that started the run.
+- **The first frame of a run** is made by the VM code that starts the run, a class
+  initializer or a call by reflection, and has slots of its own.
+
 ---
 
 ## 6. JNI Bridge
