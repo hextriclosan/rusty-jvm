@@ -4326,6 +4326,28 @@ unparked before they ran code no thread had run before, of 8 threads the permit 
 }
 
 #[test]
+fn should_call_the_native_method_it_called_before() {
+    // What the calls of a native method have in common is found the first time and kept with
+    // the method. One instruction calls a native method of every shape two thousand times: with
+    // no arguments and with five, static and on an object, taking and giving back values of one
+    // chunk and of two, the bits of the largest and the oddest of them among those. A static
+    // method of the class above is called by the name of the class below, and is the method of
+    // the class above. A method throws, and is called again right after and does not: the length
+    // of an array is asked of an object that is none, and of none at all. A method runs Java
+    // while it is called, the initializer of a class it loads; and eight threads call methods
+    // at once that none of them has called before. Output matches the reference JVM.
+    assert_success(
+        "samples.natives.calls.NativeCallsExample",
+        r#"an instruction calls a native method of every shape: false true [0, 249754, 250005, 250256, 250507, 0, 0, 0] -9223372036854775808 2143289344 Infinity, checks 3097475056784095627
+a static method of the class above, by the name of the class below: 1001
+a method that throws, and then does not: ClassNotFoundException Object IllegalMonitorStateException notified IllegalArgumentException NullPointerException 3 NullPointerException NegativeArraySizeException 2; ClassNotFoundException Object IllegalMonitorStateException notified IllegalArgumentException NullPointerException 3 NullPointerException NegativeArraySizeException 2; ClassNotFoundException Object IllegalMonitorStateException notified IllegalArgumentException NullPointerException 3 NullPointerException NegativeArraySizeException 2;
+a method that runs Java: Loaded 43
+eight threads on methods called for the first time: [8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000]
+"#,
+    );
+}
+
+#[test]
 fn should_load_and_store_the_elements_of_an_array() {
     // An instruction loads an element of an array and stores one as a value, with one look at
     // the array. One instruction loads and stores an element of every type two thousand times,

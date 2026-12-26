@@ -10,6 +10,7 @@ use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::system_native::dispatcher::invoke::invoke as invoke_native;
 use crate::vm::system_native::dispatcher::polymorphic::invoke_polymorphic;
 use jdescriptor::MethodDescriptor;
+use std::ops::Deref;
 use tracing::trace;
 
 /// Where a call's `full_signature` came from, and so whether its descriptor describes the types
@@ -43,16 +44,23 @@ pub(crate) fn invoke(
         let is_polymorphic = java_method.is_polymorphic_signature();
         let is_static = java_method.is_static();
 
-        let (method_name, descriptor) = full_signature.split_once(':').ok_or_else(|| {
-            Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
-        })?;
+        // The name and the descriptor the call was written with are for a polymorphic method
+        // alone: any other is called as what it is.
+        let (method_name, call_site_descriptor) = if is_polymorphic {
+            let (method_name, descriptor) = full_signature.split_once(':').ok_or_else(|| {
+                Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
+            })?;
 
-        // Only a call-site descriptor describes a polymorphic call's real types; a resolved
-        // method's own is the placeholder. Nothing distinguishes them by inspection, so provenance
-        // has to be carried here rather than guessed at.
-        let call_site_descriptor = match signature_origin {
-            SignatureOrigin::CallSite => Some(descriptor),
-            SignatureOrigin::ResolvedMethod => None,
+            // Only a call-site descriptor describes a polymorphic call's real types; a resolved
+            // method's own is the placeholder. Nothing distinguishes them by inspection, so
+            // provenance has to be carried here rather than guessed at.
+            let call_site_descriptor = match signature_origin {
+                SignatureOrigin::CallSite => Some(descriptor),
+                SignatureOrigin::ResolvedMethod => None,
+            };
+            (method_name, call_site_descriptor)
+        } else {
+            ("", None)
         };
 
         let result = if is_polymorphic {
@@ -77,9 +85,9 @@ pub(crate) fn invoke(
 
             trace!("<Calling polymorphic native method> -> {class_name}:{method_name} ({method_args:?})");
             invoke_polymorphic(class_name, method_name, call_site_descriptor, method_args)
+                .map(Chunks::Handed)
         } else {
-            let full_native_signature = format!("{class_name}:{full_signature}");
-            trace!("<Calling native method> -> {full_native_signature} ({method_args:?})");
+            trace!("<Calling native method> -> {class_name}:{full_signature} ({method_args:?})");
 
             // Push a synthetic frame so the native method shows up on the thread's stack chain while
             // it runs (e.g. as `(Native Method)` in a stack trace captured from a Java callback it
@@ -104,11 +112,16 @@ pub(crate) fn invoke(
                 ref_chunks,
             )?;
             enter_method_monitor(frame, java_method)?;
-            let result = invoke_native(&full_native_signature, method_args, is_static);
+            // The method is called as what it is, which is what was kept of it the first time:
+            // the function of the class that declares it, whatever class the call names.
+            let result = invoke_native(java_method, method_args);
             // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
             // it, so pending-exception dispatch below is unaffected by the synthetic frame.
             stack_frames.propagate_exception();
-            result
+            result.map(|returned| {
+                let (chunks, taken) = returned.chunks();
+                Chunks::Returned(chunks, taken)
+            })
         };
         let result = result?;
 
@@ -173,6 +186,26 @@ pub(crate) fn invoke(
         enter_method_monitor(frame, java_method)?;
     }
     Ok(())
+}
+
+/// What a native method gave back, in chunks of 32 bits.
+enum Chunks {
+    /// The value an ordinary native returned: the one or two chunks of it, the upper one first,
+    /// and none for `void`.
+    Returned([i32; 2], usize),
+    /// What an intrinsic handed back, however many chunks that is.
+    Handed(Vec<i32>),
+}
+
+impl Deref for Chunks {
+    type Target = [i32];
+
+    fn deref(&self) -> &[i32] {
+        match self {
+            Chunks::Returned(chunks, taken) => &chunks[..*taken],
+            Chunks::Handed(handed) => handed,
+        }
+    }
 }
 
 /// Enters the monitor a `synchronized` method holds for as long as its frame, `frame`, is on the

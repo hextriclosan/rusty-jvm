@@ -1,7 +1,11 @@
 use crate::vm::error::Result;
-use crate::vm::exception::pending_helpers::set_pending_negative_array_size_exception;
+use crate::vm::exception::pending_helpers::{
+    set_pending_illegal_argument_exception, set_pending_negative_array_size_exception,
+    set_pending_null_pointer_exception,
+};
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::helper::{decorate, klass};
 
 /// `java.lang.reflect.Array.newArray(Ljava/lang/Class;I)Ljava/lang/Object;`
@@ -22,4 +26,21 @@ pub(crate) fn new_array(component_type_clazz_ref: i32, length: i32) -> Result<i3
     gc::make_room_for_array(&decorated_array, &[length])?;
     let arr_ref = HEAP.create_array(&decorated_array, length);
     Ok(arr_ref)
+}
+
+/// `java.lang.reflect.Array.getLength(Ljava/lang/Object;)I`
+///
+/// What `arraylength` does for an array that is known only as an object, with HotSpot's
+/// exceptions: a `NullPointerException` for no object, and an `IllegalArgumentException` for an
+/// object that is no array.
+pub(crate) fn get_length(array_ref: i32) -> Result<i32> {
+    if array_ref == 0 {
+        set_pending_null_pointer_exception()?;
+        return Ok(0);
+    }
+    if !matches!(HEAP.class_key(array_ref), Some(ClassKey::Array(_))) {
+        set_pending_illegal_argument_exception("Argument is not an array")?;
+        return Ok(0);
+    }
+    HEAP.get_array_len(array_ref)
 }

@@ -463,6 +463,7 @@ builtin_natives! {
     "java/lang/ref/Reference": static fn waitForReferencePendingList() -> void => sn::reference::wait_for_reference_pending_list;
 
     "java/lang/reflect/Array": static fn newArray(component_type: class, length: int) -> object => sn::reflect_array::new_array;
+    "java/lang/reflect/Array": static fn getLength(array: object) -> int => sn::reflect_array::get_length;
 
     "java/io/FileCleanable": static fn cleanupClose0(fd: int, handle: long) -> void => sn::file_descriptor::cleanup_close0;
 
@@ -539,7 +540,7 @@ builtin_natives! {
 
     "jdk/internal/loader/NativeLibraries": static fn findBuiltinLib(name: string) -> string => sn::native_libraries::find_builtin_lib;
     "jdk/internal/loader/NativeLibraries": static fn load(imp: native_library_impl, name: string, builtin: boolean, throw: boolean) -> boolean => sn::native_libraries::load;
-    "jdk/internal/loader/NativeLibraries$NativeLibraryImpl": static fn findEntry0(handle: long, name: string) -> long => sn::native_libraries::find_entry0;
+    "jdk/internal/loader/NativeLibrary": static fn findEntry0(handle: long, name: string) -> long => sn::native_libraries::find_entry0;
 
     "jdk/internal/misc/CDS": static fn initializeFromArchive(clazz: class) -> void => sn::cds::initialize_from_archive; // todo: implement me
     "jdk/internal/misc/CDS": static fn getRandomSeedForDumping() -> long => sn::cds::get_random_seed_for_dumping; // Should return a predictable "random" seed derived from the VM's build ID and version, we return constant value for now
@@ -858,7 +859,8 @@ pub(crate) fn is_intrinsic(class_name: &str, name_signature: &str) -> bool {
 }
 
 /// Verifies that every built-in native declared in [`builtin_natives!`] matches a
-/// real, `native` method of its JDK class, with the exact declared descriptor.
+/// real, `native` method of its JDK class, with the exact declared descriptor, and that the
+/// class is the one that declares the method, by which a call finds it.
 ///
 /// The `builtin_natives!` macro only guarantees the *descriptor tokens* and the
 /// Rust *impl* signature agree with each other; it cannot know the real Java
@@ -874,6 +876,15 @@ pub(crate) fn validate_builtin_natives() -> Result<()> {
     for (class_name, method_name, descriptor) in BUILTIN_SPECS.iter() {
         let signature = format!("{method_name}:{descriptor}");
         match lookup_method(class_name, &signature)? {
+            // A call finds a native by the class that declares the method, whatever class the
+            // call names: one listed under a class below that would never be found.
+            Some(method) if method.is_native() && method.class_name() != *class_name => {
+                return Err(Error::new_native(&format!(
+                    "Built-in native '{class_name}.{signature}' is a method of the JDK class \
+                     '{}', and is to be listed under that",
+                    method.class_name()
+                )));
+            }
             Some(method) if method.is_native() => {}
             _ if RELEASE_SPECIFIC_NATIVES.contains(&(*class_name, *method_name)) => {}
             Some(_) => {
