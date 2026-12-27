@@ -2,6 +2,7 @@ use crate::vm::error::Error;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::module_helper::BASE_MODULE;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use crate::vm::Result;
 
@@ -33,7 +34,7 @@ pub(crate) fn define_module0(
             Ok::<_, Error>(())
         })?;
 
-        if module_str == "java.base" {
+        if module_str == BASE_MODULE {
             // patch all previously loaded java.base module Class<?>-es
             let modules = with_method_area(|a| a.modules());
             let base_classes_to_patch = modules.base_classes_to_patch();

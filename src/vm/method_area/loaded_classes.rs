@@ -4,13 +4,13 @@ use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::module_helper::BASE_MODULE;
 use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
 use crate::vm::UNNAMED_MODULE_REF;
 use dashmap::DashMap;
 use derive_new::new;
 use indexmap::IndexSet;
 use jdescriptor::TypeDescriptor;
-use std::ops::DerefMut;
 use std::sync::atomic::{AtomicI8, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tracing::trace;
@@ -285,7 +285,7 @@ impl LoadedClasses {
                 let modules = a.modules();
                 let registry = modules.registry();
                 let module_ref = registry.get(package).map(|got| *got.value()).unwrap_or(0);
-                let patch = package == "java.base" && module_ref == 0;
+                let patch = package == BASE_MODULE && module_ref == 0;
                 Ok::<_, Error>((module_ref, patch))
             } else {
                 // Set unnamed module
@@ -297,19 +297,19 @@ impl LoadedClasses {
 
         let class_instance_id = HEAP.create_instance(class_instance);
 
-        with_method_area(|method_area| {
-            if patch {
-                let modules = method_area.modules();
-                let base_classes_to_patch = modules.base_classes_to_patch();
-                let mut guard = base_classes_to_patch.lock();
-                if let Some(to_patch) = guard.deref_mut() {
-                    to_patch.insert(class_instance_id);
-                } else {
-                    return Err(Error::new_execution("Patching has already been performed"));
-                }
+        if patch {
+            // The class waits for its module to be defined. If another thread defined it since
+            // this one found none, the classes that waited have their module already, and this
+            // one gets it here.
+            let defined_meanwhile = with_method_area(|method_area| {
+                method_area
+                    .modules()
+                    .wait_for_base_module(class_instance_id)
+            })?;
+            if let Some(module_ref) = defined_meanwhile {
+                HEAP.set_object_field_value(class_instance_id, CLASS, "module", vec![module_ref])?;
             }
-            Ok::<_, Error>(())
-        })?;
+        }
 
         klass.inject_mirror_clazz_ref(class_instance_id)
     }
