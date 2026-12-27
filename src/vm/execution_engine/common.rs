@@ -16,6 +16,7 @@ use jdescriptor::TypeDescriptor;
 /// # Errors
 /// Returns an execution error with the message "No stack frame"
 /// if the `StackFrames` collection is empty.
+#[inline(always)]
 pub(crate) fn last_frame_mut(stack_frames: &mut StackFrames) -> Result<&mut StackFrame> {
     stack_frames
         .last_mut()
@@ -33,6 +34,7 @@ pub(crate) fn last_frame_mut(stack_frames: &mut StackFrames) -> Result<&mut Stac
 ///
 /// # Errors
 /// Propagates the error from `last_frame_mut` if the `StackFrames` collection is empty.
+#[inline(always)]
 pub(crate) fn store_ex_pc(stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     stack_frame.store_ex_pc();

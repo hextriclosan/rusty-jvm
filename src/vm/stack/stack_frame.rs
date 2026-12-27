@@ -232,14 +232,17 @@ impl StackFrames {
         self.frames.iter()
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
 
+    #[inline(always)]
     pub fn last(&self) -> Option<&StackFrame> {
         self.frames.last()
     }
 
+    #[inline(always)]
     pub fn last_mut(&mut self) -> Option<&mut StackFrame> {
         self.frames.last_mut()
     }
@@ -350,6 +353,7 @@ impl StackFrames {
     /// every exit, a return as much as an exception unwinding through it (JVMS §2.11.10). A
     /// monitor the method body already gave up itself (through JNI `MonitorExit`, say) is left
     /// alone, as HotSpot leaves it.
+    #[inline(always)]
     fn pop(&mut self) -> bool {
         let Some(mut frame) = self.frames.pop() else {
             return false;
@@ -450,6 +454,7 @@ impl StackFrame {
         }
     }
 
+    #[inline(always)]
     fn locals(&self) -> &[Slot] {
         &self.slots[..self.locals]
     }
@@ -458,11 +463,16 @@ impl StackFrame {
         &self.slots[self.locals..self.top]
     }
 
+    // From here on, what the handlers of the instructions read and write of a frame is forced
+    // inline: each is a load or a store with a check, and a call of it costs more than what it
+    // does.
+    #[inline(always)]
     pub fn pc(&self) -> usize {
         self.pc
     }
 
     /// Start pc of the instruction currently being dispatched. See the `bci` field.
+    #[inline(always)]
     pub fn bci(&self) -> usize {
         self.bci
     }
@@ -470,20 +480,24 @@ impl StackFrame {
     /// Records the start pc of the instruction about to be dispatched. Called by the interpreter
     /// loop before the opcode's operands are read, and before it polls: whoever lists the roots
     /// of the frame goes by the instruction it is at ([`Self::ref_slots`]).
+    #[inline(always)]
     pub fn set_bci(&mut self, bci: usize) {
         self.bci = bci;
     }
 
     /// The name of the class whose code the frame runs. It is the method's, and so there for
     /// whoever goes on to change the frames while it has the name.
+    #[inline(always)]
     pub fn current_class_name(&self) -> &'static str {
         &self.method.class_name
     }
 
+    #[inline(always)]
     pub fn get_bytecode_byte(&self) -> u8 {
         self.bytecode[self.pc]
     }
 
+    #[inline(always)]
     pub fn get_two_bytes_ahead(&self) -> i16 {
         let branchbyte1 = self.bytecode[self.pc + 1] as u16;
         let branchbyte2 = self.bytecode[self.pc + 2] as u16;
@@ -491,6 +505,7 @@ impl StackFrame {
         ((branchbyte1 << 8) | branchbyte2) as i16
     }
 
+    #[inline(always)]
     pub fn get_four_bytes_ahead(&self) -> i32 {
         let byte1 = self.bytecode[self.pc + 1] as u32;
         let byte2 = self.bytecode[self.pc + 2] as u32;
@@ -500,11 +515,13 @@ impl StackFrame {
         ((byte1 << 24) | (byte2 << 16) | (byte3 << 8) | byte4) as i32
     }
 
+    #[inline(always)]
     pub fn extract_one_byte(&mut self) -> u8 {
         self.incr_pc();
         self.get_bytecode_byte()
     }
 
+    #[inline(always)]
     pub fn extract_two_bytes(&mut self) -> i16 {
         let high = self.extract_one_byte() as i16;
         let low = self.extract_one_byte() as i16;
@@ -512,6 +529,7 @@ impl StackFrame {
         (high << 8) | (low)
     }
 
+    #[inline(always)]
     pub fn extract_four_bytes(&mut self) -> i32 {
         let byte1 = self.extract_one_byte() as u32;
         let byte2 = self.extract_one_byte() as u32;
@@ -521,6 +539,7 @@ impl StackFrame {
         ((byte1 << 24) | (byte2 << 16) | (byte3 << 8) | byte4) as i32
     }
 
+    #[inline(always)]
     pub fn incr_pc(&mut self) {
         self.advance_pc(1)
     }
@@ -531,6 +550,7 @@ impl StackFrame {
         }
     }
 
+    #[inline(always)]
     pub fn advance_pc(&mut self, offset: i16) {
         if offset >= 0 {
             self.pc += offset as usize;
@@ -539,6 +559,7 @@ impl StackFrame {
         }
     }
 
+    #[inline(always)]
     pub fn advance_pc_wide(&mut self, offset: i32) {
         if offset >= 0 {
             self.pc += offset as usize;
@@ -547,16 +568,19 @@ impl StackFrame {
         }
     }
 
+    #[inline(always)]
     pub fn set_pc(&mut self, pc: i16) {
         self.pc = pc as usize;
     }
 
     /// Stores the current program counter (PC) in the exception PC (ex_pc) field.
+    #[inline(always)]
     pub fn store_ex_pc(&mut self) {
         self.ex_pc = Some(self.pc);
     }
 
     /// Resets the exception program counter (ex_pc) to None.
+    #[inline(always)]
     pub fn reset_ex_pc(&mut self) {
         self.ex_pc = None;
     }
@@ -602,23 +626,34 @@ impl StackFrame {
         self.top = self.locals;
     }
 
+    #[inline(always)]
     pub fn push<T: StackValue>(&mut self, stack_value: T) -> Result<()> {
-        stack_value
-            .push_onto(self)
-            .map_err(|e| Error::new_execution(&format!("Reason: {e}; Current Frame: {self}")))
+        match stack_value.push_onto(self) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.push_failed(e)),
+        }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn push_failed(&self, e: Error) -> Error {
+        Error::new_execution(&format!("Reason: {e}; Current Frame: {self}"))
+    }
+
+    #[inline(always)]
     pub fn pop<T: StackValue>(&mut self) -> T {
         T::pop_from(self)
     }
 
     /// Pushes non-reference bits, leaving the slot untagged so a root scan skips it.
+    #[inline(always)]
     pub(crate) fn push_raw(&mut self, val: i32) -> Result<()> {
         self.push_slot(Slot::Value(val))
     }
 
     /// Pops a slot's raw bits, discarding its tag. Popping never needs the tag: the opcode already
     /// knows what it asked for, and the value leaves the frame either way.
+    #[inline(always)]
     pub(crate) fn pop_raw(&mut self) -> i32 {
         self.pop_slot().value()
     }
@@ -630,49 +665,62 @@ impl StackFrame {
     /// `Slot`'s impl and adds the failing frame to the error. Opcodes that relocate values whose
     /// type they do not know (`dup`, `swap`, ...) push a `Slot` for exactly that reason — going
     /// through `push_raw` would strip the reference tag off every value they touch.
+    #[inline(always)]
     pub(crate) fn push_slot(&mut self, slot: Slot) -> Result<()> {
-        let place = self
-            .slots
-            .get_mut(self.top)
-            .ok_or_else(|| Error::new_execution("Exceeded max stack size"))?;
+        let Some(place) = self.slots.get_mut(self.top) else {
+            return Err(Self::no_room());
+        };
         *place = slot;
         self.top += 1;
         Ok(())
     }
 
+    #[cold]
+    #[inline(never)]
+    fn no_room() -> Error {
+        Error::new_execution("Exceeded max stack size")
+    }
+
     /// Pops a slot with its tag intact; the counterpart of [`Self::push_slot`], and likewise
     /// reached through [`Self::pop`] rather than called directly.
+    #[inline(always)]
     pub(crate) fn pop_slot(&mut self) -> Slot {
         assert!(self.top > self.locals, "Empty stack");
         self.top -= 1;
         self.slots[self.top]
     }
 
+    #[inline(always)]
     pub fn set_local<T: StackValue>(&mut self, index: usize, stack_value: T) {
         stack_value.set(index, self);
     }
 
+    #[inline(always)]
     pub fn get_local<T: StackValue>(&mut self, index: usize) -> T {
         T::get(index, self)
     }
 
     /// Stores non-reference bits in a local. See [`Self::push_raw`].
+    #[inline(always)]
     pub fn set_local_raw(&mut self, index: usize, val: i32) {
         self.set_local_slot(index, Slot::Value(val));
     }
 
+    #[inline(always)]
     pub fn get_local_raw(&self, index: usize) -> i32 {
         self.get_local_slot(index).value()
     }
 
     /// Stores a local with its tag intact; the locals counterpart of [`Self::push_slot`], reached
     /// through [`Self::set_local`].
+    #[inline(always)]
     pub(crate) fn set_local_slot(&mut self, index: usize, slot: Slot) {
         self.slots[..self.locals][index] = slot;
     }
 
     /// Reads a local with its tag intact; the counterpart of [`Self::set_local_slot`], reached
     /// through [`Self::get_local`].
+    #[inline(always)]
     pub(crate) fn get_local_slot(&self, index: usize) -> Slot {
         *self.locals().get(index).expect("No value at index")
     }

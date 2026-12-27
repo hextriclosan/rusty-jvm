@@ -57,6 +57,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     Ok(())
 }
 
+#[inline(always)]
 fn handle_pos_and_store<T: StackValue + Display + Copy>(
     stack_frame: &mut StackFrame,
     name_starts: &str,
@@ -65,6 +66,7 @@ fn handle_pos_and_store<T: StackValue + Display + Copy>(
     handle_store::<T, _>(stack_frame, pos, name_starts);
 }
 
+#[inline(always)]
 pub(crate) fn handle_store<T: StackValue + Display + Copy, POS: Display + Copy>(
     stack_frame: &mut StackFrame,
     pos: POS,

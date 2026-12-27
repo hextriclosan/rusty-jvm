@@ -12,6 +12,8 @@ use crate::vm::stack::stack_value::StackValue;
 use std::fmt::Display;
 use tracing::trace;
 
+// Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
+#[inline(always)]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     match code {
         ILOAD => handle_pos_and_load::<i32>(last_frame_mut(stack_frames)?, "ILOAD "),
@@ -48,6 +50,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     }
 }
 
+#[inline(always)]
 fn handle_pos_and_load<T: StackValue + Display + Copy>(
     stack_frame: &mut StackFrame,
     name_starts: &str,
@@ -56,6 +59,7 @@ fn handle_pos_and_load<T: StackValue + Display + Copy>(
     handle_load::<T, _>(stack_frame, pos, name_starts)
 }
 
+#[inline(always)]
 pub(crate) fn handle_load<T: StackValue + Display + Copy, POS: Display + Copy>(
     stack_frame: &mut StackFrame,
     pos: POS,

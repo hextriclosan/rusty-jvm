@@ -8,6 +8,8 @@ use crate::vm::stack::stack_value::StackValue;
 use std::fmt::Display;
 use tracing::trace;
 
+// Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
+#[inline(always)]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
@@ -53,6 +55,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     }
 }
 
+#[inline(always)]
 fn push_constant<T: StackValue>(stack_frame: &mut StackFrame, value: T, name: &str) -> Result<()> {
     stack_frame.push(value)?;
     stack_frame.incr_pc();
@@ -60,6 +63,7 @@ fn push_constant<T: StackValue>(stack_frame: &mut StackFrame, value: T, name: &s
     Ok(())
 }
 
+#[inline(always)]
 fn handle_push<T: StackValue + Display + Copy>(
     stack_frame: &mut StackFrame,
     extractor: impl FnOnce(&mut StackFrame) -> T,

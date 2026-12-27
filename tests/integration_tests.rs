@@ -4250,6 +4250,66 @@ Triple 6: 18
 }
 
 #[test]
+fn should_trace_an_instruction_in_the_span_of_its_class_and_line() {
+    // With the instructions traced, the interpreter makes a span for each of them, of the class
+    // and the line it is on, and what the instruction logs is in that span. The span is made only
+    // when somebody traces: here the loop, for the spans, and the conversions, for one
+    // instruction to look for among few.
+    let envs = HashMap::from([(
+        "RUST_LOG".to_string(),
+        "rusty_jvm::vm::execution_engine::engine=trace,\
+         rusty_jvm::vm::execution_engine::ops_conversion_processor=trace"
+            .to_string(),
+    )]);
+    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
+    let lines: Vec<&str> = output.lines().collect();
+
+    assert!(
+        lines.contains(&"TRACE {samples/tracing/InstructionTraceExample:10}: I2L -> 7->7"),
+        "the conversion of line 10 is not traced in its span"
+    );
+    // the program runs as it does untraced
+    assert!(lines.contains(&"7"), "the program did not print its number");
+    // The span is left with its instruction. One that outlived it would be around the spans of
+    // the instructions after it, and they would be traced in both.
+    let in_the_span_of_line_10: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.contains("{samples/tracing/InstructionTraceExample:10}"))
+        .collect();
+    assert_eq!(
+        in_the_span_of_line_10.len(),
+        1,
+        "{in_the_span_of_line_10:?}"
+    );
+    // and the instructions println runs are traced, each in a span of its own class
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("TRACE {java/io/PrintStream:")
+                || line.starts_with("TRACE {java/lang/Long:")
+                || line.starts_with("TRACE {java/lang/String")),
+        "nothing println runs is traced"
+    );
+}
+
+#[test]
+fn should_trace_an_instruction_without_a_span_when_the_loop_is_not_traced() {
+    // only the conversions are traced: nobody asks for the spans, and none is made
+    let envs = HashMap::from([(
+        "RUST_LOG".to_string(),
+        "rusty_jvm::vm::execution_engine::ops_conversion_processor=trace".to_string(),
+    )]);
+    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
+    let lines: Vec<&str> = output.lines().collect();
+
+    assert!(
+        lines.contains(&"TRACE I2L -> 7->7"),
+        "the conversion is not traced bare"
+    );
+    assert!(lines.contains(&"7"), "the program did not print its number");
+}
+
+#[test]
 fn should_support_regex() {
     assert_success(
         "samples.regex.regexexample.RegexExample",

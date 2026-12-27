@@ -16,6 +16,8 @@ use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrames;
 use tracing::trace;
 
+// Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
+#[inline(always)]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
