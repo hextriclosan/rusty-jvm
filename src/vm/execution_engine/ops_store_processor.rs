@@ -15,7 +15,7 @@ use tracing::trace;
 // Made part of the interpreter's loop, which calls it for every instruction of its family. Left
 // to itself the compiler does that too, until something else in the crate changes size: then a
 // loop with no other change in it runs a twentieth slower.
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     match code {
         ISTORE => handle_pos_and_store::<i32>(last_frame_mut(stack_frames)?, "ISTORE "),
@@ -57,7 +57,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 fn handle_pos_and_store<T: StackValue + Display + Copy>(
     stack_frame: &mut StackFrame,
     name_starts: &str,
@@ -66,7 +66,7 @@ fn handle_pos_and_store<T: StackValue + Display + Copy>(
     handle_store::<T, _>(stack_frame, pos, name_starts);
 }
 
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn handle_store<T: StackValue + Display + Copy, POS: Display + Copy>(
     stack_frame: &mut StackFrame,
     pos: POS,

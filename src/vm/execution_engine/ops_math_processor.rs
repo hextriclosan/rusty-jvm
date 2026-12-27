@@ -12,7 +12,7 @@ use tracing::trace;
 const DIVISION_BY_ZERO: &str = "/ by zero";
 
 // Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
@@ -88,7 +88,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 fn unary_operation<T: StackValue + Copy + Display>(
     stack_frame: &mut StackFrame,
     op: impl Fn(T) -> T,
@@ -103,7 +103,7 @@ fn unary_operation<T: StackValue + Copy + Display>(
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 fn binary_operation<T1: StackValue + Copy + Display, T2: StackValue + Copy + Display>(
     stack_frame: &mut StackFrame,
     op: impl Fn(T1, T2) -> T1,
@@ -124,7 +124,7 @@ fn binary_operation<T1: StackValue + Copy + Display, T2: StackValue + Copy + Dis
 /// exception handler. The one case that overflows, the most negative value divided by `-1`, must
 /// not throw: the quotient wraps to the dividend and the remainder to zero, which is exactly what
 /// `wrapping_div` and `wrapping_rem` compute, so `op` is expected to be one of them.
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 fn integral_division<T: StackValue + Copy + Display + Zero>(
     stack_frames: &mut StackFrames,
     op: impl Fn(T, T) -> T,
@@ -145,7 +145,7 @@ fn integral_division<T: StackValue + Copy + Display + Zero>(
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn increment<I, V>(
     stack_frame: &mut StackFrame,
     index_extractor: impl Fn(&mut StackFrame) -> I,
