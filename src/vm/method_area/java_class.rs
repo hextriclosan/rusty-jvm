@@ -3,6 +3,7 @@ use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::gc::finalization;
 use crate::vm::heap::layout::{Kind, Layout, WORD_BYTES};
 use crate::vm::heap::object_size;
+use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
 use crate::vm::method_area::field_refs::FieldRefs;
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
@@ -94,15 +95,21 @@ pub(crate) struct JavaClass {
     mirror_clazz_ref: OnceLock<i32>,
 }
 
-/// What the instructions of one class were found to mean: the fields they read and write, and
-/// the methods they call. The frames of the class have it at hand.
+/// What the instructions of one class were found to mean: the fields they read and write, the
+/// methods they call, and the classes they make instances of and cast to. The frames of the
+/// class have it at hand.
 #[derive(Debug)]
 pub(crate) struct Refs {
     fields: FieldRefs,
     methods: MethodRefs,
+    classes: ClassRefs,
 }
 
 impl Refs {
+    pub(crate) fn classes(&self) -> &ClassRefs {
+        &self.classes
+    }
+
     pub(crate) fn fields(&self) -> &FieldRefs {
         &self.fields
     }
@@ -616,9 +623,9 @@ impl JavaClass {
     }
 
     /// What the instructions of this class were found to mean, by the index of the constant
-    /// that names each: the fields of `getfield`, `putfield`, `getstatic` and `putstatic`, and
-    /// the methods of the `invoke` instructions. Kept for as long as the VM runs, as the class
-    /// is.
+    /// that names each: the fields of `getfield`, `putfield`, `getstatic` and `putstatic`, the
+    /// methods of the `invoke` instructions, and the classes of `new`, `checkcast` and
+    /// `instanceof`. Kept for as long as the VM runs, as the class is.
     pub(crate) fn refs(&self) -> &'static Refs {
         self.refs.get_or_init(|| {
             let constants = self.constant_pool.len();
@@ -632,9 +639,12 @@ impl JavaClass {
             let of_fields = (0..constants)
                 .filter(|index| self.constant_pool.tag_at(*index) == Some(ConstantTag::Fieldref))
                 .count();
+            let of_classes = (0..constants)
+                .filter(|index| self.constant_pool.tag_at(*index) == Some(ConstantTag::Class));
             Box::leak(Box::new(Refs {
                 fields: FieldRefs::new(constants, of_fields),
                 methods: MethodRefs::new(constants, of_methods),
+                classes: ClassRefs::new(constants, of_classes),
             }))
         })
     }

@@ -11,13 +11,14 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::heap::layout::{Field, Kind};
 use crate::vm::helper::argument_length;
+use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
-use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef, Target};
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
@@ -287,28 +288,30 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             let stack_frame = last_frame_mut(stack_frames)?;
             let class_constpool_index = stack_frame.extract_two_bytes() as u16;
 
-            let klass = CLASSES.get(current_class_name)?;
-            let constant_pool = klass.constant_pool();
-
-            let class_to_invoke_new_for = constant_pool
-                .get_class_name(class_constpool_index)
-                .ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                        "Error getting class name by index {class_constpool_index}"
-                    ))
-                })?;
-
-            StaticInit::initialize(&class_to_invoke_new_for)?;
-
-            let instance_with_default_fields = with_method_area(|method_area| {
-                method_area.create_instance_with_default_fields(&class_to_invoke_new_for)
-            })?;
+            let named = named_class(stack_frame, class_constpool_index)?;
+            let layout = match named.of_new() {
+                // kept, and so of a class that is initialized
+                Some(layout) => layout,
+                None => {
+                    let klass = CLASSES.get(named.name())?;
+                    StaticInit::initialize_java_class(&klass)?;
+                    let layout = klass.layout()?;
+                    // The initializer of the class may be what makes this instance, and another
+                    // thread that comes by the class meanwhile has to wait for it to end: the
+                    // layout is kept only when there is nothing more to wait for.
+                    if StaticInit::is_initialized(&klass) {
+                        named.keep_of_new(layout);
+                    }
+                    layout
+                }
+            };
+            let instance_with_default_fields = JavaInstance::new(layout);
 
             gc::make_room(instance_with_default_fields.size())?;
             let instanceref = HEAP.create_instance(instance_with_default_fields);
             stack_frame.push(Slot::Ref(instanceref))?;
 
-            trace!("NEW -> class={class_to_invoke_new_for}, reference={instanceref}");
+            trace!("NEW -> class={}, reference={instanceref}", named.name());
             stack_frame.incr_pc();
         }
         NEWARRAY => {
@@ -419,22 +422,11 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             };
 
             if objectref != 0 {
-                let klass = CLASSES.get(current_class_name)?;
-                let constant_pool = klass.constant_pool();
-                let class_name = constant_pool
-                    .get_class_name(class_constpool_index)
-                    .ok_or_else(|| {
-                        Error::new_constant_pool(&format!(
-                            "Error getting class name by index {class_constpool_index}"
-                        ))
-                    })?;
-
-                let instance_class_name = HEAP.get_instance_name(objectref)?;
-
-                let possible_cast = InstanceChecker::checkcast(&instance_class_name, &class_name)?;
-                if !possible_cast {
+                let named = named_class(last_frame_mut(stack_frames)?, class_constpool_index)?;
+                if !is_instance(objectref, &named)? {
                     // Thrown before moving past the instruction, so its own handler range applies
-                    throw_class_cast_exception(&instance_class_name, &class_name, stack_frames)?;
+                    let instance_class_name = HEAP.get_instance_name(objectref)?;
+                    throw_class_cast_exception(&instance_class_name, named.name(), stack_frames)?;
                     return Ok(());
                 }
             }
@@ -455,22 +447,8 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             // Unlike CHECKCAST, this consumes the reference and yields a boolean, so the result is
             // pushed untagged however the operand was tagged.
             let instance_of = if objectref != 0 {
-                let klass = CLASSES.get(current_class_name)?;
-                let constant_pool = klass.constant_pool();
-                let class_name = constant_pool
-                    .get_class_name(class_constpool_index)
-                    .ok_or_else(|| {
-                        Error::new_constant_pool(&format!(
-                            "Error getting class name by index {class_constpool_index}"
-                        ))
-                    })?;
-
-                let instance_class_name = HEAP.get_instance_name(objectref)?;
-
-                i32::from(InstanceChecker::checkcast(
-                    &instance_class_name,
-                    &class_name,
-                )?)
+                let named = named_class(stack_frame, class_constpool_index)?;
+                i32::from(is_instance(objectref, &named)?)
             } else {
                 0
             };
@@ -612,6 +590,62 @@ impl Deref for Called {
 /// run of any instruction of the class that means it ([`MethodRefs`]).
 ///
 /// [`MethodRefs`]: crate::vm::method_area::method_refs::MethodRefs
+/// The class the constant at `index` names for an instruction of `stack_frame`, with what was
+/// found for it so far: as the class of the frame keeps it, or read anew for a frame whose
+/// class keeps nothing.
+fn named_class(stack_frame: &StackFrame, index: u16) -> Result<Named> {
+    let read = || read_class_ref(stack_frame.current_class_name(), index);
+    match stack_frame.class_refs() {
+        Some(kept) => kept.get_or_read(index, read).map(Named::Kept),
+        None => read().map(Named::Read),
+    }
+}
+
+/// Reads the constant at `index` of the class `current_class_name`, which names a class, out
+/// of the pool.
+fn read_class_ref(current_class_name: &str, index: u16) -> Result<ClassRef> {
+    let klass = CLASSES.get(current_class_name)?;
+    let name = klass.constant_pool().get_class_name(index).ok_or_else(|| {
+        Error::new_constant_pool(&format!("Error getting class name by index {index}"))
+    })?;
+    Ok(ClassRef::new(name))
+}
+
+/// Whether the object `objectref`, which is not null, is one of the class `named`, as
+/// `checkcast` and `instanceof` ask (JVMS §6.5). The class of the object tells: what it tells
+/// is found by the names of the two classes once, and kept with the constant.
+fn is_instance(objectref: i32, named: &ClassRef) -> Result<bool> {
+    let of_object = HEAP
+        .class_key(objectref)
+        .ok_or_else(|| Error::new_execution(&format!("no object with reference {objectref}")))?;
+    if let Some(is) = named.is_instance(of_object) {
+        return Ok(is);
+    }
+    let instance_class_name = HEAP.get_instance_name(objectref)?;
+    let is = InstanceChecker::checkcast(&instance_class_name, named.name())?;
+    named.keep_is_instance(of_object, is);
+    Ok(is)
+}
+
+/// The class a constant names, with what was found for it.
+enum Named {
+    /// As the class of the frame keeps it.
+    Kept(&'static ClassRef),
+    /// Read for this one instruction.
+    Read(ClassRef),
+}
+
+impl Deref for Named {
+    type Target = ClassRef;
+
+    fn deref(&self) -> &ClassRef {
+        match self {
+            Named::Kept(kept) => kept,
+            Named::Read(read) => read,
+        }
+    }
+}
+
 fn called_method<F>(stack_frame: &StackFrame, index: u16, cpool_getter: F) -> Result<Called>
 where
     F: Fn(&ConstantPool, u16) -> Option<(String, String, String)>,
