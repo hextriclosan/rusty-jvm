@@ -9,7 +9,7 @@ use std::fmt::Display;
 use tracing::trace;
 
 // Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
-#[inline(always)]
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<Vec<i32>> {
     let mut last_value = vec![];
     match code {

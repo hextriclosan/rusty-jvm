@@ -14,6 +14,13 @@ fn main() -> anyhow::Result<()> {
         .file("src/vm/jni/variadic.c")
         .compile("jni_variadic");
 
+    // Whether the build is optimized, for what is forced inline only then: see the loop of
+    // `Engine::interpret`.
+    println!("cargo:rustc-check-cfg=cfg(optimized)");
+    if env::var("OPT_LEVEL").is_ok_and(|level| level != "0") {
+        println!("cargo:rustc-cfg=optimized");
+    }
+
     let manifest_dir = env::var("CARGO_MANIFEST_DIR")?;
     let target_dir = env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into());
     let target = env::var("TARGET")?;

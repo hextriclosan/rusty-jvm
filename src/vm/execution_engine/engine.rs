@@ -158,6 +158,11 @@ impl Engine {
             // instruction is a few loads and stores, and took four calls to get to them. The
             // references and the extended instructions stay where they are: they do much more
             // than a call costs. What a handler does when it fails is out of line, and cold.
+            //
+            // In a build that is not optimized the handlers are not made part of the loop: there
+            // every local of every handler would have a place of its own in the frame of this
+            // function, which is on the OS stack once for every run nested in another, and a
+            // frame of 140 KB left a reflective recursion no fifty levels of an 8 MB stack.
             let outcome = match code {
                 0u8..=20u8 => ops_constant_processor::process(code, stack_frames),
                 21u8..=53u8 => ops_load_processor::process(code, stack_frames),
@@ -207,5 +212,17 @@ impl Engine {
 
         in_flight.release();
         Ok(last_value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn should_make_the_handlers_part_of_the_loop_in_an_optimized_build_only() {
+        // `build.rs` tells the build whether it is optimized, and the handlers are forced
+        // inline by that. The profile of an optimized build is "release", and that of one that
+        // is not is "debug": the two have to agree, or a release build runs a third slower, or
+        // the frame of the loop is fifty times its size in a debug one.
+        assert_eq!(cfg!(optimized), env!("JNI_TEST_LIB_PROFILE") == "release");
     }
 }
