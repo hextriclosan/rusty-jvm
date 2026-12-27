@@ -1,0 +1,277 @@
+//! The classes the instructions of a class name, found once.
+//!
+//! `new`, `checkcast` and `instanceof` name their class by an index into the constant pool of
+//! the class they are in, where its name is. Reading the name out copies it, and what the
+//! instruction wants is then found by it: the class by its name, the layout of its instances,
+//! and for a cast the name of the class of the object, which is compared with the names of the
+//! classes above that one, each found by its name in turn. But the answer is the same every
+//! time the instruction runs:
+//!
+//! - `new` makes an instance by the one layout the class has;
+//! - `checkcast` and `instanceof` ask whether an object is one of the class, which the class
+//!   of the object tells, and an instruction is run on objects of one class, or of a few,
+//!   nearly every time.
+//!
+//! So what is read is kept here, by the index of the constant and with what was found for it,
+//! for every later run of any instruction of the class that means it. No class is ever
+//! unloaded and none comes by other classes above it, so what was found once is found for
+//! good.
+
+use crate::vm::error::{Error, Result};
+use crate::vm::heap::java_instance::ClassKey;
+use crate::vm::heap::layout::Layout;
+use once_cell::race::OnceBox;
+use parking_lot::RwLock;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// What the constants of one class that name a class were found to mean. There is one of these
+/// for each class whose code ran, and it lives as long as the VM does, as the class does.
+#[derive(Debug)]
+pub(crate) struct ClassRefs {
+    /// For each constant of the class, which of `found` is its own; [`NO_CLASS`] for one that
+    /// names no class.
+    numbers: Box<[u16]>,
+    /// What was read for each constant that names a class, once an instruction went by it.
+    found: Box<[OnceBox<ClassRef>]>,
+}
+
+/// The number of a constant that names no class. A class has fewer constants than this, so no
+/// constant that does name one comes to have it.
+const NO_CLASS: u16 = u16::MAX;
+
+impl ClassRefs {
+    /// For a class with `constants` constants, of which those at `of_classes` name a class.
+    pub(crate) fn new(constants: usize, of_classes: impl IntoIterator<Item = usize>) -> Self {
+        let mut numbers = vec![NO_CLASS; constants].into_boxed_slice();
+        let mut next = 0;
+        for index in of_classes {
+            if let Some(number) = numbers.get_mut(index).filter(|_| next < NO_CLASS) {
+                *number = next;
+                next += 1;
+            }
+        }
+        Self {
+            numbers,
+            found: (0..next).map(|_| OnceBox::new()).collect(),
+        }
+    }
+
+    /// The class the constant at `index` names: as it was kept, or else as `read` reads it,
+    /// which is then kept. Two threads may read it at the same time, and both read the same;
+    /// neither waits for the other.
+    pub(crate) fn get_or_read(
+        &self,
+        index: u16,
+        read: impl FnOnce() -> Result<ClassRef>,
+    ) -> Result<&ClassRef> {
+        let kept = self
+            .numbers
+            .get(usize::from(index))
+            .and_then(|number| self.found.get(usize::from(*number)));
+        match kept {
+            Some(kept) => kept.get_or_try_init(|| read().map(Box::new)),
+            // the constant names no class, and `read` says so
+            None => Err(read().err().unwrap_or_else(|| {
+                Error::new_constant_pool(&format!("The constant at index {index} names no class"))
+            })),
+        }
+    }
+}
+
+/// How many classes of objects a constant keeps the answer of a cast for at hand. Nearly every
+/// instruction is run on objects of one class or of two; the classes after these are kept too,
+/// a lock and a hash away.
+const FIRST_CLASSES: usize = 2;
+
+/// A constant that names a class, read out of the pool, and what was found for it so far.
+#[derive(Debug)]
+pub(crate) struct ClassRef {
+    /// The class the constant names.
+    name: Box<str>,
+    /// What `new` makes an instance by, kept once the class is initialized: from then on there
+    /// is nothing left to do before the instance is made.
+    of_new: OnceLock<&'static Layout>,
+    /// Whether an object is one of the class, as `checkcast` and `instanceof` ask, by the class
+    /// of the object: for the first classes of objects they were run on, in the order they
+    /// came.
+    of_first_classes: [OnceLock<(ClassKey, bool)>; FIRST_CLASSES],
+    /// The same for the classes that came after. Made for the first of them: few constants are
+    /// asked by of objects of so many classes.
+    of_later_classes: OnceBox<RwLock<HashMap<ClassKey, bool>>>,
+}
+
+impl ClassRef {
+    /// The constant that names the class `name`.
+    pub(crate) fn new(name: String) -> Self {
+        Self {
+            name: name.into_boxed_str(),
+            of_new: OnceLock::new(),
+            of_first_classes: Default::default(),
+            of_later_classes: OnceBox::new(),
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What `new` makes an instance of the class by, if it was kept.
+    pub(crate) fn of_new(&self) -> Option<&'static Layout> {
+        self.of_new.get().copied()
+    }
+
+    /// Keeps `layout` as what `new` makes an instance of the class by. It is for the caller to
+    /// see that the class is initialized by then, since nobody looks after this.
+    pub(crate) fn keep_of_new(&self, layout: &'static Layout) {
+        self.of_new.get_or_init(|| layout);
+    }
+
+    /// Whether an object of the class `of_object` is one of the class this constant names, if
+    /// that was kept.
+    pub(crate) fn is_instance(&self, of_object: ClassKey) -> Option<bool> {
+        for kept in &self.of_first_classes {
+            // they fill from the first on, and the later classes come after the last
+            let (of, is) = kept.get()?;
+            if *of == of_object {
+                return Some(*is);
+            }
+        }
+        self.of_later_classes.get()?.read().get(&of_object).copied()
+    }
+
+    /// Keeps whether an object of the class `of_object` is one of the class this constant
+    /// names.
+    pub(crate) fn keep_is_instance(&self, of_object: ClassKey, is: bool) {
+        for kept in &self.of_first_classes {
+            let (of, _) = kept.get_or_init(|| (of_object, is));
+            if *of == of_object {
+                return;
+            }
+        }
+        self.of_later_classes
+            .get_or_init(Box::default)
+            .write()
+            .entry(of_object)
+            .or_insert(is);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::heap::layout::testing::layout;
+
+    fn class_ref() -> ClassRef {
+        ClassRef::new("Shape".to_string())
+    }
+
+    #[test]
+    fn should_keep_what_was_read_for_a_constant() {
+        let refs = ClassRefs::new(10, [3, 4, 9]);
+
+        let read = refs.get_or_read(3, || Ok(class_ref())).unwrap();
+        assert_eq!(read.name(), "Shape");
+        // it is read once: the same is given the next time, and nothing is read for it
+        let again = refs
+            .get_or_read(3, || panic!("read a second time"))
+            .unwrap();
+        assert!(std::ptr::eq(read, again));
+        // each constant has its own
+        let other = refs
+            .get_or_read(9, || Ok(ClassRef::new("Square".to_string())))
+            .unwrap();
+        assert_eq!(other.name(), "Square");
+        assert_eq!(
+            refs.get_or_read(3, || Ok(class_ref())).unwrap().name(),
+            "Shape"
+        );
+    }
+
+    #[test]
+    fn should_keep_nothing_for_a_constant_that_could_not_be_read() {
+        let refs = ClassRefs::new(10, [3]);
+
+        let failed = refs.get_or_read(3, || Err(Error::new_constant_pool("no name")));
+        assert!(failed.is_err());
+        // and it is read again the next time
+        assert_eq!(
+            refs.get_or_read(3, || Ok(class_ref())).unwrap().name(),
+            "Shape"
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_constant_that_names_no_class() {
+        let refs = ClassRefs::new(10, [3]);
+
+        // one of another kind, and one the class does not have
+        for index in [4, 10, u16::MAX] {
+            let error = refs.get_or_read(index, || Ok(class_ref())).unwrap_err();
+            assert!(
+                error.to_string().contains("names no class"),
+                "{index}: {error}"
+            );
+        }
+        // what reading it fails by is what is told of it
+        let error = refs
+            .get_or_read(4, || Err(Error::new_constant_pool("a string, not a class")))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("a string, not a class"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn should_keep_the_layout_new_makes_an_instance_by() {
+        let kept = class_ref();
+        assert!(kept.of_new().is_none());
+
+        let of_shape = layout(1, 24, &[("Shape", &[("side", "I")])]);
+        kept.keep_of_new(of_shape);
+        assert!(std::ptr::eq(kept.of_new().unwrap(), of_shape));
+        // what was kept first stays
+        kept.keep_of_new(layout(2, 16, &[("Other", &[])]));
+        assert!(std::ptr::eq(kept.of_new().unwrap(), of_shape));
+    }
+
+    #[test]
+    fn should_keep_whether_an_object_is_one_of_the_class_by_the_class_of_the_object() {
+        let kept = class_ref();
+        let square = ClassKey::Instance(7);
+        let text = ClassKey::Instance(8);
+        assert_eq!(kept.is_instance(square), None);
+
+        kept.keep_is_instance(square, true);
+        assert_eq!(kept.is_instance(square), Some(true));
+        assert_eq!(kept.is_instance(text), None);
+
+        kept.keep_is_instance(text, false);
+        assert_eq!(kept.is_instance(text), Some(false));
+        assert_eq!(kept.is_instance(square), Some(true));
+        // what was kept first stays
+        kept.keep_is_instance(square, false);
+        assert_eq!(kept.is_instance(square), Some(true));
+    }
+
+    #[test]
+    fn should_keep_the_answer_for_more_classes_of_objects_than_it_has_at_hand() {
+        let kept = class_ref();
+        // more classes than are kept at hand, and an array among them
+        let classes: Vec<ClassKey> = (0..2 * FIRST_CLASSES + 1)
+            .map(ClassKey::Instance)
+            .chain([ClassKey::Array(0x1000)])
+            .collect();
+
+        for (number, class) in classes.iter().enumerate() {
+            kept.keep_is_instance(*class, number % 2 == 0);
+        }
+        for (number, class) in classes.iter().enumerate() {
+            assert_eq!(kept.is_instance(*class), Some(number % 2 == 0), "{class:?}");
+        }
+        // an instance and an array are told apart, whatever number they have
+        assert_eq!(kept.is_instance(ClassKey::Array(0)), None);
+        assert_eq!(kept.is_instance(ClassKey::Instance(0x1000)), None);
+    }
+}

@@ -1,6 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::field_refs::FieldRefs;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::Refs;
@@ -414,6 +415,11 @@ impl StackFrame {
     /// Where the methods the instructions of this frame call are kept once found, if anywhere.
     pub(crate) fn method_refs(&self) -> Option<&'static MethodRefs> {
         self.method.refs.map(Refs::methods)
+    }
+
+    /// Where the classes the instructions of this frame name are kept once found, if anywhere.
+    pub(crate) fn class_refs(&self) -> Option<&'static ClassRefs> {
+        self.method.refs.map(Refs::classes)
     }
 
     /// The object this frame constructs, if it is one of the constructor of `java.lang.Object`:

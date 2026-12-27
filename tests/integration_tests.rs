@@ -4477,6 +4477,36 @@ held by a static field alone, through collections: 10180000 null
 }
 
 #[test]
+fn should_make_and_cast_by_the_class_an_instruction_found_before() {
+    // `new`, `checkcast` and `instanceof` find the class they name once and go by it after. One
+    // instruction makes two thousand instances, each with fields of its own. The class is
+    // initialized by the first instance and by no other; its initializer makes instances of it,
+    // and seven other threads that make one while it still runs wait for it to end; a class
+    // that failed to initialize fails each time an instance of it is asked for. One instruction
+    // casts, and one tests, objects of eleven classes, an enum constant, a lambda and arrays
+    // among them, two hundred times each; arrays are told by what they are arrays of; null is
+    // cast to anything and is an instance of nothing. A class is named by a cast and by a test
+    // before an instance of it is made, which does not initialize it. Eight threads make, test
+    // and cast at once. Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.namedclasses.NamedClassesExample",
+        r#"an instruction makes two thousand instances: 1999000, each with fields of its own: true
+the class is initialized by the first: [before the first, Counted initialized, after the fifth], made 5
+instances made by the initializer of their class: 1 9, and after it: 18
+instances made while their class is initialized: of 24, 24 saw what the initializer left
+an instance of a class that failed to initialize: ExceptionInInitializerError NoClassDefFoundError NoClassDefFoundError
+an instruction casts objects of eleven classes: 7600 5600, refused 3200
+the last it refused: class java.lang.Double cannot be cast to class samples.javacore.namedclasses.NamedClassesExample$Shape (java.lang.Double is in module java.base of loader 'bootstrap'; samples.javacore.namedclasses.NamedClassesExample$Shape is in unnamed module of loader 'app')
+an instruction tests objects of eleven classes: yyynnnnnynn 800 400 800
+arrays, as arrays of objects, shapes, numbers, ints and arrays: O---- O-N-- ---I- O---- O---2 OS--- O----, cast: 6, refused 1
+null is cast, and is an instance of nothing: 1000
+a class named before an instance of it is made: [refused, refused, tested and cast, found 0, Lazy initialized, made, it is one]
+eight threads making, testing and casting at once: 36090525
+"#,
+    );
+}
+
+#[test]
 fn should_call_what_an_instruction_called_before() {
     // An instruction that calls finds its method once and calls the same after. One instruction
     // calls on objects of one class, of two and of eleven, enum constants, lambdas and an
