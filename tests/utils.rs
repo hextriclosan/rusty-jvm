@@ -425,6 +425,17 @@ pub fn get_output_with_args(entry: &str, arguments: &[&str]) -> String {
     get_output_with_raw_args(&args)
 }
 
+/// What `entry` writes to its standard output with the environment variables `envs` set.
+pub fn get_output_with_envs(entry: &str, envs: HashMap<String, String>) -> String {
+    let output = get_command(&[entry], envs)
+        .output()
+        .expect("Failed to execute process");
+
+    String::from_utf8(output.stdout)
+        .expect("Failed to convert output to string")
+        .replace("\r\n", "\n") // normalize line endings for windows
+}
+
 pub fn get_output_with_raw_args(args: &[&str]) -> String {
     let output = get_command(&args, HashMap::default())
         .output()

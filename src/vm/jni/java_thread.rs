@@ -92,7 +92,7 @@ pub(crate) struct JavaThread {
     ///
     /// What this does not cover is a reference that was neither made nor returned here: one popped
     /// off an operand stack still needs a temporary root scope if Java runs while it is held.
-    in_flight: Rc<RefCell<Vec<i32>>>,
+    in_flight: Rc<InFlightObjects>,
 }
 
 thread_local! {
@@ -109,7 +109,7 @@ thread_local! {
         raising_stack_overflow: Cell::new(false),
         raising_out_of_memory: Cell::new(false),
         jni_locals: Arc::new(Mutex::new(LocalFrames::new())),
-        in_flight: Rc::new(RefCell::new(Vec::new())),
+        in_flight: Rc::default(),
     };
 }
 
@@ -181,18 +181,43 @@ impl Drop for TempRootsGuard {
 /// [`JavaThread::in_flight`]. Taken once by an interpreter loop and kept, so that forgetting them
 /// at every instruction does not have to find the thread's state again.
 pub(crate) struct InFlight {
-    held: Rc<RefCell<Vec<i32>>>,
+    held: Rc<InFlightObjects>,
     mark: usize,
 }
 
 impl InFlight {
     /// Forgets the objects noted since this was taken.
-    #[inline]
+    ///
+    /// The interpreter does this at every instruction, and nearly every time there is nothing
+    /// to forget: that case is one look at a number.
+    #[inline(always)]
     pub(crate) fn release(&self) {
-        let mut held = self.held.borrow_mut();
-        if held.len() > self.mark {
-            held.truncate(self.mark);
+        if self.held.count.get() > self.mark {
+            self.held.truncate(self.mark);
         }
+    }
+}
+
+/// The objects a thread holds in flight ([`JavaThread::hold_in_flight`]).
+#[derive(Default)]
+struct InFlightObjects {
+    objects: RefCell<Vec<i32>>,
+    /// How many there are: the length of `objects`, kept beside it for [`InFlight::release`]
+    /// to read without borrowing them.
+    count: Cell<usize>,
+}
+
+impl InFlightObjects {
+    fn push(&self, reference: i32) {
+        let mut objects = self.objects.borrow_mut();
+        objects.push(reference);
+        self.count.set(objects.len());
+    }
+
+    #[cold]
+    fn truncate(&self, count: usize) {
+        self.objects.borrow_mut().truncate(count);
+        self.count.set(count);
     }
 }
 
@@ -384,7 +409,7 @@ impl JavaThread {
     /// instruction it is working on. See the `in_flight` field.
     pub(crate) fn hold_in_flight(reference: i32) {
         if reference != 0 {
-            JAVA_THREAD.with(|t| t.in_flight.borrow_mut().push(reference));
+            JAVA_THREAD.with(|t| t.in_flight.push(reference));
         }
     }
 
@@ -393,7 +418,7 @@ impl JavaThread {
     pub(crate) fn in_flight() -> InFlight {
         JAVA_THREAD.with(|t| InFlight {
             held: Rc::clone(&t.in_flight),
-            mark: t.in_flight.borrow().len(),
+            mark: t.in_flight.count.get(),
         })
     }
 
@@ -417,7 +442,7 @@ impl JavaThread {
         let not_null = |reference: &i32| *reference != 0;
         roots.extend(Self::temp_root_refs().into_iter().filter(not_null));
         JAVA_THREAD.with(|t| {
-            roots.extend(t.in_flight.borrow().iter().filter(|r| **r != 0));
+            roots.extend(t.in_flight.objects.borrow().iter().filter(|r| **r != 0));
             roots.extend(t.exception_pending.get());
             roots.extend(t.current_thread.get());
             roots.extend(Some(t.scoped_value_cache.get()).filter(not_null));
@@ -629,5 +654,27 @@ mod in_flight_tests {
 
         outer.release();
         assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+    }
+
+    #[test]
+    fn should_forget_what_is_noted_between_one_release_and_the_next() {
+        // what the interpreter does at every instruction: a release with nothing noted since the
+        // last one, and one after some was
+        let in_flight = JavaThread::in_flight();
+        in_flight.release();
+        assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+
+        for instruction in 1..=3 {
+            JavaThread::hold_in_flight(instruction);
+            JavaThread::hold_in_flight(instruction + 10);
+            assert_eq!(
+                JavaThread::roots(JavaThread::frame_roots()),
+                vec![instruction, instruction + 10]
+            );
+            in_flight.release();
+            assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+            in_flight.release();
+            assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+        }
     }
 }

@@ -44,6 +44,8 @@ impl From<f64> for StackValueKind {
     }
 }
 
+// The four of these that move a value between a frame and an instruction are forced inline in
+// every implementation, with the accessors of the frame they call: see `StackFrame::pc`.
 pub trait StackValue {
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()>;
     fn pop_from(stack_frame: &mut StackFrame) -> Self;
@@ -60,18 +62,22 @@ pub trait StackValue {
 }
 
 impl StackValue for i32 {
+    #[inline(always)]
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()> {
         stack_frame.push_raw(*self)
     }
 
+    #[inline(always)]
     fn pop_from(stack_frame: &mut StackFrame) -> Self {
         stack_frame.pop_raw()
     }
 
+    #[inline(always)]
     fn set(&self, index: usize, stack_frame: &mut StackFrame) {
         stack_frame.set_local_raw(index, *self);
     }
 
+    #[inline(always)]
     fn get(index: usize, stack_frame: &mut StackFrame) -> Self {
         stack_frame.get_local_raw(index)
     }
@@ -100,18 +106,22 @@ impl StackValue for i32 {
 /// that produces the reference — `new`, `getfield`, `aaload`, an invoke's return value — each of
 /// which builds `Slot::Ref` explicitly, at the point where the type is actually known.
 impl StackValue for Slot {
+    #[inline(always)]
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()> {
         stack_frame.push_slot(*self)
     }
 
+    #[inline(always)]
     fn pop_from(stack_frame: &mut StackFrame) -> Self {
         stack_frame.pop_slot()
     }
 
+    #[inline(always)]
     fn set(&self, index: usize, stack_frame: &mut StackFrame) {
         stack_frame.set_local_slot(index, *self);
     }
 
+    #[inline(always)]
     fn get(index: usize, stack_frame: &mut StackFrame) -> Self {
         stack_frame.get_local_slot(index)
     }
@@ -144,6 +154,7 @@ impl StackValue for Slot {
 }
 
 impl StackValue for i64 {
+    #[inline(always)]
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()> {
         let low = *self as i32;
         let high = (self >> 32) as i32;
@@ -152,6 +163,7 @@ impl StackValue for i64 {
         stack_frame.push_raw(high)
     }
 
+    #[inline(always)]
     fn pop_from(stack_frame: &mut StackFrame) -> Self {
         let high = stack_frame.pop_raw();
         let low = stack_frame.pop_raw();
@@ -159,6 +171,7 @@ impl StackValue for i64 {
         i32toi64(high, low)
     }
 
+    #[inline(always)]
     fn set(&self, index: usize, stack_frame: &mut StackFrame) {
         let low = *self as i32;
         let high = (*self >> 32) as i32;
@@ -167,6 +180,7 @@ impl StackValue for i64 {
         stack_frame.set_local_raw(index + 1, high);
     }
 
+    #[inline(always)]
     fn get(index: usize, stack_frame: &mut StackFrame) -> Self {
         let low = stack_frame.get_local_raw(index);
         let high = stack_frame.get_local_raw(index + 1);
@@ -191,19 +205,23 @@ impl StackValue for i64 {
 }
 
 impl StackValue for f32 {
+    #[inline(always)]
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()> {
         stack_frame.push(self.to_bits() as i32)
     }
 
+    #[inline(always)]
     fn pop_from(stack_frame: &mut StackFrame) -> Self {
         let value: i32 = stack_frame.pop();
         f32::from_bits(value as u32)
     }
 
+    #[inline(always)]
     fn set(&self, index: usize, stack_frame: &mut StackFrame) {
         stack_frame.set_local(index, self.to_bits() as i32);
     }
 
+    #[inline(always)]
     fn get(index: usize, stack_frame: &mut StackFrame) -> Self {
         let value: i32 = stack_frame.get_local(index);
         f32::from_bits(value as u32)
@@ -224,19 +242,23 @@ impl StackValue for f32 {
 }
 
 impl StackValue for f64 {
+    #[inline(always)]
     fn push_onto(&self, stack_frame: &mut StackFrame) -> Result<()> {
         stack_frame.push(self.to_bits() as i64)
     }
 
+    #[inline(always)]
     fn pop_from(stack_frame: &mut StackFrame) -> Self {
         let value: i64 = stack_frame.pop();
         f64::from_bits(value as u64)
     }
 
+    #[inline(always)]
     fn set(&self, index: usize, stack_frame: &mut StackFrame) {
         stack_frame.set_local(index, self.to_bits() as i64);
     }
 
+    #[inline(always)]
     fn get(index: usize, stack_frame: &mut StackFrame) -> Self {
         let value: i64 = stack_frame.get_local(index);
         f64::from_bits(value as u64)

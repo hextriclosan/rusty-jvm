@@ -5,6 +5,8 @@ use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
 use tracing::trace;
 
+// Made part of the interpreter's loop, as the handlers it calls are: see `Engine::interpret`.
+#[inline(always)]
 pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     let stack_frame = last_frame_mut(stack_frames)?;
     match code {
@@ -90,6 +92,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     Ok(())
 }
 
+#[inline(always)]
 fn branch2args(op: impl Fn(i32, i32) -> bool, stack_frame: &mut StackFrame, op_code: &str) {
     let value2 = stack_frame.pop();
     let value1 = stack_frame.pop();
@@ -99,6 +102,7 @@ fn branch2args(op: impl Fn(i32, i32) -> bool, stack_frame: &mut StackFrame, op_c
     trace!("{op_code} -> value1={value1}, value2={value2}, offset={offset}");
 }
 
+#[inline(always)]
 pub(crate) fn branch1arg(op: impl Fn(i32) -> bool, stack_frame: &mut StackFrame, op_code: &str) {
     let value = stack_frame.pop();
     let offset = stack_frame.get_two_bytes_ahead();
@@ -107,6 +111,7 @@ pub(crate) fn branch1arg(op: impl Fn(i32) -> bool, stack_frame: &mut StackFrame,
     trace!("{op_code} -> value={value}, offset={offset}");
 }
 
+#[inline(always)]
 fn perform_comparison<T: StackValue + std::fmt::Display + Copy, F, G>(
     stack_frame: &mut StackFrame,
     handle_special: F,
@@ -132,6 +137,7 @@ where
     Ok(())
 }
 
+#[inline(always)]
 fn ordering_to_i32(ordering: Option<std::cmp::Ordering>) -> i32 {
     match ordering {
         Some(std::cmp::Ordering::Less) => -1,
@@ -141,6 +147,7 @@ fn ordering_to_i32(ordering: Option<std::cmp::Ordering>) -> i32 {
     }
 }
 
+#[inline(always)]
 fn handle_nan<T: num_traits::float::Float>(a: T, b: T, nan_result: i32) -> Option<i32> {
     if a.is_nan() || b.is_nan() {
         Some(nan_result)

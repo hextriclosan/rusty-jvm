@@ -87,6 +87,12 @@ impl Engine {
         );
         let mut poll_counter: u32 = 0;
         let mut last_value = vec![];
+        // Whether somebody traces the instructions: asked once for the run, as the answer is
+        // settled when the VM starts. The span of an instruction is made only then, and is kept
+        // out here: made and dropped in the loop, it would be looked at by every instruction to
+        // find that there is nothing to drop.
+        let tracing = tracing::enabled!(Level::TRACE);
+        let mut span = None;
         // What VM code makes while it handles an instruction is held for it until the instruction
         // is done: from the next one on, whatever is still needed is in a frame.
         let in_flight = JavaThread::in_flight();
@@ -123,27 +129,35 @@ impl Engine {
             // itself at the earlier call, and so at the wrong handler and line.
             //
             // Nothing here is made for an instruction that it may not need: this runs for every
-            // one of them. The error is made only if there is no frame, and the class and the
-            // line of the span are looked up only if somebody traces at its level, which is
-            // when a span works out what it is given.
-            let (code, span) = {
+            // one of them. The error is made only if there is no frame, and the span, with the
+            // class and the line it is given, only if somebody traces at its level.
+            let code = {
                 let frame = stack_frames
                     .last_mut()
                     .ok_or_else(|| Error::new_execution("Error getting stack frame"))?;
                 let pc = frame.pc();
                 frame.set_bci(pc);
                 frame.reset_ex_pc();
-                let span = span!(
-                    Level::TRACE,
-                    "",
-                    "{}:{}",
-                    frame.current_class_name(),
-                    StackFramesUtil::extract_line_number(frame.line_numbers(), pc)
-                );
-                (frame.get_bytecode_byte(), span)
+                if tracing {
+                    span = Some(
+                        span!(
+                            Level::TRACE,
+                            "",
+                            "{}:{}",
+                            frame.current_class_name(),
+                            StackFramesUtil::extract_line_number(frame.line_numbers(), pc)
+                        )
+                        .entered(),
+                    );
+                }
+                frame.get_bytecode_byte()
             };
-            let _entered = span.enter();
 
+            // The handlers of all families but two are part of this loop, down to what they
+            // read and write of the frame: each is forced inline, as is what it calls. A simple
+            // instruction is a few loads and stores, and took four calls to get to them. The
+            // references and the extended instructions stay where they are: they do much more
+            // than a call costs. What a handler does when it fails is out of line, and cold.
             let outcome = match code {
                 0u8..=20u8 => ops_constant_processor::process(code, stack_frames),
                 21u8..=53u8 => ops_load_processor::process(code, stack_frames),
@@ -184,6 +198,10 @@ impl Engine {
                     return Err(error);
                 }
                 throw_exception_with_ref(throwable_ref, stack_frames)?;
+            }
+            // the span is left with its instruction, before anything of the next one is done
+            if tracing {
+                drop(span.take());
             }
         }
 
