@@ -98,10 +98,18 @@ public class FileOperations {
         print("delete a link to a directory", new File(base, "linked").delete());
         print("isDirectory of the link target", new File(base, "a").isDirectory());
 
-        // getSpace0
+        // getSpace0. The free space and the usable space are read at two moments, and other
+        // programs write to the disk and delete from it in between: space freed after the one
+        // was read makes the other the larger. So the two are read until they are as they have
+        // to be, a hundred times at most, which a disk that only changes gets to and a VM that
+        // tells them wrong does not.
         long total = base.getTotalSpace();
-        long free = base.getFreeSpace();
-        long usable = base.getUsableSpace();
+        long free = 0;
+        long usable = 0;
+        for (int attempt = 0; attempt < 100 && !(0 < usable && usable <= free); attempt++) {
+            free = base.getFreeSpace();
+            usable = base.getUsableSpace();
+        }
         print("getTotalSpace", total);
         print("getFreeSpace within getTotalSpace", 0 < free && free <= total);
         print("getUsableSpace within getFreeSpace", 0 < usable && usable <= free);
