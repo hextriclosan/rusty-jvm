@@ -585,6 +585,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 
 #[test]
+fn should_tell_a_time_after_the_start_of_the_vm_the_first_time_it_is_asked() {
+    // `System.nanoTime()` counts from when the VM started, and so tells a time above zero from
+    // its first call on. Counted from that call, it told zero where the clock had not ticked
+    // between two readings of it, which that of Windows, of a hundred nanoseconds a tick, may
+    // not have.
+    assert_success(
+        "samples.system.nanotime.NanoTimeFirstCallExample",
+        "the first time told is after the start of the VM: true, and the next is not before it: true\n",
+    );
+}
+
+#[test]
 fn should_support_native_call_on_system_current_time() {
     let start = SystemTime::now();
     let since_the_epoch = start

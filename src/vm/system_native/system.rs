@@ -33,8 +33,21 @@ pub(crate) fn current_time_millis() -> Result<i64> {
     Ok(epoch_millis(SystemTime::now()))
 }
 
-/// Fixed origin of [`nano_time`], shared by all threads of the VM.
+/// Fixed origin of [`nano_time`], shared by all threads of the VM: when the VM started
+/// ([`start_nano_time`]).
 static NANO_TIME_ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Takes the origin of [`nano_time`], for the VM to do as it starts, before a program asks the
+/// time.
+///
+/// Left to the first call, the origin was the time of that call, and the call told how long it
+/// took the clock to be read twice: nothing at all where the clock had not ticked in between,
+/// as that of Windows may not have, which ticks every hundred nanoseconds. A program that
+/// takes a time of zero for no time told, as HotSpot never tells one, was then wrong once in a
+/// while.
+pub(crate) fn start_nano_time() {
+    LazyLock::force(&NANO_TIME_ORIGIN);
+}
 
 /// `java.lang.System.nanoTime()J`
 pub(crate) fn nano_time() -> Result<i64> {
@@ -272,6 +285,14 @@ pub(crate) fn register_natives() -> Result<()> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn should_count_nano_time_from_the_start_and_not_from_its_first_call() {
+        start_nano_time();
+        std::thread::sleep(Duration::from_millis(2));
+        // counted from this call, the first one, it would tell of no time at all
+        assert!(nano_time().unwrap() >= 2_000_000);
+    }
 
     #[test]
     fn epoch_millis_is_negative_before_the_epoch() {

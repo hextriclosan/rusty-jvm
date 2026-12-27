@@ -36,6 +36,7 @@ use crate::vm::properties::resolve_classpath;
 use crate::vm::properties::system_properties::init_system_properties;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
 use crate::vm::system_native::properties_provider::properties::is_bigendian;
+use crate::vm::system_native::system::start_nano_time;
 use crate::vm::validation::validate_class_name;
 use crate::Arguments;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,8 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
     JAVA_HOME
         .set(java_home.to_path_buf())
         .map_err(|e| Error::new_execution(&format!("JAVA_HOME already set: {e:?}")))?;
+    // the time `System.nanoTime()` counts from
+    start_nano_time();
     let entry_point = arguments.entry_point();
     validate_class_name(entry_point)?;
 
