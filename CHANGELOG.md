@@ -4,6 +4,7 @@
 * A call through a method handle is four to five times as fast, and joining strings with `+` takes about a third less time
 * A method called by reflection or by a method handle runs what the class of the object has for it. `Method.invoke` could run the method of the superclass in place of the one that overrides it, and failed on an abstract method; a handle of a method of an interface stopped the VM
 * `MethodHandles.Lookup.unreflect` of a method that is not static
+* A call by reflection that is made before the program uses a lambda or joins strings with `+` takes its arguments as Java does. A `Byte` given for a `long` or an `Integer` given for a `double` passed a wrong value, and a wrong argument, a wrong number of arguments or an object of another class was not refused with an `IllegalArgumentException`. Such a call also takes about a quarter less time
 
 
 # 0.7.0

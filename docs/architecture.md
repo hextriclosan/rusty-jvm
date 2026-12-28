@@ -504,12 +504,62 @@ flowchart TD
     N -- no --> C["what the class of the object<br/>has for the method:<br/>its own, an inherited one,<br/>or a default of an interface"]
 ```
 
-The native takes the method from the `Method` object by its class and its number in that
-class, unboxes the arguments the method takes as primitives, and boxes a primitive result
-with the `valueOf` of its wrapper, as the method handles of the JDK do.
-
 A handle made of a `Method` (`MethodHandles.Lookup.unreflect`) is of a member that the VM
 gives its kind by the same rule: static, as it is, of an interface, or virtual.
+
+#### What the native checks
+
+The native takes the method from the `Method` object by two of its fields: the class, and
+the number of the method in that class (`clazz` and `slot`, each a `KnownField`). Before the
+method runs, the native checks the call. The checks, their order and the words of the
+exceptions are those of the Java code of the JDK that calls by a method handle:
+
+| Order | The check | If not |
+|---|---|---|
+| 1 | a method that is not static has an object of its class | `NullPointerException` for no object, `IllegalArgumentException` `object of type A is not an instance of B` for another one |
+| 2 | there are as many arguments as parameters | `IllegalArgumentException` `wrong number of arguments: 2 expected: 1` |
+| 3 | each argument goes as the type of its parameter | `IllegalArgumentException` `argument type mismatch` |
+
+The arguments come as objects in an array. The descriptor of the method tells the type of
+each parameter:
+
+```mermaid
+flowchart TD
+    A["an argument:<br/>an object, or null"] --> P{"the parameter is of<br/>a primitive type?"}
+    P -- no --> I{"null, or an object<br/>of the type?"}
+    I -- yes --> R["the reference"]
+    I -- no --> X["argument type mismatch"]
+    P -- yes --> B{"a box of that type<br/>or of a narrower one?"}
+    B -- yes --> V["the value in the box,<br/>as the type of the parameter"]
+    B -- no --> X
+```
+
+A result of a primitive type goes back in a box of its type, a reference as it is, and the
+result of a `void` method is null.
+
+#### Boxes
+
+Eight classes of `java.lang` box a primitive value: an `Integer` holds an `int`.
+`vm/method_area/boxes.rs` knows them. The native of reflection, the conversions of a method
+handle (`asType`) and the constants of an `invokedynamic` open and make boxes with it:
+
+| | How | Found once |
+|---|---|---|
+| To open a box | a read of its field `value`; the class of the box tells the type of the value | the word of the field (`KnownField`), and the id of the class, from the first box of it |
+| To make a box | a run of the `valueOf` of the class, which gives the one box that the class keeps for a small value | the method, when its class is initialized |
+
+A value out of a box goes as a value of its own type or of a wider one (JLS §5.1.2):
+
+| A value of | Goes for |
+|---|---|
+| `boolean` | `boolean` |
+| `byte` | `byte`, `short`, `int`, `long`, `float`, `double` |
+| `char` | `char`, `int`, `long`, `float`, `double` |
+| `short` | `short`, `int`, `long`, `float`, `double` |
+| `int` | `int`, `long`, `float`, `double` |
+| `long` | `long`, `float`, `double` |
+| `float` | `float`, `double` |
+| `double` | `double` |
 
 ### 5.6 Who called: `Reflection.getCallerClass`
 
@@ -625,5 +675,24 @@ it stop the world: every thread stops and puts its roots on file, which is what 
 garbage collection starts from.
 
 See [threading.md](threading.md) for the full design.
+
+---
+
+## 8. What is not there yet
+
+- **An exception of a method that the native of reflection calls is not wrapped.** Before
+  `java.lang.invoke` is in use, `Method.invoke` and `Constructor.newInstance` throw the
+  exception of the method itself, where the reference JVM throws an
+  `InvocationTargetException` that has it as its cause.
+- **The native of reflection does not initialize a class.** A static method or a constructor
+  that it calls runs before the static initializer of its class, if nothing else initialized
+  the class.
+- **An argument that does not go, after `java.lang.invoke` is in use.** The JDK tells an
+  argument that its own code refused from an exception of the method by the modules in the
+  stack trace of the exception. The VM gives a stack trace element no module, so such a call
+  throws an `InvocationTargetException` with a `ClassCastException`, where the reference JVM
+  throws an `IllegalArgumentException`.
+- **The `IllegalArgumentException` of the native has less in it.** It has no cause, and it
+  has no words where null is given for a primitive value.
 
 [jvms-5.4.5]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.5

@@ -1284,6 +1284,62 @@ four threads, two callers: 400, failed 0
 }
 
 #[test]
+fn should_take_the_arguments_of_a_reflective_call_as_the_reference_jvm_does() {
+    // The arguments and the result of a call by reflection, before anything of
+    // java.lang.invoke is used: then the JDK calls by a native of the VM, which opens the
+    // boxes of the arguments and makes the box of the result itself. A box goes for its own
+    // primitive type and for each wider one, with the value that the wider type has for it,
+    // and for no other. An object goes for its class, for a class above it and for an
+    // interface it has, and so does an array. What does not go, a wrong number of arguments
+    // and an object that is not of the class of the method are refused in the words of the
+    // JDK, before the method runs. A constructor takes its arguments in the same way. A
+    // result comes in the box of its type, which for a small value is the box that its class
+    // keeps. Output matches the reference JVM.
+    assert_success(
+        "samples.reflection.arguments.ReflectionArgumentsExample",
+        r#"a value of each type: true -2 c -400 500000 6000000000 7.5 8.25 t
+Boolean true goes for boolean true
+Byte -5 goes for byte -5 short -5 int -5 long -5 float -5.0 double -5.0
+Character a goes for char 97 int 97 long 97 float 97.0 double 97.0
+Short -300 goes for short -300 int -300 long -300 float -300.0 double -300.0
+Integer 16777217 goes for int 16777217 long 16777217 float 1.6777216E7 double 1.6777217E7
+Long 9007199254740993 goes for long 9007199254740993 float 9.007199E15 double 9.007199254740992E15
+Float 1.25 goes for float 1.25 double 1.25
+Double 1.0E300 goes for double 1.0E300
+an Integer for a short, a Long for an int, a Double for a float: refused (argument type mismatch) refused (argument type mismatch) refused (argument type mismatch)
+a String for an int, an array for a long, nothing for a boolean: refused (argument type mismatch) refused (argument type mismatch) refused
+results: Boolean true Byte -128 Character z Short 0 Integer -2147483648 Long 9000000000000000000 Float 2.5 Double 0.3333333333333333
+a result of a narrower argument: Long 9 Double 33.0 Float 3.5 Integer -128
+no result, a String, no String: null String text null
+the box of a small result is the one that its class keeps: true true
+for an Object: text 5 null
+for a String: text! no text refused (argument type mismatch) refused (argument type mismatch)
+for a class: shape square refused (argument type mismatch) no shape
+for an interface: shape square refused (argument type mismatch)
+for a Number: 7 7 refused (argument type mismatch)
+for an array of int: 3 refused (argument type mismatch) refused (argument type mismatch) refused (argument type mismatch)
+for an array of objects: 2 2 refused (argument type mismatch) refused (argument type mismatch)
+for an array of arrays: 4 refused (argument type mismatch) refused (argument type mismatch)
+too few and too many: refused (wrong number of arguments: 0 expected: 1) refused (wrong number of arguments: 2 expected: 1) refused (wrong number of arguments: 1 expected: 0) refused (wrong number of arguments: 0 expected: 1)
+none, in an array and in no array: none none
+the count comes before the types: refused (wrong number of arguments: 2 expected: 1)
+on an object of the class and of a subclass: 13 24 24 18 shape square
+on an object of another class: refused (object of type java.lang.String is not an instance of samples.reflection.arguments.ReflectionArgumentsExample$Shape) refused (object of type java.lang.String is not an instance of samples.reflection.arguments.ReflectionArgumentsExample$Named)
+on an array: refused (object of type [Lsamples.reflection.arguments.ReflectionArgumentsExample$Shape; is not an instance of samples.reflection.arguments.ReflectionArgumentsExample$Shape)
+on no object: java.lang.NullPointerException
+on no object, when the method is made accessible: java.lang.NullPointerException
+the object comes before the arguments: refused (object of type java.lang.String is not an instance of samples.reflection.arguments.ReflectionArgumentsExample$Shape) refused (object of type java.lang.String is not an instance of samples.reflection.arguments.ReflectionArgumentsExample$Shape)
+a static method takes any object: 8 8
+a constructor: 6 113 1019 4
+with narrower arguments: 101 1 20 584
+with arguments that do not go: refused (argument type mismatch) refused (argument type mismatch) refused (argument type mismatch) refused (argument type mismatch) refused (argument type mismatch) refused
+with too few and too many: refused (wrong number of arguments: 0 expected: 1) refused (wrong number of arguments: 2 expected: 1) refused (wrong number of arguments: 1 expected: 0) refused (wrong number of arguments: 0 expected: 3)
+three hundred rounds: 115980 1.0000140846E11 60
+"#,
+    );
+}
+
+#[test]
 fn should_get_caller_class() {
     const ENTRY: &str =
         "samples.jdkinternal.reflection.getcallerclass.ReflectionGetCallerClassExample";

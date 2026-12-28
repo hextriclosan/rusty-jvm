@@ -76,12 +76,14 @@ impl KnownField {
         self.word(objectref).map(narrow)
     }
 
-    /// The `int` the field holds in the instance `objectref` refers to.
+    /// The `int` the field holds in the instance `objectref` refers to. A field of a smaller
+    /// type gives its value as an `int`, and a field of `float` its bits.
     pub(crate) fn int(&self, objectref: i32) -> Result<i32> {
         self.word(objectref).map(narrow)
     }
 
-    /// The `long` the field holds in the instance `objectref` refers to.
+    /// The `long` the field holds in the instance `objectref` refers to. A field of `double`
+    /// gives its bits.
     pub(crate) fn long(&self, objectref: i32) -> Result<i64> {
         self.word(objectref).map(|word| word as i64)
     }

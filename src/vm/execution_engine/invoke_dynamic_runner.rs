@@ -8,6 +8,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{arg_slots, clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
+use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::slot::Slot;
@@ -210,16 +211,8 @@ impl InvokeDynamicRunner {
     /// reference; JVMS §5.4.3.6 calls for the boxed form.
     fn box_bootstrap_arg(argument: &LdcConstant) -> Result<i32> {
         Ok(match argument {
-            LdcConstant::Int(value) => Executor::invoke_static_method(
-                "java/lang/Integer",
-                "valueOf:(I)Ljava/lang/Integer;",
-                &[(*value).into()],
-            )?[0],
-            LdcConstant::Float(value) => Executor::invoke_static_method(
-                "java/lang/Float",
-                "valueOf:(F)Ljava/lang/Float;",
-                &[(*value).into()],
-            )?[0],
+            LdcConstant::Int(value) => boxes::boxed(Primitive::Int, (*value).into())?,
+            LdcConstant::Float(value) => boxes::boxed(Primitive::Float, (*value).into())?,
             LdcConstant::Reference(reference) => *reference,
         })
     }
