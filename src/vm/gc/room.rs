@@ -21,7 +21,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size::{initial_heap_size, max_heap_size};
-use crate::vm::heap::java_instance::Array;
+use crate::vm::heap::java_instance::ArrayType;
 use crate::vm::heap::object_size::MAX_ARRAY_LENGTH;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::safepoint;
@@ -75,28 +75,46 @@ pub(super) fn collect_if_overfull() -> Result<()> {
     Ok(())
 }
 
-/// [`make_room`] for an array of the type `type_name` with `lengths[0]` elements, and for the
-/// arrays its elements refer to down to as many levels as there are `lengths`, each as long as
-/// the length of its level says: what `multianewarray` makes, and with one length any other
-/// array. No length is negative.
+/// [`make_room`] for an array of the type `of` with `length` elements. The length is not
+/// negative.
+///
+/// Fails the same way if the array would be longer than an array may be.
+pub(crate) fn make_room_for_array(of: &ArrayType, length: i32) -> Result<()> {
+    make_room(size_of_array(of, length)?)
+}
+
+/// [`make_room`] for all the arrays `multianewarray` makes, at once: an array of the type `of`
+/// with `lengths[0]` elements, and the arrays its elements refer to down to as many levels as
+/// there are `lengths`, each as long as the length of its level says. No length is negative.
 ///
 /// Fails the same way if one of the arrays would be longer than an array may be.
-pub(crate) fn make_room_for_array(type_name: &str, lengths: &[i32]) -> Result<()> {
+pub(crate) fn make_room_for_arrays(of: &ArrayType, lengths: &[i32]) -> Result<()> {
     let mut size: u64 = 0;
-    // how many arrays there are at the level
+    // how many arrays there are at the level, and of what type
     let mut arrays: u64 = 1;
-    for (level, &length) in lengths.iter().enumerate() {
+    let mut of_level = Some(of);
+    for &length in lengths {
         if arrays == 0 {
             break; // an array above has no elements: nothing is made from here down
         }
-        if length > MAX_ARRAY_LENGTH {
-            return Err(Error::out_of_memory(ARRAY_SIZE_EXCEEDS_LIMIT));
-        }
-        let of_one = Array::size_of(&type_name[level..], length as usize);
-        size = size.saturating_add(arrays.saturating_mul(of_one));
+        let of_one = of_level.ok_or_else(|| {
+            let levels = lengths.len();
+            Error::new_execution(&format!("{} has no {levels} levels of arrays", of.name()))
+        })?;
+        size = size.saturating_add(arrays.saturating_mul(size_of_array(of_one, length)?));
         arrays = arrays.saturating_mul(length as u64);
+        of_level = of_one.of_elements();
     }
     make_room(size)
+}
+
+/// What an array of the type `of` with `length` elements takes of the heap. Fails with
+/// [`Error::out_of_memory`] if it would be longer than an array may be.
+fn size_of_array(of: &ArrayType, length: i32) -> Result<u64> {
+    if length > MAX_ARRAY_LENGTH {
+        return Err(Error::out_of_memory(ARRAY_SIZE_EXCEEDS_LIMIT));
+    }
+    Ok(of.size_of(length as usize))
 }
 
 /// The `OutOfMemoryError` for an allocation the heap had no room for, which says `message`, as
@@ -182,10 +200,16 @@ mod tests {
     #[test]
     fn should_refuse_an_array_longer_than_an_array_may_be() {
         let refused = |type_name: &str, lengths: &[i32]| {
-            make_room_for_array(type_name, lengths)
+            make_room_for_arrays(ArrayType::of(type_name), lengths)
                 .unwrap_err()
                 .out_of_memory_message()
         };
+        assert_eq!(
+            make_room_for_array(ArrayType::of("[B"), i32::MAX)
+                .unwrap_err()
+                .out_of_memory_message(),
+            Some(ARRAY_SIZE_EXCEEDS_LIMIT)
+        );
         assert_eq!(refused("[B", &[i32::MAX]), Some(ARRAY_SIZE_EXCEEDS_LIMIT));
         assert_eq!(
             refused("[J", &[i32::MAX - 1]),
@@ -204,6 +228,17 @@ mod tests {
     #[test]
     fn should_not_mind_the_lengths_below_an_array_without_elements() {
         // nothing of the second level is made, so its length is no array's
-        assert!(make_room_for_array("[[I", &[0, i32::MAX]).is_ok());
+        assert!(make_room_for_arrays(ArrayType::of("[[I"), &[0, i32::MAX]).is_ok());
+        // nor is a level that the type does not have
+        assert!(make_room_for_arrays(ArrayType::of("[I"), &[0, 1]).is_ok());
+    }
+
+    #[test]
+    fn should_refuse_more_levels_of_arrays_than_the_type_has() {
+        let refused = make_room_for_arrays(ArrayType::of("[[I"), &[1, 1, 1]).unwrap_err();
+        assert_eq!(refused.out_of_memory_message(), None);
+        assert!(refused
+            .to_string()
+            .contains("[[I has no 3 levels of arrays"));
     }
 }

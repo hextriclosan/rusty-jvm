@@ -61,7 +61,7 @@ mod room;
 mod roots;
 
 pub(crate) use references::SoftReferences;
-pub(crate) use room::{make_room, make_room_for_array, out_of_memory_error};
+pub(crate) use room::{make_room, make_room_for_array, make_room_for_arrays, out_of_memory_error};
 
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;

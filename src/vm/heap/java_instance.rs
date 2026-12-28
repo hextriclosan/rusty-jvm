@@ -14,6 +14,7 @@ use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use dashmap::DashMap;
+use once_cell::race::OnceRef;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -383,7 +384,22 @@ pub(crate) struct ArrayType {
     references: bool,
     /// Whether an element of two bytes is a `char`, which has no sign, and not a `short`.
     unsigned: bool,
+    /// The type of the elements, where they are arrays themselves, once it was asked for.
+    of_elements: OnceRef<'static, ArrayType>,
 }
+
+// The types of arrays of primitives, which are known beforehand.
+static BYTES: ArrayType = ArrayType::of_primitives("[B", 1);
+static BOOLEANS: ArrayType = ArrayType::of_primitives("[Z", 1);
+static SHORTS: ArrayType = ArrayType::of_primitives("[S", 2);
+static CHARS: ArrayType = ArrayType {
+    unsigned: true,
+    ..ArrayType::of_primitives("[C", 2)
+};
+static INTS: ArrayType = ArrayType::of_primitives("[I", 4);
+static FLOATS: ArrayType = ArrayType::of_primitives("[F", 4);
+static LONGS: ArrayType = ArrayType::of_primitives("[J", 8);
+static DOUBLES: ArrayType = ArrayType::of_primitives("[D", 8);
 
 /// How many bytes an element of an array of the type `type_name` takes.
 fn element_bytes(type_name: &str) -> usize {
@@ -403,6 +419,7 @@ impl ArrayType {
             element_bytes,
             references: false,
             unsigned: false,
+            of_elements: OnceRef::new(),
         }
     }
 
@@ -413,23 +430,13 @@ impl ArrayType {
             element_bytes: element_bytes(name),
             references: matches!(name.as_bytes().get(1), Some(b'L' | b'[')),
             unsigned: false,
+            of_elements: OnceRef::new(),
         }
     }
 
     /// The type of the name `type_name`. Those of arrays of primitives are known beforehand; any
     /// other is noted the first time an array of it is made.
     pub(crate) fn of(type_name: &str) -> &'static ArrayType {
-        static BYTES: ArrayType = ArrayType::of_primitives("[B", 1);
-        static BOOLEANS: ArrayType = ArrayType::of_primitives("[Z", 1);
-        static SHORTS: ArrayType = ArrayType::of_primitives("[S", 2);
-        static CHARS: ArrayType = ArrayType {
-            unsigned: true,
-            ..ArrayType::of_primitives("[C", 2)
-        };
-        static INTS: ArrayType = ArrayType::of_primitives("[I", 4);
-        static FLOATS: ArrayType = ArrayType::of_primitives("[F", 4);
-        static LONGS: ArrayType = ArrayType::of_primitives("[J", 8);
-        static DOUBLES: ArrayType = ArrayType::of_primitives("[D", 8);
         /// The types of arrays of references, by name.
         static OTHERS: LazyLock<DashMap<&'static str, &'static ArrayType>> =
             LazyLock::new(DashMap::new);
@@ -454,11 +461,61 @@ impl ArrayType {
             }
         }
     }
+
+    /// The type of the arrays of primitives that `newarray` means by the number `atype`
+    /// (JVMS §6.5): `None` for a number that means none.
+    pub(crate) fn of_atype(atype: u8) -> Option<&'static ArrayType> {
+        match atype {
+            4 => Some(&BOOLEANS),
+            5 => Some(&CHARS),
+            6 => Some(&FLOATS),
+            7 => Some(&DOUBLES),
+            8 => Some(&BYTES),
+            9 => Some(&SHORTS),
+            10 => Some(&INTS),
+            11 => Some(&LONGS),
+            _ => None,
+        }
+    }
+
+    /// The type of the arrays whose elements are of the class `class_name`, named as a constant
+    /// names a class (JVMS §4.4.1): a class or an interface by its name, a class of arrays by
+    /// its descriptor.
+    pub(crate) fn of_class(class_name: &str) -> &'static ArrayType {
+        if class_name.starts_with('[') {
+            Self::of(&format!("[{class_name}"))
+        } else {
+            Self::of(&format!("[L{class_name};"))
+        }
+    }
+
+    /// The type of the elements of an array of this type, where they are arrays themselves:
+    /// `[I` for `[[I`, and `None` for `[I`. It is found by its name the first time, and kept.
+    pub(crate) fn of_elements(&self) -> Option<&'static ArrayType> {
+        let of_elements = &self.name[1..];
+        of_elements
+            .starts_with('[')
+            .then(|| self.of_elements.get_or_init(|| Self::of(of_elements)))
+    }
+
+    /// The name of the type as a descriptor.
+    pub(crate) fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// What an array of this type with `length` elements takes of the heap ([`object_size`]).
+    pub(crate) fn size_of(&self, length: usize) -> u64 {
+        object_size::of_array(self.element_bytes as u64, length as u64)
+    }
 }
 
 impl Array {
     pub fn new(type_name: &str, len: i32) -> Self {
-        let of = ArrayType::of(type_name);
+        Self::of_type(ArrayType::of(type_name), len)
+    }
+
+    /// An array of the type `of` with `len` elements, each of them zero.
+    pub(crate) fn of_type(of: &'static ArrayType, len: i32) -> Self {
         Self::zeroed(of, len as usize * of.element_bytes)
     }
 
@@ -471,12 +528,6 @@ impl Array {
             // without a write to its words, and takes its memory as it is written to
             words: zeroed::slice(bytes.div_ceil(size_of::<AtomicU64>())),
         }
-    }
-
-    /// What an array of `length` elements of the type `type_name` takes of the heap
-    /// ([`object_size`]).
-    pub(crate) fn size_of(type_name: &str, length: usize) -> u64 {
-        object_size::of_array(element_bytes(type_name) as u64, length as u64)
     }
 
     /// What this array takes of the heap.
@@ -885,7 +936,11 @@ mod tests {
             ("[Ljava/lang/Object;", 10, 56),
             ("[[D", 1, 24),
         ] {
-            assert_eq!(Array::size_of(type_name, length), size, "{type_name}");
+            assert_eq!(
+                ArrayType::of(type_name).size_of(length),
+                size,
+                "{type_name}"
+            );
             assert_eq!(
                 HeapValue::Arr(Array::new(type_name, length as i32)).size(),
                 size,
@@ -1149,6 +1204,80 @@ mod tests {
             ArrayType::of("[Ljava/lang/String;"),
             ArrayType::of("[Ljava/lang/Object;")
         ));
+    }
+
+    #[test]
+    fn should_tell_the_type_newarray_means_by_its_number() {
+        // JVMS §6.5, newarray: T_BOOLEAN is 4, and so on to T_LONG, which is 11
+        for (atype, type_name) in [
+            (4, "[Z"),
+            (5, "[C"),
+            (6, "[F"),
+            (7, "[D"),
+            (8, "[B"),
+            (9, "[S"),
+            (10, "[I"),
+            (11, "[J"),
+        ] {
+            let of = ArrayType::of_atype(atype).unwrap();
+            assert_eq!(of.name(), type_name);
+            // the same one that its name gives
+            assert!(std::ptr::eq(of, ArrayType::of(type_name)));
+        }
+        for atype in [0, 3, 12, u8::MAX] {
+            assert!(ArrayType::of_atype(atype).is_none(), "{atype}");
+        }
+    }
+
+    #[test]
+    fn should_tell_the_type_of_the_arrays_of_a_class_by_its_name() {
+        for (class_name, type_name) in [
+            ("java/lang/String", "[Ljava/lang/String;"),
+            ("Shape", "[LShape;"),
+            // a class of arrays is named by its descriptor
+            ("[I", "[[I"),
+            ("[Ljava/lang/String;", "[[Ljava/lang/String;"),
+            ("[[D", "[[[D"),
+        ] {
+            let of = ArrayType::of_class(class_name);
+            assert_eq!(of.name(), type_name);
+            assert!(std::ptr::eq(of, ArrayType::of(type_name)));
+            assert!(of.references);
+        }
+    }
+
+    #[test]
+    fn should_tell_the_type_of_the_elements_where_they_are_arrays() {
+        let cube = ArrayType::of("[[[J");
+        let square = cube.of_elements().unwrap();
+        assert!(std::ptr::eq(square, ArrayType::of("[[J")));
+        let row = square.of_elements().unwrap();
+        assert!(std::ptr::eq(row, ArrayType::of("[J")));
+        // its elements are no arrays
+        assert!(row.of_elements().is_none());
+        assert!(ArrayType::of("[Ljava/lang/String;").of_elements().is_none());
+        // and it is the same one each time it is asked for
+        assert!(std::ptr::eq(cube.of_elements().unwrap(), square));
+        assert!(std::ptr::eq(
+            ArrayType::of("[[Ljava/lang/String;").of_elements().unwrap(),
+            ArrayType::of("[Ljava/lang/String;")
+        ));
+    }
+
+    #[test]
+    fn should_make_an_array_by_its_type_as_by_the_name_of_the_type() {
+        for type_name in ["[Z", "[C", "[J", "[Ljava/lang/Object;", "[[I"] {
+            let of = ArrayType::of(type_name);
+            let by_type = Array::of_type(of, 7);
+            let by_name = Array::new(type_name, 7);
+            assert!(std::ptr::eq(by_type.of, by_name.of));
+            assert_eq!(by_type.get_length(), 7);
+            assert_eq!(by_type.byte_len(), by_name.byte_len());
+            assert_eq!(by_type.class_key(), by_name.class_key());
+            // each of its elements is zero
+            assert_eq!(by_type.get_entire_value(), by_name.get_entire_value());
+            assert_eq!(by_type.size(), by_name.size());
+        }
     }
 
     #[test]

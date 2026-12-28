@@ -1,5 +1,6 @@
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::ArrayType;
 use crate::vm::helper::klass;
 use crate::vm::jni::handles;
 use crate::vm::jni::utils::{
@@ -54,20 +55,15 @@ pub(super) fn new_object_array(
     }
 
     let klass = klass(clazz_ref).expect("Failed to get class from reference");
-    let class_name = klass.this_class_name();
-    let type_name = if class_name.starts_with("[") {
-        format!("[{class_name}")
-    } else {
-        format!("[L{};", class_name)
-    };
+    let of = ArrayType::of_class(klass.this_class_name());
 
-    if !has_room_for_array(&type_name, len) {
+    if !has_room_for_array(of, len) {
         return std::ptr::null_mut();
     }
     let arr_ref = if init_obj_ref == 0 {
-        HEAP.create_array(&type_name, len)
+        HEAP.create_array_of(of, len)
     } else {
-        HEAP.create_array_with_values(&type_name, vec![init_obj_ref; len as usize].as_ref())
+        HEAP.create_array_with_values(of.name(), vec![init_obj_ref; len as usize].as_ref())
     };
 
     handles::new_local(arr_ref)
@@ -174,18 +170,19 @@ fn new_primitive_type_array_impl(len: jsize, type_name: &str) -> jarray {
         set_pending_negative_array_size_exception(len);
         return std::ptr::null_mut();
     }
-    if !has_room_for_array(type_name, len) {
+    let of = ArrayType::of(type_name);
+    if !has_room_for_array(of, len) {
         return std::ptr::null_mut();
     }
 
-    handles::new_local(HEAP.create_array(type_name, len))
+    handles::new_local(HEAP.create_array_of(of, len))
 }
 
-/// Makes room on the heap for an array of `len` elements of the type `type_name`, which native
-/// code asks for as an instruction of Java would: whether there is room. If there is none, or the
+/// Makes room on the heap for an array of `len` elements of the type `of`, which native code
+/// asks for as an instruction of Java would: whether there is room. If there is none, or the
 /// array would be longer than an array may be, the `OutOfMemoryError` is left pending.
-fn has_room_for_array(type_name: &str, len: jsize) -> bool {
-    match gc::make_room_for_array(type_name, &[len]) {
+fn has_room_for_array(of: &ArrayType, len: jsize) -> bool {
+    match gc::make_room_for_array(of, len) {
         Ok(()) => true,
         Err(error) => {
             set_pending_from_error(&error, "Failed to allocate an array");

@@ -89,10 +89,11 @@ Parsing is a two-stage pipeline provided by the [`jclassmodel`](../jclassmodel/)
 describe - static field values, the instance-field template, initialization state, and the lazy
 vtable and field-offset caches. Bytecode operands that name a constant-pool entry (`getfield`,
 `invokevirtual`, `ldc`, ...) are resolved through `jclassmodel`'s `ConstantPool`, which returns
-already-resolved names and descriptors instead of further indexes. `getfield`, `putfield` and
-the four `invoke` instructions do that once for each constant, and keep what they found
-([object_layout.md](object_layout.md) §4, and §5.1 below). `jclassfile` is a private
-dependency of `jclassmodel`, not a direct dependency of the VM.
+already-resolved names and descriptors instead of further indexes. `getfield`, `putfield`,
+the four `invoke` instructions and the instructions that name a class do that once for each
+constant, and keep what they found ([object_layout.md](object_layout.md) §4, and §4.1 and
+§5.1 below). `jclassfile` is a private dependency of `jclassmodel`, not a direct dependency
+of the VM.
 
 ### 2.2 Class Static Initialization
 Refer to the dedicated document [class_static_initialization.md](class_static_initialization.md).
@@ -113,6 +114,7 @@ classDiagram
         -ref_by_stringvalue: DashMap~String,i32~
         +create_instance(JavaInstance) i32
         +create_array(type_name, len) i32
+        +create_array_of(ArrayType, len) i32
         +get_object_field_value(objectref, class, field) Result~Vec~i32~~
         +set_object_field_value(objectref, class, field, value)
         +get_array_value(arrayref, index) Result~Vec~i32~~
@@ -145,6 +147,7 @@ classDiagram
         -name: &str
         -element_bytes: usize
         -references: bool
+        -of_elements: ArrayType, if they are arrays
     }
 
     Heap "1" *-- "N" HeapValue
@@ -194,6 +197,44 @@ flowchart TD
     CONST & LOAD & STORE & STACKOP & MATH & CONV & CMP & CTRL & REF & EXT --> LOOP
     LOOP -- yes --> DONE([return last_value])
 ```
+
+### 4.1 The class an instruction names, found once
+
+`new`, `anewarray`, `multianewarray`, `checkcast` and `instanceof` name a class by a constant
+of their class. They read the name out of the pool the first time one of them runs, and never
+again. It is kept by the index of the constant in the `ClassRefs` of the class
+(`vm/method_area/class_refs.rs`), with what each of them then found for it. A frame has the
+`ClassRefs` of its method's class at hand, as it has the `MethodRefs` (§5.1).
+
+| Instruction | What is kept for the constant | What a later run still does |
+|---|---|---|
+| `new` | the `Layout` of the instances, once the class is initialized | makes the instance |
+| `anewarray` | the `ArrayType` of the arrays of the class | makes the array |
+| `multianewarray` | the `ArrayType` the constant names | makes the arrays, level by level |
+| `checkcast`, `instanceof` | the answer, for every class of object the instruction was run on | asks the heap for the class of the object |
+
+```mermaid
+flowchart LR
+    N["new #7"] & A["anewarray #7"] & C["checkcast #7<br/>instanceof #7"] --> R7["ClassRef of constant 7<br/>java/lang/String"]
+    R7 --> L["Layout of String"]
+    R7 --> T["ArrayType<br/>[Ljava/lang/String;"]
+    R7 --> Y["String: yes<br/>Integer: no"]
+    M["multianewarray #9, 2"] --> R9["ClassRef of constant 9<br/>[[I"]
+    R9 --> T2["ArrayType [[I"]
+    T2 -- "of its elements" --> T1["ArrayType [I"]
+
+    classDef kept fill:#dff3e4,stroke:#1e8449,color:#000
+    class L,T,Y,T2,T1 kept
+```
+
+There is one `ArrayType` for all the arrays of a type ([object_layout.md](object_layout.md)
+§5). The type of an array of arrays keeps the type of its elements, so `multianewarray` goes
+from each level to the next without a name. `newarray` names its type by a number, and the
+types of arrays of primitives are there beforehand.
+
+A cast is answered by the `ClassKey` of the object (§5.1): the first two classes of objects
+an instruction is run on have their answer in the constant itself, and the later ones in a
+map of its own.
 
 ---
 
