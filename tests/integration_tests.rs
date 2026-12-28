@@ -4398,6 +4398,26 @@ unparked before they ran code no thread had run before, of 8 threads the permit 
 }
 
 #[test]
+fn should_have_one_class_for_the_threads_that_use_it_first_at_once() {
+    // A class that a thread finds has its `Class`, and is the one class of its name. Eight
+    // threads use a class for the first time at the same moment, twelve classes one after the
+    // other: an instance of it, its `Class`, a static field of it and an array of arrays of it,
+    // in a different order from class to class. Every thread gets the same `Class`, the same
+    // types of arrays and the same static field, and the class is initialized one time. Then
+    // the threads make, by reflection and at the same moment, arrays of a type none made
+    // before, of the arrays of the round before, sixty deep for three types of elements. No
+    // thread fails. Output matches the reference JVM.
+    assert_success(
+        "samples.concurrency.firstuse.ClassFirstUseExample",
+        r#"twelve classes, each first used by eight threads at once: failed [], the same for every thread true, the right ones true
+a class has one set of static fields: true, initialized 12 times
+one hundred and eighty types of arrays, each first made by eight threads at once: failed [], the same for every thread true
+each is of arrays of the one before: true, the last ones [60 of I, 60 of Ljava.lang.String;, 60 of Lsamples.concurrency.firstuse.ClassFirstUseExample$Leaf;]
+"#,
+    );
+}
+
+#[test]
 fn should_call_the_native_method_it_called_before() {
     // What the calls of a native method have in common is found the first time and kept with
     // the method. One instruction calls a native method of every shape two thousand times: with

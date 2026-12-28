@@ -11,6 +11,7 @@ use dashmap::DashMap;
 use derive_new::new;
 use indexmap::IndexSet;
 use jdescriptor::TypeDescriptor;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicI8, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tracing::trace;
@@ -22,6 +23,8 @@ pub(crate) struct LoadedClasses {
     loaded_classes: DashMap<String, Arc<ClassEntry>>,
     id_index: DashMap<usize, Arc<ClassEntry>>,
     next_id: AtomicUsize,
+    /// Held by the one thread that gives a class its place in the table, see [`Self::define`].
+    defining: Mutex<()>,
 
     construct_stage: AtomicI8,
 }
@@ -85,7 +88,8 @@ impl LoadedClasses {
             return Ok((id, key, klass));
         }
 
-        // todo loading class can be called concurrently from multiple threads - not critical but it's better to handle that
+        // Two threads that find no class of this name each make one here. The first of them to
+        // get to `define` has its class put in the table, and both go on with that one.
         let klass = if fully_qualified_class_name.starts_with('[') {
             Self::generate_synthetic_array_class(fully_qualified_class_name)
         } else {
@@ -130,19 +134,58 @@ impl LoadedClasses {
         }
     }
 
-    fn insert_full_impl(&self, fully_qualified_class_name: &str, klass: Arc<JavaClass>) -> usize {
-        let entry = self
-            .loaded_classes
-            .entry(fully_qualified_class_name.to_string())
-            .or_insert_with(|| {
-                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-                let entry = Arc::new(ClassEntry::new(klass, id));
+    /// The id of the next class, which no other class gets.
+    fn take_id(&self) -> usize {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
 
-                self.id_index.insert(id, Arc::clone(&entry));
-                entry
-            });
+    /// Puts `klass` in the table, to be found by its name and by `id`.
+    fn insert_full_impl(
+        &self,
+        fully_qualified_class_name: &str,
+        id: usize,
+        klass: Arc<JavaClass>,
+    ) {
+        let entry = Arc::new(ClassEntry::new(klass, id));
+        // by its id first: whoever finds a class by its name may ask for it by its id next
+        self.id_index.insert(id, Arc::clone(&entry));
+        self.loaded_classes
+            .insert(fully_qualified_class_name.to_string(), entry);
+    }
 
-        entry.value().id
+    /// Puts `klass` in the table unless a class of its name is there, and returns the class of
+    /// that name that is in the table after that, with its id and its name.
+    ///
+    /// `complete` is called with the id that `klass` gets, before `klass` is in the table, and
+    /// gives it what a class in the table has, its mirror: a thread that finds a class by its
+    /// name or by its id finds it complete. One thread at a time is in here. So of the threads
+    /// that load a class of one name, each with a `JavaClass` of its own, one has its class put
+    /// in the table, and the others find that class here and go on with it, not with their own:
+    /// a class has one `JavaClass`, one mirror and one set of static fields.
+    ///
+    /// `complete` runs with the lock held, so it must not come back here: it loads no class.
+    fn define(
+        &self,
+        klass: &Arc<JavaClass>,
+        complete: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<(usize, String, Arc<JavaClass>)> {
+        let fully_qualified_class_name = klass.this_class_name();
+
+        let _defining = self.defining.lock();
+        if let Some(there) = self.get_full_impl(fully_qualified_class_name) {
+            return Ok(there);
+        }
+
+        let klass_id = self.take_id();
+        complete(klass_id)?;
+        self.insert_full_impl(fully_qualified_class_name, klass_id, Arc::clone(klass));
+        trace!("<CLASS LOADED> -> {}", fully_qualified_class_name);
+
+        Ok((
+            klass_id,
+            fully_qualified_class_name.to_string(),
+            Arc::clone(klass),
+        ))
     }
 
     fn perform_insertion(
@@ -151,32 +194,20 @@ impl LoadedClasses {
         component_type_ref: Option<i32>,
         class_loader_ref: Option<i32>,
     ) -> Result<(usize, String, Arc<JavaClass>)> {
-        let fully_qualified_class_name = klass.this_class_name();
-        if let Some((id, key, klass)) = self.get_full_impl(fully_qualified_class_name) {
-            return Ok((id, key.to_string(), Arc::clone(&klass)));
-        }
+        self.define(klass, |klass_id| {
+            let (_class_klass_id, _name, class_klass) =
+                self.get_full_impl(CLASS).ok_or_else(|| {
+                    Error::new_execution(&format!("{CLASS} class not found in loaded classes"))
+                })?;
 
-        let klass_id = self.insert_full_impl(fully_qualified_class_name, Arc::clone(klass));
-        trace!("<CLASS LOADED> -> {}", fully_qualified_class_name);
-
-        let (_class_klass_id, _name, class_klass) =
-            self.get_full_impl(CLASS).ok_or_else(|| {
-                Error::new_execution(&format!("{CLASS} class not found in loaded classes"))
-            })?;
-
-        Self::create_clazz_instance(
-            klass,
-            klass_id,
-            &class_klass,
-            component_type_ref,
-            class_loader_ref,
-        )?;
-
-        Ok((
-            klass_id,
-            fully_qualified_class_name.to_string(),
-            Arc::clone(klass),
-        ))
+            Self::create_clazz_instance(
+                klass,
+                klass_id,
+                &class_klass,
+                component_type_ref,
+                class_loader_ref,
+            )
+        })
     }
 
     fn perform_array_insertion(
@@ -335,12 +366,15 @@ impl LoadedClasses {
     pub fn pre_construct(&self) -> Result<()> {
         let current_stage = self.construct_stage.fetch_add(1i8, Ordering::SeqCst);
         if current_stage == 0 {
+            // These two are in the table before they have their mirrors, which `post_construct`
+            // makes: the mirror of a class is an instance of the second, and that one is a
+            // subclass of the first. No other thread runs yet.
             let object_klass = with_method_area(|a| a.load_class_file(OBJECT))?;
-            self.insert_full_impl(OBJECT, Arc::clone(&object_klass));
+            self.insert_full_impl(OBJECT, self.take_id(), Arc::clone(&object_klass));
             trace!("<CLASS LOADED> -> {OBJECT}");
 
             let class_klass = with_method_area(|a| a.load_class_file(CLASS))?;
-            self.insert_full_impl(CLASS, Arc::clone(&class_klass));
+            self.insert_full_impl(CLASS, self.take_id(), Arc::clone(&class_klass));
             trace!("<CLASS LOADED> -> {CLASS}");
 
             Ok(())
@@ -389,5 +423,152 @@ impl LoadedClasses {
                 "java/io/Serializable".to_string(),
             ]),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Barrier;
+
+    /// A class of the name `name` that no other is the same `JavaClass` as.
+    fn class_of_its_own(name: &str) -> Arc<JavaClass> {
+        LoadedClasses::generate_synthetic_array_class(name)
+    }
+
+    #[test]
+    fn should_put_a_class_in_the_table_only_when_it_is_complete() {
+        let table = LoadedClasses::default();
+        let klass = class_of_its_own("[Lsamples/Waiting;");
+        let (is_inside, inside) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let (table, klass) = (&table, &klass);
+            let defining = scope.spawn(move || {
+                table.define(klass, |klass_id| {
+                    is_inside.send(klass_id).unwrap();
+                    may_go_on.recv().unwrap();
+                    klass.inject_mirror_clazz_ref(41)
+                })
+            });
+
+            // the class is being made complete: what is found of it is looked at after the
+            // thread was let go on, for it not to wait for good if something is
+            let klass_id = inside.recv().unwrap();
+            let found_meanwhile = (
+                table.is_loaded("[Lsamples/Waiting;"),
+                table.get_full_impl("[Lsamples/Waiting;").is_some(),
+                table.get_by_id(klass_id).is_ok(),
+                table.all().len(),
+            );
+            go_on.send(()).unwrap();
+            let (defined_id, name, defined) = defining.join().unwrap().unwrap();
+            assert_eq!(found_meanwhile, (false, false, false, 0));
+            assert_eq!(
+                (defined_id, name.as_str()),
+                (klass_id, "[Lsamples/Waiting;")
+            );
+            assert!(Arc::ptr_eq(&defined, klass));
+        });
+
+        let (found_id, _name, found) = table.get_full_impl("[Lsamples/Waiting;").unwrap();
+        assert!(Arc::ptr_eq(&found, &klass));
+        assert_eq!(found.mirror_clazz_ref().unwrap(), 41);
+        assert!(Arc::ptr_eq(&table.get_by_id(found_id).unwrap(), &klass));
+    }
+
+    #[test]
+    fn should_give_every_thread_the_one_class_that_is_in_the_table() {
+        const THREADS: usize = 8;
+        const NAMES: usize = 200;
+        let table = LoadedClasses::default();
+        let names: Vec<String> = (0..NAMES)
+            .map(|number| format!("[Lsamples/Raced{number};"))
+            .collect();
+        let completed: Vec<AtomicUsize> = (0..NAMES).map(|_| AtomicUsize::new(0)).collect();
+        let start = Barrier::new(THREADS);
+        let done = AtomicBool::new(false);
+
+        let defined: Vec<Vec<(usize, Arc<JavaClass>)>> = std::thread::scope(|scope| {
+            // whatever is found while the classes are made has its mirror
+            let reader = scope.spawn(|| {
+                let mut found = 0;
+                while !done.load(Ordering::Relaxed) {
+                    for name in &names {
+                        if let Some((klass_id, _name, klass)) = table.get_full_impl(name) {
+                            assert_eq!(klass.mirror_clazz_ref().unwrap(), klass_id as i32);
+                            found += 1;
+                        }
+                    }
+                }
+                found
+            });
+
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        names
+                            .iter()
+                            .zip(&completed)
+                            .map(|(name, completed)| {
+                                // each thread comes with a class of its own, as each loads one
+                                let klass = class_of_its_own(name);
+                                let (klass_id, _name, defined) = table
+                                    .define(&klass, |klass_id| {
+                                        completed.fetch_add(1, Ordering::Relaxed);
+                                        klass.inject_mirror_clazz_ref(klass_id as i32)
+                                    })
+                                    .unwrap();
+                                (klass_id, defined)
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            let defined = threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            reader.join().unwrap();
+            defined
+        });
+
+        for (number, name) in names.iter().enumerate() {
+            assert_eq!(completed[number].load(Ordering::Relaxed), 1, "{name}");
+            let (klass_id, _name, klass) = table.get_full_impl(name).unwrap();
+            assert!(Arc::ptr_eq(&table.get_by_id(klass_id).unwrap(), &klass));
+            for of_a_thread in &defined {
+                let (defined_id, defined) = &of_a_thread[number];
+                assert_eq!(*defined_id, klass_id, "{name}");
+                assert!(Arc::ptr_eq(defined, &klass), "{name}");
+            }
+        }
+        assert_eq!(table.all().len(), NAMES);
+    }
+
+    #[test]
+    fn should_not_keep_a_class_that_was_not_made_complete() {
+        let table = LoadedClasses::default();
+        let klass = class_of_its_own("[Lsamples/Failing;");
+
+        let error = table
+            .define(&klass, |_klass_id| Err(Error::new_execution("no mirror")))
+            .unwrap_err();
+        assert!(error.to_string().contains("no mirror"), "{error}");
+        assert!(!table.is_loaded("[Lsamples/Failing;"));
+        assert!(table.all().is_empty());
+
+        // and the name is free for a class that is made complete
+        let again = class_of_its_own("[Lsamples/Failing;");
+        let (klass_id, _name, defined) = table
+            .define(&again, |_klass_id| again.inject_mirror_clazz_ref(7))
+            .unwrap();
+        assert!(Arc::ptr_eq(&defined, &again));
+        assert!(Arc::ptr_eq(&table.get_by_id(klass_id).unwrap(), &again));
     }
 }
