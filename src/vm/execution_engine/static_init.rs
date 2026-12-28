@@ -113,7 +113,7 @@ impl StaticInit {
             Engine::execute(
                 &static_init_method,
                 static_init_method.new_stack_frame()?,
-                &format!("static initialization {}", java_class.this_class_name()),
+                format_args!("static initialization {}", java_class.this_class_name()),
             )?;
         }
 

@@ -10,6 +10,7 @@ use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrame;
 use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::threads;
+use std::fmt;
 use std::sync::Arc;
 
 pub struct Executor {}
@@ -43,7 +44,7 @@ impl Executor {
         Self::run(
             java_method,
             args,
-            &format!(
+            format_args!(
                 "invoke {}.{}",
                 java_method.class_name(),
                 java_method.name_signature()
@@ -172,18 +173,19 @@ impl Executor {
         Self::run(
             &java_method,
             args,
-            &format!(
+            format_args!(
                 "invoke {}.{method_name} {detailed_reason:?}",
                 java_class.this_class_name()
             ),
         )
     }
 
-    /// Runs `java_method` on `args` in a new frame; `reason` describes the call in errors.
+    /// Runs `java_method` on `args` in a new frame; `reason` tells the log why, and is put
+    /// into words only when the log takes it.
     fn run(
         java_method: &Arc<JavaMethod>,
         args: &[StackValueKind],
-        reason: &str,
+        reason: fmt::Arguments<'_>,
     ) -> Result<Vec<i32>> {
         let mut stack_frame = java_method.new_stack_frame()?;
         Self::set_stack_arguments(&mut stack_frame, java_method, args)?;

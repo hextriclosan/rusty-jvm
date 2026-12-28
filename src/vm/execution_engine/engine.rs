@@ -15,6 +15,7 @@ use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::safepoint;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
+use std::fmt;
 use tracing::{span, trace, Level};
 
 /// How often (in bytecodes) the interpreter polls its safepoint. A power of two so the modulo is a
@@ -26,10 +27,13 @@ pub(crate) struct Engine {}
 impl Engine {
     /// Runs `java_method` from `initial_stack_frame`, which holds its arguments, in a new segment
     /// of the current thread's stack, on top of the segments of the runs this one is nested in.
+    ///
+    /// `reason` tells the log why the VM runs the method. It is put into words only when the
+    /// log takes it: a run that nobody traces makes no string of it.
     pub(crate) fn execute(
         java_method: &JavaMethod,
         initial_stack_frame: StackFrame,
-        reason: &str,
+        reason: fmt::Arguments<'_>,
     ) -> Result<Vec<i32>> {
         trace!("@@@ Entering execute: {reason}");
 
