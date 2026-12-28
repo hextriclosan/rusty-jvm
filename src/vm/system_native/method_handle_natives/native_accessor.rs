@@ -12,6 +12,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_illegal_argument_exception_without_message, set_pending_null_pointer_exception,
 };
 use crate::vm::execution_engine::executor::Executor;
+use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{Element, JavaInstance};
@@ -61,10 +62,15 @@ impl Reflected {
 /// is called on the object as `invokevirtual` and `invokeinterface` call it: what runs is what
 /// the class of the object has for the method.
 ///
+/// The class that declares the method is initialized first (JVMS §5.5), before the call is
+/// checked, and what its initializer throws is thrown as it is. What the method throws is the
+/// cause of an `InvocationTargetException`.
+///
 /// The frame of the native method holds the object and the array of the arguments while the
 /// method runs and while a box is made.
 pub(crate) fn invoke0(method_ref: i32, obj_ref: i32, args_ref: i32) -> Result<i32> {
-    let (_, method) = METHOD.method_of(method_ref)?;
+    let (declaring, method) = METHOD.method_of(method_ref)?;
+    StaticInit::initialize_java_class(&declaring)?;
 
     // an exception is pending where there is nothing to call or nothing to call it with
     let Some(selected) = selected_for(&method, obj_ref)? else {
@@ -74,9 +80,31 @@ pub(crate) fn invoke0(method_ref: i32, obj_ref: i32, args_ref: i32) -> Result<i3
         return Ok(0);
     };
     let args = with_receiver(method.is_static(), obj_ref, args);
-    let ret = Executor::invoke_method(&selected, &args)?;
+    let ret = Executor::invoke_method(&selected, &args).or_else(thrown_by_the_method)?;
 
     box_return_value(&method, &ret)
+}
+
+/// What a reflective call ends in when the method it ran ended in `error`.
+///
+/// An exception of the method, whatever its class, becomes the cause of a new
+/// `InvocationTargetException`, which is thrown in its place: so a program tells what the
+/// method threw from what refused the call. A failure of the VM itself goes on as it is, and
+/// so does a call that found no room on the stack, which is not an exception yet.
+///
+/// The run of the method holds the exception it ended in for the instruction that the VM is
+/// at, so it is held while the constructor of the new exception runs.
+fn thrown_by_the_method<T>(error: Error) -> Result<T> {
+    let Some(thrown_ref) = error.throwable_ref() else {
+        return Err(error);
+    };
+    let wrapped_ref = Executor::invoke_args_constructor(
+        "java/lang/reflect/InvocationTargetException",
+        "<init>:(Ljava/lang/Throwable;)V",
+        &[thrown_ref.into()],
+        Some("wrapping what a method called by reflection threw"),
+    )?;
+    Err(Error::uncaught_exception(wrapped_ref))
 }
 
 /// The method that a call of `method` on the object `obj_ref` refers to runs: `method` itself
@@ -246,11 +274,15 @@ fn box_return_value(method: &JavaMethod, ret: &[i32]) -> Result<i32> {
 
 /// `jdk.internal.reflect.DirectConstructorHandleAccessor$NativeAccessor.newInstance0(Ljava/lang/reflect/Constructor;[Ljava/lang/Object;)Ljava/lang/Object;`
 ///
+/// The class is initialized first, and what the constructor throws is the cause of an
+/// `InvocationTargetException`, as for [`invoke0`].
+///
 /// The object is one Java asks for, and held to the limit of the heap like what `new` makes.
 /// Making room may collect: the frame of the native method holds the constructor and its
 /// arguments meanwhile.
 pub(crate) fn new_instance0(constructor_ref: i32, args_ref: i32) -> Result<i32> {
     let (declaring, constructor) = CONSTRUCTOR.method_of(constructor_ref)?;
+    StaticInit::initialize_java_class(&declaring)?;
     let Some(args) = arguments(&constructor, args_ref)? else {
         return Ok(0);
     };
@@ -258,7 +290,8 @@ pub(crate) fn new_instance0(constructor_ref: i32, args_ref: i32) -> Result<i32> 
 
     // the frame of the constructor holds the new object, as the object it is called on
     let instance_ref = HEAP.create_instance(JavaInstance::new(declaring.layout()?));
-    Executor::invoke_method(&constructor, &with_receiver(false, instance_ref, args))?;
+    let args = with_receiver(false, instance_ref, args);
+    Executor::invoke_method(&constructor, &args).or_else(thrown_by_the_method)?;
     Ok(instance_ref)
 }
 
@@ -286,6 +319,19 @@ mod tests {
         assert_eq!(told(&with_receiver(true, 0, args.clone())), "[F64(2.5)]");
         assert_eq!(told(&with_receiver(true, 77, args)), "[F64(2.5)]");
         assert_eq!(told(&with_receiver(true, 77, Vec::new())), "[]");
+    }
+
+    #[test]
+    fn should_pass_on_a_failure_that_is_not_an_exception_of_the_method() {
+        // a failure of the VM itself, and a call that found no room on the stack: nothing of
+        // the method to wrap, and no Java code is run for them
+        let failed: Result<i32> = thrown_by_the_method(Error::new_execution("no such slot"));
+        let failure = failed.unwrap_err();
+        assert!(!failure.is_uncaught_exception());
+        assert_eq!(failure.to_string(), "Execution Error: no such slot");
+
+        let overflow: Result<i32> = thrown_by_the_method(Error::stack_overflow());
+        assert!(overflow.unwrap_err().is_stack_overflow());
     }
 
     #[test]
