@@ -13,6 +13,9 @@ pub struct Modules {
     registry: DashMap<String, i32>,
     #[getset(get = "pub")]
     base_classes_to_patch: Mutex<Option<HashSet<i32>>>,
+    /// The version each module was defined with, by the reference to its `Module`: a module
+    /// that was defined with none is not here.
+    versions: DashMap<i32, String>,
 }
 
 impl Modules {
@@ -20,7 +23,20 @@ impl Modules {
         Self {
             registry: DashMap::new(),
             base_classes_to_patch: Mutex::new(Some(HashSet::new())),
+            versions: DashMap::new(),
         }
+    }
+
+    /// Takes note of the version that the module `module_ref` refers to is defined with.
+    pub(crate) fn note_version(&self, module_ref: i32, version: String) {
+        self.versions.insert(module_ref, version);
+    }
+
+    /// The version that the module `module_ref` refers to was defined with, if it has one.
+    pub(crate) fn version_of(&self, module_ref: i32) -> Option<String> {
+        self.versions
+            .get(&module_ref)
+            .map(|version| version.clone())
     }
 
     /// Takes note of `class_ref`, the `java.lang.Class` of a class of `java.base` that was made
@@ -78,6 +94,19 @@ mod tests {
         // a class that found no module before that, and comes to wait after it
         assert_eq!(modules.wait_for_base_module(9).unwrap(), Some(77));
         assert!(modules.base_classes_to_patch().lock().is_none());
+    }
+
+    #[test]
+    fn should_keep_the_version_a_module_was_defined_with() {
+        let modules = Modules::new();
+        modules.note_version(77, "26.0.2".to_string());
+        modules.note_version(78, "1.0-beta".to_string());
+
+        assert_eq!(modules.version_of(77).as_deref(), Some("26.0.2"));
+        assert_eq!(modules.version_of(78).as_deref(), Some("1.0-beta"));
+        // a module that was defined with no version, and no module at all
+        assert_eq!(modules.version_of(79), None);
+        assert_eq!(modules.version_of(0), None);
     }
 
     #[test]

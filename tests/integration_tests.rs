@@ -3905,7 +3905,7 @@ Caught as Throwable: java.lang.RuntimeException: Exception in try. cause=null st
 Uncaught exception in try, finally still executes: try-finally
 
 Running case: ExceptionFromNativeMethod
-Caught as IOException: java.io.FileNotFoundException: {ERROR_TEXT}. cause=null stackTrace=[java.io.FileOutputStream.open0(Native Method), java.io.FileOutputStream.open(FileOutputStream.java:255), java.io.FileOutputStream.<init>(FileOutputStream.java:210), java.io.FileOutputStream.<init>(FileOutputStream.java:120), java.io.FileWriter.<init>(FileWriter.java:67), samples.javacore.exceptionexample.ExceptionFromNativeMethod.open(ExceptionExample.java:231), samples.javacore.exceptionexample.ExceptionFromNativeMethod.runImpl(ExceptionExample.java:224), samples.javacore.exceptionexample.Case.run(ExceptionExample.java:32), samples.javacore.exceptionexample.ExceptionExample.main(ExceptionExample.java:21)] suppressed=[]
+Caught as IOException: java.io.FileNotFoundException: {ERROR_TEXT}. cause=null stackTrace=[java.base/java.io.FileOutputStream.open0(Native Method), java.base/java.io.FileOutputStream.open(FileOutputStream.java:255), java.base/java.io.FileOutputStream.<init>(FileOutputStream.java:210), java.base/java.io.FileOutputStream.<init>(FileOutputStream.java:120), java.base/java.io.FileWriter.<init>(FileWriter.java:67), samples.javacore.exceptionexample.ExceptionFromNativeMethod.open(ExceptionExample.java:231), samples.javacore.exceptionexample.ExceptionFromNativeMethod.runImpl(ExceptionExample.java:224), samples.javacore.exceptionexample.Case.run(ExceptionExample.java:32), samples.javacore.exceptionexample.ExceptionExample.main(ExceptionExample.java:21)] suppressed=[]
 
 "#.replace("{ERROR_TEXT}", expected_error_text).as_str(),
     );
@@ -3952,10 +3952,67 @@ made by another's constructor: <init>:32, then inner:50
 }
 
 #[test]
+fn should_tell_the_module_and_the_loader_of_a_stack_trace_element() {
+    // A stack trace element tells the module of the class of its frame, the version of the
+    // module and the name of the class loader: none and "app" for a class of the program, and
+    // for a class of the JDK its module with the version of the JDK. So a line of a printed
+    // stack trace starts with the module of a class of the JDK, as in `at
+    // java.base/java.lang.String.substring`. Shown for frames of the program, of java.base and
+    // of java.logging, for an exception of the JDK and of the VM, and for the stack of a
+    // thread, of its own and of another one. Output matches the reference JVM.
+    assert_success(
+        "samples.exceptions.stacktrace.modules.StackTraceModulesExample",
+        r#"in the program
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+under java.base
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample$1.compare(StackTraceModulesExample.java) | module null | version none | loader app
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample$1.compare(StackTraceModulesExample.java) | module null | version none | loader app
+  java.base/java.util.TreeMap.compare(TreeMap.java) | module java.base | version that of the JDK | loader null
+  java.base/java.util.TreeMap.addEntryToEmptyMap(TreeMap.java) | module java.base | version that of the JDK | loader null
+  java.base/java.util.TreeMap.put(TreeMap.java) | module java.base | version that of the JDK | loader null
+under java.logging
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample$2.publish(StackTraceModulesExample.java) | module null | version none | loader app
+  java.logging/java.util.logging.Logger.log(Logger.java) | module java.logging | version that of the JDK | loader null
+  java.logging/java.util.logging.Logger.doLog(Logger.java) | module java.logging | version that of the JDK | loader null
+  java.logging/java.util.logging.Logger.log(Logger.java) | module java.logging | version that of the JDK | loader null
+  java.logging/java.util.logging.Logger.info(Logger.java) | module java.logging | version that of the JDK | loader null
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+java.lang.StringIndexOutOfBoundsException: Range [2, 1) out of bounds for length 3
+	at java.base/jdk.internal.util.Preconditions$1.apply(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions$1.apply(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions$4.apply(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions$4.apply(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions.outOfBounds(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions.outOfBoundsCheckFromToIndex(Preconditions.java)
+	at java.base/jdk.internal.util.Preconditions.checkFromToIndex(Preconditions.java)
+	at java.base/java.lang.String.checkBoundsBeginEnd(String.java)
+	at java.base/java.lang.String.substring(String.java)
+	at samples.exceptions.stacktrace.modules.StackTraceModulesExample.deeper(StackTraceModulesExample.java)
+	at samples.exceptions.stacktrace.modules.StackTraceModulesExample.deeper(StackTraceModulesExample.java)
+	at samples.exceptions.stacktrace.modules.StackTraceModulesExample.deeper(StackTraceModulesExample.java)
+	at samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java)
+its first and last frames
+  java.base/jdk.internal.util.Preconditions$1.apply(Preconditions.java) | module java.base | version that of the JDK | loader null
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+a cast
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+an index
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+of this thread
+  java.base/java.lang.Thread.getStackTrace(Thread.java) | module java.base | version that of the JDK | loader null
+  samples.exceptions.stacktrace.modules.StackTraceModulesExample.main(StackTraceModulesExample.java) | module null | version none | loader app
+of a thread that runs: in Thread of java.base true, in the program true
+app/my.module@1.0/p.Type.run(Type.java:7)
+p.Type.run(Native Method)
+"#,
+    );
+}
+
+#[test]
 fn should_print_info_about_unhandled_exception() {
     const ENTRY: &str = "samples.javacore.unhandledexception.UnhandledExceptionExample";
     // `String`'s line numbers differ between JDK releases, so take them from the reference JVM's
-    // trace (which can't be compared as a whole: unlike ours, it prefixes frames with module names)
+    // trace (which can't be compared as a whole: ours ends with an empty line)
     let reference_stderr = utils::run_reference_jvm(&[], ENTRY).stderr;
     let string_line = |method: &str| {
         Regex::new(&format!(
@@ -3973,15 +4030,15 @@ fn should_print_info_about_unhandled_exception() {
         r#""#,
         &format!(
             r#"Exception in thread "main" java.lang.StringIndexOutOfBoundsException: Range [2, 1) out of bounds for length 5
-	at jdk.internal.util.Preconditions$1.apply(Preconditions.java:55)
-	at jdk.internal.util.Preconditions$1.apply(Preconditions.java:52)
-	at jdk.internal.util.Preconditions$4.apply(Preconditions.java:213)
-	at jdk.internal.util.Preconditions$4.apply(Preconditions.java:210)
-	at jdk.internal.util.Preconditions.outOfBounds(Preconditions.java:98)
-	at jdk.internal.util.Preconditions.outOfBoundsCheckFromToIndex(Preconditions.java:112)
-	at jdk.internal.util.Preconditions.checkFromToIndex(Preconditions.java:349)
-	at java.lang.String.checkBoundsBeginEnd(String.java:{check_bounds_line})
-	at java.lang.String.substring(String.java:{substring_line})
+	at java.base/jdk.internal.util.Preconditions$1.apply(Preconditions.java:55)
+	at java.base/jdk.internal.util.Preconditions$1.apply(Preconditions.java:52)
+	at java.base/jdk.internal.util.Preconditions$4.apply(Preconditions.java:213)
+	at java.base/jdk.internal.util.Preconditions$4.apply(Preconditions.java:210)
+	at java.base/jdk.internal.util.Preconditions.outOfBounds(Preconditions.java:98)
+	at java.base/jdk.internal.util.Preconditions.outOfBoundsCheckFromToIndex(Preconditions.java:112)
+	at java.base/jdk.internal.util.Preconditions.checkFromToIndex(Preconditions.java:349)
+	at java.base/java.lang.String.checkBoundsBeginEnd(String.java:{check_bounds_line})
+	at java.base/java.lang.String.substring(String.java:{substring_line})
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.fun3(UnhandledExceptionExample.java:18)
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.fun2(UnhandledExceptionExample.java:13)
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.fun1(UnhandledExceptionExample.java:9)

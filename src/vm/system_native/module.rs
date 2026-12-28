@@ -10,7 +10,7 @@ use crate::vm::Result;
 pub(crate) fn define_module0(
     this_module_ref: i32,
     _is_open: bool,
-    _version_str_ref: i32,
+    version_str_ref: i32,
     _location_str_ref: i32,
     _packages_arr_ref: i32,
 ) -> Result<()> {
@@ -33,6 +33,10 @@ pub(crate) fn define_module0(
             }
             Ok::<_, Error>(())
         })?;
+        if version_str_ref != 0 {
+            let version = get_utf8_string_by_ref(version_str_ref)?;
+            with_method_area(|a| a.modules().note_version(this_module_ref, version));
+        }
 
         if module_str == BASE_MODULE {
             // patch all previously loaded java.base module Class<?>-es
