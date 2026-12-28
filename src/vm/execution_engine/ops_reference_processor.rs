@@ -127,7 +127,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             invoke(
                 stack_frames,
                 full_signature,
-                SignatureOrigin::CallSite,
+                SignatureOrigin::CallSite(called.argument_references()),
                 &method_args,
                 &exact_implementation,
                 class_name,
@@ -159,7 +159,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             invoke(
                 stack_frames,
                 called.signature(),
-                SignatureOrigin::CallSite,
+                SignatureOrigin::CallSite(called.argument_references()),
                 &method_args,
                 java_method,
                 class_name,
@@ -203,7 +203,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             invoke(
                 stack_frames,
                 called.signature(),
-                SignatureOrigin::CallSite,
+                SignatureOrigin::CallSite(called.argument_references()),
                 &method_args,
                 target.method(),
                 class_name,
@@ -251,7 +251,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             invoke(
                 stack_frames,
                 full_signature,
-                SignatureOrigin::CallSite,
+                SignatureOrigin::CallSite(called.argument_references()),
                 &method_args,
                 &java_method,
                 exact_class_name,
