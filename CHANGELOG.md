@@ -6,6 +6,7 @@
 * `MethodHandles.Lookup.unreflect` of a method that is not static
 * A call by reflection that is made before the program uses a lambda or joins strings with `+` takes its arguments as Java does. A `Byte` given for a `long` or an `Integer` given for a `double` passed a wrong value, and a wrong argument, a wrong number of arguments or an object of another class was not refused with an `IllegalArgumentException`. Such a call also takes about a quarter less time
 * A call by reflection that is made before the program uses a lambda or joins strings with `+` initializes the class of the method, and wraps what the method throws in an `InvocationTargetException`. The static initializer did not run for such a call, and the exception of the method came out as it was
+* A stack trace element tells the module of its class, the version of the module and the name of the class loader. A line of a stack trace of a class of the JDK starts with the module: `at java.base/java.lang.String.substring(String.java:2917)`
 
 
 # 0.7.0

@@ -683,13 +683,63 @@ See [threading.md](threading.md) for the full design.
 
 ---
 
-## 8. What is not there yet
+## 8. Stack Traces
 
+A `Throwable` records where it was made. The record is a backtrace, which is cheap to make:
+it has the class, the method and the line of each frame. The JDK asks for
+`StackTraceElement` objects only when a program looks at the trace.
+
+```mermaid
+flowchart LR
+    T["a Throwable is made:<br/>fillInStackTrace"] --> B["the backtrace:<br/>the class, the method<br/>and the line of each frame"]
+    G["Thread.getStackTrace"] -- "its own frames, or those<br/>of another thread<br/>at a safepoint" --> B
+    B -- "getStackTrace,<br/>printStackTrace:<br/>initStackTraceElements" --> E["StackTraceElement<br/>objects"]
+```
+
+The backtrace of a `Throwable` starts at the frame that made it: the frames of
+`fillInStackTrace` and of the constructors of the throwable are left out
+(`StackFramesUtil::collect_stack_trace`). It has the newest 32 frames at most.
+
+`initStackTraceElements` (`system_native/stack_trace_element.rs`) fills an element for each
+frame of the backtrace:
+
+| An element has | From |
+|---|---|
+| the class and its name | the mirror of the class, kept in the backtrace |
+| the name of the method | the method, kept in the backtrace |
+| the file and the line | the `SourceFile` of the class and the line table of the method; a native method has the mark of one in place of a line |
+| the name of the class loader | the `name` of the loader of the class: null for the bootstrap loader |
+| the name of the module | the `name` of the module of the class: null for an unnamed module |
+| the version of the module | the version that the JDK gave when it defined the module (`Module.defineModule0`), kept by the reference to the module (`Modules::version_of`) |
+
+The Java code of `StackTraceElement` makes a line of an element. It leaves out the name of
+a class loader of the JDK and the version of a module of the JDK:
+
+```text
+ a class of the JDK       at java.base/java.lang.String.substring(String.java:2917)
+ a class of the program   at samples.Main.main(Main.java:5)
+```
+
+---
+
+## 9. What is not there yet
+
+- **A stack trace has 32 frames at most.** The reference JVM keeps 1,024.
+- **Frames that the reference JVM hides are in a stack trace:** those of the class of a
+  lambda, of the classes that the JDK makes for method handles, and of the methods of the
+  JDK that have the annotation `@Hidden`.
 - **An argument that does not go, after `java.lang.invoke` is in use.** The JDK tells an
-  argument that its own code refused from an exception of the method by the modules in the
-  stack trace of the exception. The VM gives a stack trace element no module, so such a call
-  throws an `InvocationTargetException` with a `ClassCastException`, where the reference JVM
-  throws an `IllegalArgumentException`.
+  argument that its own code refused from an exception of the method by the frames in the
+  stack trace of the exception. The hidden frames above are in it, and the class of such a
+  frame has no module, so such a call throws an `InvocationTargetException` with a
+  `ClassCastException`, where the reference JVM throws an `IllegalArgumentException`.
+- **A class of a module of the platform class loader has the bootstrap loader,** `java.sql`
+  for one. Its stack trace element has no name of a loader, where the reference JVM has
+  `platform`. A printed line is the same.
+- **The stack of a thread that waits or sleeps is empty** for another thread that asks for
+  it ([threading.md](threading.md) §13).
+- **An uncaught exception ends in an empty line** on the standard error, after its stack
+  trace.
 - **The `IllegalArgumentException` of the native has less in it.** It has no cause, and it
   has no words where null is given for a primitive value.
 
