@@ -636,6 +636,32 @@ Clock.systemUTC() agrees with currentTimeMillis: true
 }
 
 #[test]
+fn should_make_a_float_of_its_bits() {
+    // Float.intBitsToFloat gives the float that has the bits, a zero with its sign, an
+    // infinity and a NaN among them, and the bits come back as they went in, those of a NaN
+    // with bits of its own too. The JDK goes by it for the neighbours of a float (Math.nextUp,
+    // ulp, scalb), for a float of sixteen bits, for a random float, and to read a float from a
+    // stream and from a buffer. Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.floatbits.FloatBitsExample",
+        r#"of the bits: 0.0 -0.0 1.0 -1.5 Infinity -Infinity NaN 1.4E-45 1.1754942E-38 1.1754944E-38 3.4028235E38 3.1415927
+there and back: 7fc12345 ffc00001 80000001 12345678 cafebabe
+a NaN is one whatever its bits: true 7fc00000
+of a thousand patterns, the same there and back: 1000
+the neighbours of one: 1.0000001 0.99999994 1.0000001 1.1920929E-7
+at the ends: Infinity 1.4E-45 -1.4E-45 2.028241E31
+scaled and signed: 12.0 1.4E-45 -2.5 -1.0 10
+of sixteen bits: 1.0 -2.0 Infinity 3e00
+the least and the greatest: -0.0 0.0 NaN
+random: 0.7308782 0.7275637
+read from a stream: 1.5 -0.0 NaN 3.4028235E38
+read from a buffer: 7.75 2.5 -1.25 2.5
+parsed and printed: 1.1754944E-38 3.0 0x1.8p0 Infinity 1.401298464324817E-45
+"#,
+    );
+}
+
+#[test]
 fn should_support_operations_with_floats() {
     assert_success(
         "samples.arithmetics.operations.floats.FloatOperations",

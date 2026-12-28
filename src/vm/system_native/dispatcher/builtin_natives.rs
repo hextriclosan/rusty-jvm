@@ -381,6 +381,7 @@ builtin_natives! {
     "java/lang/Double": static fn longBitsToDouble(l: long) -> double => sn::double::long_bits_to_double;
 
     "java/lang/Float": static fn floatToRawIntBits(f: float) -> int => sn::float::float_to_raw_int_bits;
+    "java/lang/Float": static fn intBitsToFloat(i: int) -> float => sn::float::int_bits_to_float;
 
     "java/lang/Module": static fn addReads0(from: module, to: module) -> void => sn::module::add_reads0; // todo: implement me?
     "java/lang/Module": static fn defineModule0(module: module, is_open: boolean, version: string, location: string, pns: object_array) -> void => sn::module::define_module0;
