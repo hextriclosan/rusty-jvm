@@ -700,6 +700,33 @@ The backtrace of a `Throwable` starts at the frame that made it: the frames of
 `fillInStackTrace` and of the constructors of the throwable are left out
 (`StackFramesUtil::collect_stack_trace`). It has the newest 32 frames at most.
 
+A backtrace has the frames of the code that a programmer wrote. Some frames are left out of
+it, as the reference JVM leaves them out, whether the trace is of a `Throwable` or of a
+thread:
+
+| Left out | Such as |
+|---|---|
+| each method of a hidden class: a class that the JDK makes while a program runs (`Lookup.defineHiddenClass`) | the class of a lambda, `Main$$Lambda/0x…`, and the classes of method handles, `LambdaForm$MH/0x…` |
+| a method that has the annotation `@Hidden`, in a class of the bootstrap or of the platform class loader | `Thread.runWith`, `DirectMethodHandleAccessor.invokeImpl` |
+
+So the body of a lambda is right below the method that called the lambda:
+
+```text
+ at samples.Main.lambda$main$0(Main.java:7)
+ at samples.Main.main(Main.java:8)
+```
+
+`ClassLoader.defineClass0` marks a class as hidden when the JDK asks for a hidden one
+(`JavaClass::is_hidden`). It also gives each class it defines the module of the class that it
+is defined for, as the two are in one package. Whether a method is left out is found the
+first time a stack trace comes by a frame of it, and is kept with the method
+(`StackFramesUtil::is_out_of_stack_traces`).
+
+The JDK goes by this itself. When a method called by reflection gets a wrong argument, a
+conversion inside the JDK fails. The JDK reads the stack trace of that failure, and its
+modules, to tell a refused argument from a failure of the method: it throws an
+`IllegalArgumentException` for the first.
+
 `initStackTraceElements` (`system_native/stack_trace_element.rs`) fills an element for each
 frame of the backtrace:
 
@@ -725,14 +752,14 @@ a class loader of the JDK and the version of a module of the JDK:
 ## 9. What is not there yet
 
 - **A stack trace has 32 frames at most.** The reference JVM keeps 1,024.
-- **Frames that the reference JVM hides are in a stack trace:** those of the class of a
-  lambda, of the classes that the JDK makes for method handles, and of the methods of the
-  JDK that have the annotation `@Hidden`.
-- **An argument that does not go, after `java.lang.invoke` is in use.** The JDK tells an
-  argument that its own code refused from an exception of the method by the frames in the
-  stack trace of the exception. The hidden frames above are in it, and the class of such a
-  frame has no module, so such a call throws an `InvocationTargetException` with a
-  `ClassCastException`, where the reference JVM throws an `IllegalArgumentException`.
+- **`Class.isHidden()` is false for a hidden class.**
+- **A call by reflection before `java.lang.invoke` is in use shows the native in a stack
+  trace:** `DirectMethodHandleAccessor$NativeAccessor.invoke0` and `invoke`. The reference
+  JVM has `java.lang.invoke` in use from its start, and shows
+  `DirectMethodHandleAccessor.invoke`.
+- **A `NullPointerException` of the VM does not always tell what was null.** For a parameter
+  and for the result of a call it has `Cannot invoke "String.length()"`, where the reference
+  JVM goes on with `because "<parameter3>" is null`.
 - **A class of a module of the platform class loader has the bootstrap loader,** `java.sql`
   for one. Its stack trace element has no name of a loader, where the reference JVM has
   `platform`. A printed line is the same.

@@ -37,6 +37,9 @@ pub(crate) struct JavaMethod {
     slot: i32,
     /// Which of this method's argument chunks are references — see [`JavaMethod::arg_ref_chunks`].
     arg_ref_chunks: OnceCell<Vec<bool>>,
+    /// Whether a stack trace leaves the frames of this method out. See
+    /// [`JavaMethod::is_out_of_stack_traces`].
+    out_of_stack_traces: OnceCell<bool>,
     /// Whether this is the constructor of `java.lang.Object`, at whose return an object is
     /// registered for finalization.
     object_constructor: bool,
@@ -104,6 +107,7 @@ impl JavaMethod {
             signature,
             slot,
             arg_ref_chunks: OnceCell::new(),
+            out_of_stack_traces: OnceCell::new(),
             object_constructor: class_name == "java/lang/Object" && name == "<init>",
             frame_method: OnceCell::new(),
             polymorphic_signature,
@@ -445,5 +449,67 @@ impl JavaMethod {
     /// (`Ljdk/internal/reflect/CallerSensitive;`).
     pub fn has_annotation(&self, descriptor: &str) -> bool {
         self.runtime_visible_annotations.contains(descriptor)
+    }
+
+    /// Whether a stack trace leaves the frames of this method out. `hidden` tells it the first
+    /// time, and is not asked again: the answer is of the method, and no call changes it.
+    pub(crate) fn is_out_of_stack_traces(
+        &self,
+        hidden: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        self.out_of_stack_traces.get_or_try_init(hidden).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn method() -> JavaMethod {
+        JavaMethod::new(
+            "()V".parse().unwrap(),
+            "Shape",
+            "area:()V",
+            None,
+            false,
+            Vec::new(),
+            0,
+            "area",
+            None,
+            None,
+            HashSet::new(),
+            None,
+            0,
+        )
+    }
+
+    #[test]
+    fn should_ask_once_whether_stack_traces_leave_the_method_out() {
+        let left_out = method();
+        let asked = Cell::new(0);
+        let told = |answer: bool| {
+            asked.set(asked.get() + 1);
+            Ok(answer)
+        };
+
+        assert!(left_out.is_out_of_stack_traces(|| told(true)).unwrap());
+        // kept: nobody is asked again, whatever the answer would be now
+        assert!(left_out.is_out_of_stack_traces(|| told(false)).unwrap());
+        let again = left_out.is_out_of_stack_traces(|| Err(Error::new_execution("asked again")));
+        assert!(again.unwrap());
+        assert_eq!(asked.get(), 1);
+
+        let shown = method();
+        assert!(!shown.is_out_of_stack_traces(|| Ok(false)).unwrap());
+        assert!(!shown.is_out_of_stack_traces(|| Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn should_ask_again_when_nobody_could_tell() {
+        let method = method();
+        let failed = method.is_out_of_stack_traces(|| Err(Error::new_execution("no class")));
+        assert!(failed.is_err());
+        assert!(method.is_out_of_stack_traces(|| Ok(true)).unwrap());
     }
 }

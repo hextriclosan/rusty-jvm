@@ -4009,6 +4009,40 @@ p.Type.run(Native Method)
 }
 
 #[test]
+fn should_leave_hidden_frames_out_of_a_stack_trace() {
+    // A stack trace has no frame of a class that the JDK makes while a program runs, for a
+    // lambda or for a method handle, and none of a method of the JDK that is marked as
+    // hidden: it shows the body of a lambda right below the method that called it, and a
+    // method called by a handle right below its caller. The stack of a thread has the same
+    // frames. Such a class is of the module of the class it is made for. The JDK goes by
+    // both itself: when a method called by reflection is given a wrong argument, it reads the
+    // stack trace of the failed conversion to tell a refused argument from a failure of the
+    // method, and throws an IllegalArgumentException. Output matches the reference JVM.
+    assert_success(
+        "samples.exceptions.stacktrace.hidden.HiddenFramesExample",
+        r#"in a lambda: HiddenFramesExample.where < HiddenFramesExample.lambda$main$0 < HiddenFramesExample.main
+by a method reference: HiddenFramesExample.where < HiddenFramesExample.here < HiddenFramesExample.main
+in a lambda in a lambda: HiddenFramesExample.where < HiddenFramesExample.lambda$main$2 < HiddenFramesExample.lambda$main$1 < HiddenFramesExample.main
+in a lambda that the JDK calls: HiddenFramesExample.where < HiddenFramesExample.lambda$main$3 < ImmutableCollections$List12.forEach < HiddenFramesExample.main
+by a handle, exactly: HiddenFramesExample.where < HiddenFramesExample.here < HiddenFramesExample.main
+by a handle, converted: HiddenFramesExample.where < HiddenFramesExample.here < HiddenFramesExample.main
+by a bound handle: HiddenFramesExample.where < HiddenFramesExample.onObject < HiddenFramesExample.main
+by a handle with an argument dropped: HiddenFramesExample.where < HiddenFramesExample.here < HiddenFramesExample.main
+by reflection: HiddenFramesExample.where < HiddenFramesExample.here < DirectMethodHandleAccessor.invoke < Method.invoke < HiddenFramesExample.main
+in a thread: HiddenFramesExample.where < HiddenFramesExample.lambda$main$4 < Thread.run
+frames of a thread and of a throwable, in a lambda ten calls in: 14 13
+the class of a lambda of the program is in its module: true
+the class of a lambda of the JDK is in: java.base
+an int for an int, a short for an int: 42 42
+a long, a String and nothing for an int: IllegalArgumentException (argument type mismatch), IllegalArgumentException (argument type mismatch), IllegalArgumentException
+an Integer for a String: IllegalArgumentException (argument type mismatch)
+a constructor with an int, a long and a String: 5, IllegalArgumentException (argument type mismatch), IllegalArgumentException (argument type mismatch)
+of three hundred calls, refused: 100
+"#,
+    );
+}
+
+#[test]
 fn should_print_info_about_unhandled_exception() {
     const ENTRY: &str = "samples.javacore.unhandledexception.UnhandledExceptionExample";
     // `String`'s line numbers differ between JDK releases, so take them from the reference JVM's

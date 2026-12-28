@@ -100,6 +100,24 @@ impl MethodArea {
         bytecode: &[u8],
         class_loader_ref: i32,
     ) -> Result<(String, String)> {
+        self.create_class_of(
+            fully_qualified_class_name,
+            bytecode,
+            class_loader_ref,
+            false,
+        )
+    }
+
+    /// Makes the class that `bytecode` is the class file of, for the class loader
+    /// `class_loader_ref`, and gives its internal and its external name. A class that is
+    /// `hidden` is marked so before any thread can find it.
+    pub(crate) fn create_class_of(
+        &self,
+        fully_qualified_class_name: &str,
+        bytecode: &[u8],
+        class_loader_ref: i32,
+        hidden: bool,
+    ) -> Result<(String, String)> {
         let (internal, external) = derive_internal_and_external_names(fully_qualified_class_name);
 
         if CLASSES.is_loaded(&internal) {
@@ -108,6 +126,9 @@ impl MethodArea {
 
         let model = parse(bytecode)?.into_model(internal.clone(), external.clone())?;
         let (_, java_class) = self.to_java_class(model)?;
+        if hidden {
+            java_class.mark_hidden();
+        }
         CLASSES.insert_klass(Arc::clone(&java_class), Some(class_loader_ref))?;
         trace!("<META CLASS LOADED> -> {}", java_class.this_class_name());
 

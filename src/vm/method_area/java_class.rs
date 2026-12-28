@@ -22,6 +22,7 @@ use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub const STATIC_FIELDS_START: i64 = i32::MAX as i64;
@@ -93,6 +94,8 @@ pub(crate) struct JavaClass {
     #[get = "pub"]
     invoke_dynamic_runner: InvokeDynamicRunner,
     mirror_clazz_ref: OnceLock<i32>,
+    /// Whether the JDK defined the class as a hidden one. See [`JavaClass::is_hidden`].
+    hidden: AtomicBool,
 }
 
 /// What the instructions of one class were found to mean: the fields they read and write, the
@@ -380,7 +383,21 @@ impl JavaClass {
             signature,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
+            hidden: AtomicBool::new(false),
         }
+    }
+
+    /// Notes that the class is a hidden one: what defines it does so before it hands the
+    /// class out, so no frame of the class is there before.
+    pub(crate) fn mark_hidden(&self) {
+        self.hidden.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the class is a hidden one (`Lookup.defineHiddenClass`): the class of a lambda,
+    /// and the classes that the JDK makes for method handles. No other class names it, and a
+    /// stack trace has no frame of it.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.hidden.load(Ordering::Relaxed)
     }
 
     pub fn is_interface(&self) -> bool {
@@ -714,5 +731,22 @@ impl JavaClass {
                 self.this_class_name
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_be_hidden_only_once_it_is_marked() {
+        let name = "Shape/0x0000000000000001".to_string();
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        assert!(!class.is_hidden());
+
+        class.mark_hidden();
+        assert!(class.is_hidden());
+        class.mark_hidden();
+        assert!(class.is_hidden());
     }
 }
