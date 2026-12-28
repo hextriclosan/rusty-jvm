@@ -9,6 +9,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::layout::{chunks, to_word, Field, Layout};
 use crate::vm::heap::object_size;
+use crate::vm::heap::table::Kept;
 use crate::vm::heap::zeroed;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::method_area::java_class::JavaClass;
@@ -17,6 +18,7 @@ use dashmap::DashMap;
 use once_cell::race::OnceRef;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -42,7 +44,10 @@ use std::sync::{Arc, LazyLock};
 /// Every read and write of a field is ordered as strictly as that of a `volatile` one has to be
 /// (JLS §17.4.5). The interpreter does not tell the two kinds of field apart, and on the
 /// machines this runs on the difference is an instruction it would not notice.
+///
+/// What describes the instance comes first in it, for [`ObjectKind::of`].
 #[derive(Debug)]
+#[repr(C)]
 pub(crate) struct JavaInstance {
     /// Of its class: where its fields are.
     layout: &'static Layout,
@@ -282,7 +287,10 @@ impl Serialize for JavaInstance {
 /// has to be, for the reason [`JavaInstance`] gives. Bytes copied in and out by the lot
 /// ([`read`](Self::read), [`write`](Self::write)) are not: no such copy is one a program can
 /// declare `volatile`.
+///
+/// What describes the array comes first in it, for [`ObjectKind::of`].
 #[derive(Debug)]
+#[repr(C)]
 pub(crate) struct Array {
     of: &'static ArrayType,
     /// How many bytes its elements take together.
@@ -374,8 +382,12 @@ impl_atom!(AtomicU64, u64);
 
 /// What all the arrays of one type have in common. There is one for each type an array was ever
 /// made of, and it lives as long as the VM does.
+///
+/// It says first that what it describes is an array, for [`ObjectKind::of`].
 #[derive(Debug)]
+#[repr(C)]
 pub(crate) struct ArrayType {
+    kind: ObjectKind,
     /// The name of the type as a descriptor: `[I`, `[Ljava/lang/String;`, `[[D`.
     name: &'static str,
     /// How many bytes an element takes.
@@ -415,6 +427,7 @@ impl ArrayType {
     /// A type of arrays of primitives, whose elements take `element_bytes` each.
     const fn of_primitives(name: &'static str, element_bytes: usize) -> Self {
         Self {
+            kind: ObjectKind::Array,
             name,
             element_bytes,
             references: false,
@@ -426,6 +439,7 @@ impl ArrayType {
     /// A type of arrays of anything else: of references, if the name says so.
     fn of_others(name: &'static str) -> Self {
         Self {
+            kind: ObjectKind::Array,
             name,
             element_bytes: element_bytes(name),
             references: matches!(name.as_bytes().get(1), Some(b'L' | b'[')),
@@ -874,15 +888,128 @@ impl Clone for Array {
     }
 }
 
-#[derive(Debug, Serialize, Clone)]
-pub(crate) enum HeapValue {
-    Object(JavaInstance),
-    Arr(Array),
+/// What an object on the heap is: an instance of a class, or an array.
+///
+/// An object tells it itself, to whoever has no more than where the object is. What describes
+/// an object comes first in it, the [`Layout`] of its class or its [`ArrayType`], and what
+/// describes it says first which of the two it is:
+///
+/// ```text
+///   where the object is ──▶ ┌──────────────┬────────
+///                           │ described by │ ...          a JavaInstance, or an Array
+///                           └──────┬───────┴────────
+///                                  ▼
+///                           ┌──────────────┬────────
+///                           │ ObjectKind   │ ...          a Layout, or an ArrayType
+///                           └──────────────┴────────
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum ObjectKind {
+    Instance = 1,
+    Array = 2,
 }
 
-impl HeapValue {
+impl ObjectKind {
+    /// What the object at `object` is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is where a [`JavaInstance`] or an [`Array`] is.
+    unsafe fn of(object: NonNull<()>) -> Self {
+        // SAFETY: both are laid out as C lays out a structure, and begin with a reference to
+        // what describes them. A `Layout` and an `ArrayType` are laid out the same way, and
+        // begin with their kind.
+        unsafe { **object.cast::<&'static ObjectKind>().as_ref() }
+    }
+}
+
+/// An object as the heap keeps it: where the object is, and nothing besides. It owns the
+/// object, and frees it when it is dropped.
+pub(crate) struct Block(NonNull<()>);
+
+// SAFETY: a block is an instance or an array that it owns, and both may go to another thread.
+unsafe impl Send for Block {}
+// SAFETY: what a block lends is a shared reference to an instance or to an array, and both
+// may be read and written by any number of threads.
+unsafe impl Sync for Block {}
+
+impl Block {
+    /// The object, as what it is.
+    pub(crate) fn value(&self) -> HeapValue<'_> {
+        // SAFETY: the pointer is one a block was made of, and the block is borrowed for as
+        // long as the value is.
+        unsafe { Self::lend(self.0.as_ptr()) }
+    }
+}
+
+impl From<JavaInstance> for Block {
+    fn from(instance: JavaInstance) -> Self {
+        Self(NonNull::from(Box::leak(Box::new(instance))).cast())
+    }
+}
+
+impl From<Array> for Block {
+    fn from(array: Array) -> Self {
+        Self(NonNull::from(Box::leak(Box::new(array))).cast())
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: the pointer is of a box of an instance or of an array, as the object tells,
+        // and nothing else owns the object.
+        unsafe {
+            match ObjectKind::of(self.0) {
+                ObjectKind::Instance => {
+                    drop(Box::from_raw(self.0.cast::<JavaInstance>().as_ptr()))
+                }
+                ObjectKind::Array => drop(Box::from_raw(self.0.cast::<Array>().as_ptr())),
+            }
+        }
+    }
+}
+
+// SAFETY: a block is one pointer, that of its object, which is not null. What it lends refers
+// to the object, which is where it is until the block is dropped.
+unsafe impl Kept for Block {
+    type Lent<'a> = HeapValue<'a>;
+
+    fn into_raw(self) -> *mut () {
+        let object = self.0.as_ptr();
+        std::mem::forget(self);
+        object
+    }
+
+    unsafe fn from_raw(raw: *mut ()) -> Self {
+        // SAFETY: `into_raw` made the pointer of a block, whose pointer is not null.
+        Self(unsafe { NonNull::new_unchecked(raw) })
+    }
+
+    unsafe fn lend<'a>(raw: *mut ()) -> HeapValue<'a> {
+        // SAFETY: `into_raw` made the pointer of a block, which is of an instance or of an
+        // array, as the object tells. The caller sees to it that the object is there for `'a`.
+        unsafe {
+            let object = NonNull::new_unchecked(raw);
+            match ObjectKind::of(object) {
+                ObjectKind::Instance => HeapValue::Object(object.cast::<JavaInstance>().as_ref()),
+                ObjectKind::Array => HeapValue::Arr(object.cast::<Array>().as_ref()),
+            }
+        }
+    }
+}
+
+/// An object on the heap as what it is, lent by the heap for as long as a function of it has
+/// the object in hand.
+#[derive(Debug, Serialize, Clone, Copy)]
+pub(crate) enum HeapValue<'a> {
+    Object(&'a JavaInstance),
+    Arr(&'a Array),
+}
+
+impl HeapValue<'_> {
     /// What the object takes of the heap, in bytes ([`object_size`]).
-    pub(crate) fn size(&self) -> u64 {
+    pub(crate) fn size(self) -> u64 {
         match self {
             HeapValue::Object(instance) => instance.size(),
             HeapValue::Arr(array) => array.size(),
@@ -890,10 +1017,18 @@ impl HeapValue {
     }
 
     /// What tells the class of the object from every other class.
-    pub(crate) fn class_key(&self) -> ClassKey {
+    pub(crate) fn class_key(self) -> ClassKey {
         match self {
             HeapValue::Object(instance) => instance.class_key(),
             HeapValue::Arr(array) => array.class_key(),
+        }
+    }
+
+    /// A copy of the object, with the same fields or elements: what `Object.clone()` makes.
+    pub(crate) fn copy(self) -> Block {
+        match self {
+            HeapValue::Object(instance) => instance.clone().into(),
+            HeapValue::Arr(array) => array.clone().into(),
         }
     }
 }
@@ -942,7 +1077,7 @@ mod tests {
                 "{type_name}"
             );
             assert_eq!(
-                HeapValue::Arr(Array::new(type_name, length as i32)).size(),
+                HeapValue::Arr(&Array::new(type_name, length as i32)).size(),
                 size,
                 "{type_name}"
             );
@@ -975,7 +1110,7 @@ mod tests {
         assert_eq!(instance.size(), 40);
         assert_eq!(instance.klass_id(), 7);
         assert_eq!(instance.mirrored_klass_id(), None);
-        assert_eq!(HeapValue::Object(instance).size(), 40);
+        assert_eq!(HeapValue::Object(&instance).size(), 40);
     }
 
     #[test]
@@ -1145,6 +1280,95 @@ mod tests {
             instance.get_field_value("Parent", "count").unwrap(),
             vec![6]
         );
+    }
+
+    #[test]
+    fn should_begin_with_what_describes_it_and_that_with_its_kind() {
+        // what `ObjectKind::of` reads: the first word of an object, and the first byte of
+        // what that refers to
+        assert_eq!(std::mem::offset_of!(JavaInstance, layout), 0);
+        assert_eq!(std::mem::offset_of!(Array, of), 0);
+        assert_eq!(std::mem::offset_of!(ArrayType, kind), 0);
+        for type_name in ["[Z", "[C", "[J", "[Ljava/lang/Object;", "[[I"] {
+            assert_eq!(ArrayType::of(type_name).kind, ObjectKind::Array);
+        }
+    }
+
+    #[test]
+    fn should_tell_what_an_object_is_by_where_it_is() {
+        let instance = Block::from(child());
+        assert!(matches!(
+            instance.value(),
+            HeapValue::Object(instance) if instance.klass_id() == 7
+        ));
+        // a class mirror is an instance like any other
+        let of_class = layout(3, 16, &[("java/lang/Object", &[])]);
+        let mirror = Block::from(JavaInstance::new_mirror(of_class, 9));
+        assert!(matches!(
+            mirror.value(),
+            HeapValue::Object(mirror) if mirror.mirrored_klass_id() == Some(9)
+        ));
+        // an array of any type is an array, one without elements too
+        for (type_name, length) in [("[Z", 1), ("[J", 4), ("[Ljava/lang/Object;", 0), ("[[I", 2)] {
+            let array = Block::from(Array::new(type_name, length));
+            assert!(
+                matches!(
+                    array.value(),
+                    HeapValue::Arr(array)
+                        if array.type_name() == type_name && array.get_length() == length
+                ),
+                "{type_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_have_an_object_back_from_its_pointer() {
+        let raw = Block::from(Array::new_with_values("[I", &[1, 2, 3])).into_raw();
+        assert!(!raw.is_null());
+
+        // SAFETY: the pointer is of a block that is not had back before the value is done with.
+        let lent = unsafe { Block::lend(raw) };
+        assert!(matches!(lent, HeapValue::Arr(array) if array.get_length() == 3));
+        // SAFETY: the pointer is of a block that was not had back, and nothing of it is in use.
+        let back = unsafe { Block::from_raw(raw) };
+        assert!(matches!(
+            back.value(),
+            HeapValue::Arr(array) if array.get_value(1).unwrap() == vec![2]
+        ));
+
+        let raw = Block::from(child()).into_raw();
+        // SAFETY: as above.
+        let back = unsafe { Block::from_raw(raw) };
+        assert!(matches!(back.value(), HeapValue::Object(instance) if instance.klass_id() == 7));
+    }
+
+    #[test]
+    fn should_copy_an_object_as_what_it_is() {
+        let instance = child();
+        instance
+            .set_field_value("Parent", "count", vec![5])
+            .unwrap();
+        let copy = HeapValue::Object(&instance).copy();
+        instance
+            .set_field_value("Parent", "count", vec![6])
+            .unwrap();
+        let HeapValue::Object(copied) = copy.value() else {
+            panic!("the copy of an instance is no instance");
+        };
+        assert_eq!(copied.klass_id(), 7);
+        assert_eq!(copied.get_field_value("Parent", "count").unwrap(), vec![5]);
+
+        let array = Array::new_with_values("[S", &[1, 2]);
+        let copy = HeapValue::Arr(&array).copy();
+        array.set_value(0, vec![9]).unwrap();
+        let HeapValue::Arr(copied) = copy.value() else {
+            panic!("the copy of an array is no array");
+        };
+        assert_eq!(copied.type_name(), "[S");
+        assert_eq!(copied.get_entire_value(), vec![vec![1], vec![2]]);
+        assert_eq!(copy.value().size(), HeapValue::Arr(&array).size());
+        assert_eq!(copy.value().class_key(), array.class_key());
     }
 
     #[test]

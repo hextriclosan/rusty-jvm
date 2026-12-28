@@ -67,6 +67,28 @@ What makes that right is that no thread is: the world is stopped, and no functio
 heap lends out an object for longer than it runs
 ([garbage_collection.md](garbage_collection.md) §6).
 
+### What an object is
+
+A slot says where an object is and nothing more: it is the same pointer for an instance and
+for an array. The object tells the rest itself. What describes it comes first in it, the
+`Layout` of its class or its `ArrayType`, and what describes it says first which of the two
+kinds it describes (`ObjectKind` in `vm/heap/java_instance.rs`).
+
+```text
+  a slot ──▶ ┌──────────────┬────────────────────
+             │ described by │ where its words are        a JavaInstance, or an Array
+             └──────┬───────┴────────────────────
+                    ▼
+             ┌──────────────┬────────────────────
+             │ its kind     │ the fields, or the         a Layout, or an ArrayType
+             │              │ size of an element
+             └──────────────┴────────────────────
+```
+
+So a reference of a dead object can go to an object of the other kind, and whoever asks the
+heap by it gets an instance or an array as it is now: a `HeapValue`, lent for as long as the
+function of the heap runs.
+
 ## 2. An instance
 
 An instance is a block of 64-bit words (`vm/heap/java_instance.rs`): a header, then one word
@@ -506,8 +528,9 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 ## 8. What is not there yet
 
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
-- **An object in one block.** What a slot points to says what the object is, an instance or
-  an array, and where its words are: two loads more to a field. Generated code would want the
-  words right there, and the length of an array in front of its elements.
+- **An object in one block.** What a slot points to says what describes the object and
+  where its words are, which are a block of their own: a load more to a field, and two blocks
+  of memory to take and to give back for every object. Generated code would want the words
+  right there, and the length of an array in front of its elements.
 - **Static fields in a block.** Each static field is a word of its own on the heap of the
   process, apart from the other fields of its class.

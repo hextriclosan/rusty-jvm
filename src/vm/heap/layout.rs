@@ -11,6 +11,7 @@
 //! each can be read, written and compared and swapped as one atomic word, and is at a fixed
 //! offset of eight times its place from the start of the block. See `docs/object_layout.md`.
 
+use crate::vm::heap::java_instance::ObjectKind;
 use crate::vm::helper::{i64_to_vec, is_reference, vec_to_i64};
 use indexmap::IndexMap;
 use jdescriptor::TypeDescriptor;
@@ -72,8 +73,12 @@ pub(crate) struct Field {
 
 /// Where the fields of the instances of one class are. A class has its fields for good, so there
 /// is one of these for each class that was ever instantiated, and it lives as long as the VM.
+///
+/// It says first that what it describes is an instance, for `ObjectKind::of`.
 #[derive(Debug)]
+#[repr(C)]
 pub(crate) struct Layout {
+    kind: ObjectKind,
     /// The id of the class.
     klass_id: usize,
     /// What an instance takes of the Java heap, in bytes (`object_size`): what `-Xmx` counts,
@@ -120,6 +125,7 @@ impl Layout {
             })
             .collect();
         Self {
+            kind: ObjectKind::Instance,
             klass_id,
             size,
             classes,
@@ -235,6 +241,14 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::layout;
     use super::*;
+
+    #[test]
+    fn should_say_first_that_it_describes_an_instance() {
+        // what `ObjectKind::of` reads of an instance: the first byte of its layout
+        assert_eq!(std::mem::offset_of!(Layout, kind), 0);
+        assert_eq!(of_a_child().kind, ObjectKind::Instance);
+        assert_eq!(layout(1, 16, &[]).kind, ObjectKind::Instance);
+    }
 
     /// `Child` extends `Parent`, and both declare a `name`.
     fn of_a_child() -> &'static Layout {

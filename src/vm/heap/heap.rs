@@ -4,7 +4,7 @@ use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
 use crate::vm::heap::java_instance::{
-    Array, ArrayType, ClassKey, Element, HeapValue, JavaInstance,
+    Array, ArrayType, Block, ClassKey, Element, HeapValue, JavaInstance,
 };
 use crate::vm::heap::table::Table;
 use crate::vm::jni::java_thread::JavaThread;
@@ -26,7 +26,7 @@ pub(crate) static HEAP: LazyLock<Heap> = LazyLock::new(Heap::default);
 #[derive(Debug, Serialize)]
 pub(crate) struct Heap {
     /// The objects, each in the slot its reference is the number of.
-    objects: Table<HeapValue>,
+    objects: Table<Block>,
     ref_by_stringvalue: DashMap<String, i32>,
     /// What the objects on the heap take of it, in bytes ([`HeapValue::size`]).
     used: AtomicU64,
@@ -59,9 +59,10 @@ impl Heap {
     /// for Java makes room first, which may collect and may fail (`gc::make_room`). An object the
     /// VM allocates for itself goes on the heap whatever its capacity; if that takes the heap
     /// past it, the heap is [overfull](Self::is_overfull) until it is collected.
-    fn place(&self, value: HeapValue) -> i32 {
-        let size = value.size();
-        let reference = self.objects.insert(value);
+    fn place(&self, object: impl Into<Block>) -> i32 {
+        let object = object.into();
+        let size = object.value().size();
+        let reference = self.objects.insert(object);
         let used = self.used.fetch_add(size, Ordering::Relaxed) + size;
         if used > self.capacity.load(Ordering::Relaxed) {
             self.overfull.store(true, Ordering::Relaxed);
@@ -106,7 +107,7 @@ impl Heap {
     }
 
     pub fn create_instance(&self, java_instance: JavaInstance) -> i32 {
-        self.place(Object(java_instance))
+        self.place(java_instance)
     }
 
     pub fn set_object_field_value(
@@ -289,7 +290,7 @@ impl Heap {
     }
 
     pub(crate) fn create_array(&self, type_name: &str, len: i32) -> i32 {
-        self.place(Arr(Array::new(type_name, len)))
+        self.place(Array::new(type_name, len))
     }
 
     /// Creates an array of the type `of` with `len` elements: what [`create_array`] does for
@@ -297,16 +298,16 @@ impl Heap {
     ///
     /// [`create_array`]: Self::create_array
     pub(crate) fn create_array_of(&self, of: &'static ArrayType, len: i32) -> i32 {
-        self.place(Arr(Array::of_type(of, len)))
+        self.place(Array::of_type(of, len))
     }
 
     pub(crate) fn create_array_with_values(&self, type_name: &str, array: &[i32]) -> i32 {
-        self.place(Arr(Array::new_with_values(type_name, array)))
+        self.place(Array::new_with_values(type_name, array))
     }
 
     /// Creates a `byte[]` holding `bytes`.
     pub(crate) fn create_byte_array(&self, bytes: &[u8]) -> i32 {
-        self.place(Arr(Array::new_with_bytes("[B", bytes)))
+        self.place(Array::new_with_bytes("[B", bytes))
     }
 
     pub(crate) fn get_entire_array(&self, array_ref: i32) -> Result<Array> {
@@ -541,7 +542,7 @@ impl Heap {
     pub(crate) fn inspect<R>(
         &self,
         reference: i32,
-        inspect: impl FnOnce(&HeapValue) -> R,
+        inspect: impl FnOnce(HeapValue<'_>) -> R,
     ) -> Option<R> {
         self.objects.get(reference).map(inspect)
     }
@@ -612,15 +613,18 @@ impl Heap {
     }
 
     pub(crate) fn clone_instance(&self, objectref: i32) -> Result<i32> {
-        let cloned_heap_value = {
-            self.objects.get(objectref).cloned().ok_or_else(|| {
-                Error::new_execution(&format!(
-                    "error getting object by ref {objectref} for cloning"
-                ))
-            })
+        let copy = {
+            self.objects
+                .get(objectref)
+                .map(HeapValue::copy)
+                .ok_or_else(|| {
+                    Error::new_execution(&format!(
+                        "error getting object by ref {objectref} for cloning"
+                    ))
+                })
         }?;
 
-        Ok(self.place(cloned_heap_value))
+        Ok(self.place(copy))
     }
 }
 
@@ -893,5 +897,43 @@ mod tests {
         // with none left to be used again, a reference is made
         assert_eq!(heap.create_array("[B", 6), next);
         assert_eq!(heap.object_count(), 4);
+    }
+
+    #[test]
+    fn should_lend_an_object_as_what_it_is_whatever_had_its_reference_before() {
+        use crate::vm::heap::layout::testing::layout;
+        let is_array = |heap: &Heap, reference: i32| {
+            heap.inspect(reference, |object| matches!(object, Arr(_)))
+        };
+        let heap = Heap::default();
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        let array = heap.create_array("[I", 3);
+        assert_eq!(is_array(&heap, instance), Some(false));
+        assert_eq!(is_array(&heap, array), Some(true));
+        assert_eq!(heap.class_key(instance), Some(ClassKey::Instance(3)));
+
+        // both go, and each of their references goes to an object of the other kind
+        let mut dead = sweep(&heap, |_| false);
+        dead.sort();
+        assert_eq!(dead, [instance, array]);
+        assert_eq!(is_array(&heap, instance), None);
+        heap.reuse(vec![instance]);
+        let array_after_instance = heap.create_array("[J", 2);
+        heap.reuse(vec![array]);
+        let instance_after_array = heap.create_instance(JavaInstance::new(layout(4, 24, &[])));
+        assert_eq!(
+            (array_after_instance, instance_after_array),
+            (instance, array)
+        );
+        assert_eq!(is_array(&heap, array_after_instance), Some(true));
+        assert_eq!(is_array(&heap, instance_after_array), Some(false));
+        assert_eq!(heap.get_array_len(array_after_instance).unwrap(), 2);
+        assert!(heap.get_array_len(instance_after_array).is_err());
+
+        // a copy is of the kind of what it copies
+        let copy = heap.clone_instance(array_after_instance).unwrap();
+        assert_eq!(heap.get_instance_name(copy).unwrap(), "[J");
+        let copy = heap.clone_instance(instance_after_array).unwrap();
+        assert_eq!(is_array(&heap, copy), Some(false));
     }
 }
