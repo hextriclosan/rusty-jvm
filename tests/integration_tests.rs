@@ -4529,6 +4529,31 @@ six threads making both kinds while the heap is collected: 1440434520
 }
 
 #[test]
+fn should_keep_the_fields_of_an_instance_in_its_block() {
+    // An instance is one block: what describes it, a header, and a word for every field. A new
+    // instance has every field at zero; a field of every type holds the least and the most of
+    // it; a field that is written leaves the others as they were. Fields of the same name in
+    // three classes are each of its class. Of forty fields the first and the last of each ten
+    // are written. Four hundred instances of four classes made one after the other are each as
+    // they were written. A copy has the fields of what it copies and is its own. Instances
+    // are held while the ones around them are collected. Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.instanceblocks.InstanceBlocksExample",
+        r#"a new instance has every field at zero: false 0 0 0 0 0.0 0 0.0 null null
+a field of every type holds the least of it: true -128 65535 -32768 -2147483648 -3.4028235E38 -9223372036854775808 -1.7976931348623157E308 held 2
+and the most of it: false 127 0 32767 2147483647 1.4E-45 9223372036854775807 4.9E-324 null null
+a field written leaves the others as they were: 00.00.0 000 -1nullfalse -1-1-1.00.0
+fields of the same name, each of its class: 1 2 3, base middle, 1099511627776 2.5 7
+and each written by its class: 1 20 30, base 5, 2 0 middle
+forty fields, the first and the last of each ten written: 1 -9 10 -19 twenty true 30.5 -39.5, the rest 0 true
+four hundred instances of four classes, one after the other: 400 as they were written, 60000
+a copy has the fields of what it copies, and is its own: 1125899906842624 7 q 40 true true true
+instances held while the ones around them were collected: 80 291320
+"#,
+    );
+}
+
+#[test]
 fn should_keep_the_elements_of_an_array_in_its_block() {
     // An array is one block: its type, how many bytes its elements take, and the elements.
     // Arrays of nine types of element and of every length up to 33, across the words they

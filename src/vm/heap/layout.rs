@@ -79,6 +79,9 @@ pub(crate) struct Field {
 #[repr(C)]
 pub(crate) struct Layout {
     kind: ObjectKind,
+    /// How many words a block has, the header counted in. It is read with the kind wherever
+    /// the heap lends an instance, and so is next to it.
+    words: usize,
     /// The id of the class.
     klass_id: usize,
     /// What an instance takes of the Java heap, in bytes (`object_size`): what `-Xmx` counts,
@@ -87,8 +90,6 @@ pub(crate) struct Layout {
     /// The classes an instance has fields of, `java.lang.Object` first and its own class last,
     /// each with the fields it declares.
     classes: IndexMap<String, IndexMap<String, Field>>,
-    /// How many words a block has, the header counted in.
-    words: usize,
     /// The words that hold a reference.
     references: Box<[usize]>,
 }

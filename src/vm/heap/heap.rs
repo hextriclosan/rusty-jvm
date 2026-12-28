@@ -106,7 +106,7 @@ impl Heap {
         self.overfull.store(false, Ordering::Relaxed);
     }
 
-    pub fn create_instance(&self, java_instance: JavaInstance) -> i32 {
+    pub fn create_instance(&self, java_instance: Box<JavaInstance>) -> i32 {
         self.place(java_instance)
     }
 

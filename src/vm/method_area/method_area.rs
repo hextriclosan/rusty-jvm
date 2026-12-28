@@ -184,7 +184,10 @@ impl MethodArea {
         Ok((name, Arc::new(JavaClass::from_model(model)?)))
     }
 
-    pub fn create_instance_with_default_fields(&self, class_name: &str) -> Result<JavaInstance> {
+    pub fn create_instance_with_default_fields(
+        &self,
+        class_name: &str,
+    ) -> Result<Box<JavaInstance>> {
         Ok(JavaInstance::new(CLASSES.get(class_name)?.layout()?))
     }
 

@@ -165,10 +165,10 @@ classDiagram
     Array "N" --> "1" ArrayType
 ```
 
-A slot of the table is one pointer, to the object. The object tells what it is itself: what
-describes it comes first in it, its `Layout` or its `ArrayType`, and that says first whether it
-describes an instance or an array. The heap lends an object as what it is, a `HeapValue`, for
-as long as one of its functions runs.
+A slot of the table is one pointer, to the object, which is one block of memory. The object
+tells what it is itself: what describes it comes first in it, its `Layout` or its `ArrayType`,
+and that says first whether it describes an instance or an array. The heap lends an object as
+what it is, a `HeapValue`, for as long as one of its functions runs.
 
 An instance is a block of 64-bit words, a header and then a word for every field; which field
 is in which word is in the `Layout` of its class, once for all its instances. An array is its

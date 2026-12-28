@@ -217,7 +217,10 @@ pub(super) mod testing {
 
     /// An instance of a class that extends `java.lang.ref.Reference` by way of `classes`, which
     /// declare no fields, with `referent` as its referent.
-    pub(in crate::vm::gc) fn reference_object(classes: &[&str], referent: i32) -> JavaInstance {
+    pub(in crate::vm::gc) fn reference_object(
+        classes: &[&str],
+        referent: i32,
+    ) -> Box<JavaInstance> {
         let of_reference: &[(&str, &str)] = &[
             (REFERENT, "Ljava/lang/Object;"),
             ("queue", "Ljava/lang/ref/ReferenceQueue;"),
