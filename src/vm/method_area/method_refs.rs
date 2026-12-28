@@ -18,7 +18,7 @@
 
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::java_instance::ClassKey;
-use crate::vm::helper::argument_length;
+use crate::vm::helper::{argument_length, ref_arg_chunks};
 use crate::vm::method_area::java_method::JavaMethod;
 use jdescriptor::MethodDescriptor;
 use once_cell::race::OnceBox;
@@ -99,6 +99,9 @@ pub(crate) struct MethodRef {
     /// How many chunks of the operand stack the arguments take as the descriptor of the
     /// constant has them. The object the method is called on is not counted.
     argument_chunks: usize,
+    /// Which of those chunks hold a reference. A method of a polymorphic signature has no
+    /// descriptor that tells: only the constant that calls it has the types of the call.
+    argument_references: Box<[bool]>,
     /// What `invokestatic` calls, kept once the class of it is initialized: from then on there
     /// is nothing left to do before the call.
     of_static: OnceLock<Target>,
@@ -176,12 +179,16 @@ impl MethodRef {
         descriptor: &str,
         of_interface: bool,
     ) -> Result<Self> {
-        let argument_chunks = argument_chunks(&descriptor.parse()?)?;
+        let parsed: MethodDescriptor = descriptor.parse()?;
+        let argument_chunks = argument_chunks(&parsed)?;
+        let argument_references = ref_arg_chunks(&parsed, false)?.into_boxed_slice();
+        debug_assert_eq!(argument_references.len(), argument_chunks);
         Ok(Self {
             class_name: class_name.into(),
             signature: format!("{method_name}:{descriptor}").into(),
             of_interface,
             argument_chunks,
+            argument_references,
             of_static: OnceLock::new(),
             of_special: OnceLock::new(),
             of_first_classes: Default::default(),
@@ -195,6 +202,12 @@ impl MethodRef {
 
     pub(crate) fn signature(&self) -> &str {
         &self.signature
+    }
+
+    /// Which chunks of the arguments hold a reference, as the descriptor of the constant has
+    /// them, in the order they are passed. The object the method is called on is not counted.
+    pub(crate) fn argument_references(&self) -> &[bool] {
+        &self.argument_references
     }
 
     pub(crate) fn is_of_interface(&self) -> bool {
@@ -290,6 +303,27 @@ mod tests {
     /// Whether `implementation` is the very method `method`.
     fn is(implementation: Option<Implementation>, method: &Arc<JavaMethod>) -> bool {
         implementation.is_some_and(|found| std::ptr::eq(&*found, &**method))
+    }
+
+    #[test]
+    fn should_keep_which_arguments_of_a_constant_are_references() {
+        // a chunk for each argument, and two for a long and for a double
+        let read = method_ref("(IJLjava/lang/String;D[[IZ)Ljava/lang/Object;");
+        assert_eq!(
+            read.argument_references(),
+            [false, false, false, true, false, false, true, false]
+        );
+        assert_eq!(read.argument_references().len(), read.argument_chunks());
+
+        // the object the method is called on is not counted, nor what the method returns
+        assert_eq!(
+            method_ref("()Ljava/lang/Object;").argument_references(),
+            [false; 0]
+        );
+        assert_eq!(
+            method_ref("(Ljava/lang/Object;)V").argument_references(),
+            [true]
+        );
     }
 
     #[test]

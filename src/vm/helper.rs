@@ -108,30 +108,48 @@ pub fn receiver_only_chunks(has_this: bool) -> Vec<bool> {
 /// call site.
 ///
 /// A `@PolymorphicSignature` method's own descriptor is a placeholder, but the constant pool entry
-/// that invoked it carries the real types (JVMS §5.4.3.3), so `call_site_descriptor` classifies the
-/// arguments exactly when it is the descriptor those arguments were popped against.
+/// that invoked it carries the real types (JVMS §5.4.3.3). `call_site_references` is what that
+/// descriptor says of the arguments: which of their chunks hold a reference, the receiver not
+/// counted. The call site read its descriptor once and kept this of it
+/// ([`MethodRef::argument_references`](crate::vm::method_area::method_refs::MethodRef::argument_references)),
+/// so nothing is parsed for a call. It classifies the arguments exactly when it is of the
+/// descriptor those arguments were popped against.
 ///
 /// `fallback_chunks` is what the method itself can say — for a polymorphic target, its receiver and
 /// nothing more.
 ///
-/// `None` means the caller had no call-site descriptor to offer — VM-side MethodHandle dispatch
-/// passes a resolved method's own signature, which for a polymorphic target is the placeholder.
-/// That case falls back to [`receiver_only_chunks`]: the receiver is known either way, and tagging
-/// from a descriptor that describes a different call would put `Slot::Ref` on the wrong values.
+/// `None` means the caller had no call site to go by — VM-side MethodHandle dispatch passes a
+/// resolved method's own signature, which for a polymorphic target is the placeholder. That case
+/// falls back to [`receiver_only_chunks`]: the receiver is known either way, and tagging from a
+/// descriptor that describes a different call would put `Slot::Ref` on the wrong values.
 ///
-/// The fallback also catches a descriptor that parses but does not fit the arguments, though the
-/// provenance check is what makes this sound — a placeholder whose chunk count happens to match
-/// would otherwise be accepted, and its `Object` parameters would tag primitives as references.
+/// The fallback also catches a descriptor that does not fit the arguments, though the provenance
+/// check is what makes this sound — a placeholder whose chunk count happens to match would
+/// otherwise be accepted, and its `Object` parameters would tag primitives as references.
 pub fn polymorphic_arg_slots(
-    call_site_descriptor: Option<&str>,
+    call_site_references: Option<&[bool]>,
     has_this: bool,
     fallback_chunks: &[bool],
     method_args: &[i32],
 ) -> Vec<Slot> {
-    let from_call_site = call_site_descriptor
-        .and_then(|descriptor| descriptor.parse::<MethodDescriptor>().ok())
-        .and_then(|descriptor| ref_arg_chunks(&descriptor, has_this).ok())
-        .and_then(|chunks| arg_slots(&chunks, method_args).ok());
+    let receiver = usize::from(has_this);
+    let from_call_site = call_site_references
+        .filter(|references| references.len() + receiver == method_args.len())
+        .map(|references| {
+            // the receiver is a reference whatever the descriptor says of the arguments
+            let of_all = [true]
+                .into_iter()
+                .take(receiver)
+                .chain(references.iter().copied());
+            let slot = |(&value, is_ref)| {
+                if is_ref {
+                    Slot::Ref(value)
+                } else {
+                    Slot::Value(value)
+                }
+            };
+            method_args.iter().zip(of_all).map(slot).collect()
+        });
 
     from_call_site.unwrap_or_else(|| {
         method_args
@@ -343,15 +361,38 @@ mod tests {
     /// them fully — the placeholder on the method never could.
     #[test]
     fn should_classify_polymorphic_arguments_from_the_call_site() {
+        let call_site = of_call_site("(Ljava/lang/Object;I)Ljava/lang/Object;");
         assert_eq!(
-            polymorphic_arg_slots(
-                Some("(Ljava/lang/Object;I)Ljava/lang/Object;"),
-                true,
-                RECEIVER_ONLY,
-                &[4, 9, 2]
-            ),
+            polymorphic_arg_slots(Some(&call_site), true, RECEIVER_ONLY, &[4, 9, 2]),
             vec![Slot::Ref(4), Slot::Ref(9), Slot::Value(2)]
         );
+        // a long and a double take two chunks each, and neither is a reference
+        let wide = of_call_site("(J[ID)V");
+        assert_eq!(
+            polymorphic_arg_slots(Some(&wide), true, RECEIVER_ONLY, &[4, 0, 5, 9, 0, 7]),
+            vec![
+                Slot::Ref(4),
+                Slot::Value(0),
+                Slot::Value(5),
+                Slot::Ref(9),
+                Slot::Value(0),
+                Slot::Value(7),
+            ]
+        );
+        // a static method has no receiver, and one of no arguments only its receiver
+        assert_eq!(
+            polymorphic_arg_slots(Some(&call_site), false, &[], &[9, 2]),
+            vec![Slot::Ref(9), Slot::Value(2)]
+        );
+        assert_eq!(
+            polymorphic_arg_slots(Some(&of_call_site("()V")), true, RECEIVER_ONLY, &[4]),
+            vec![Slot::Ref(4)]
+        );
+    }
+
+    /// What a call site keeps of its descriptor: which chunks of the arguments are references.
+    fn of_call_site(call_site_descriptor: &str) -> Vec<bool> {
+        ref_arg_chunks(&descriptor(call_site_descriptor), false).unwrap()
     }
 
     /// VM-side MethodHandle dispatch has no call-site descriptor to offer, so only the receiver is
@@ -374,10 +415,10 @@ mod tests {
     /// a call-site descriptor it would tag an `int` argument as a reference.
     #[test]
     fn should_show_why_a_placeholder_cannot_be_detected_by_inspection() {
-        let placeholder = "([Ljava/lang/Object;)Ljava/lang/Object;";
+        let placeholder = of_call_site("([Ljava/lang/Object;)Ljava/lang/Object;");
 
         assert_eq!(
-            polymorphic_arg_slots(Some(placeholder), true, RECEIVER_ONLY, &[4, 7]),
+            polymorphic_arg_slots(Some(&placeholder), true, RECEIVER_ONLY, &[4, 7]),
             vec![Slot::Ref(4), Slot::Ref(7)] // the 7 is really an int
         );
         assert_eq!(
@@ -390,13 +431,20 @@ mod tests {
     /// the wrong values.
     #[test]
     fn should_fall_back_when_the_descriptor_does_not_fit() {
+        // one argument too few, and one too many
         assert_eq!(
-            polymorphic_arg_slots(Some("(I)V"), true, RECEIVER_ONLY, &[4, 9, 2]),
+            polymorphic_arg_slots(Some(&of_call_site("(I)V")), true, RECEIVER_ONLY, &[4, 9, 2]),
             vec![Slot::Ref(4), Slot::Value(9), Slot::Value(2)]
         );
+        let two_objects = of_call_site("(Ljava/lang/Object;Ljava/lang/Object;)V");
         assert_eq!(
-            polymorphic_arg_slots(Some("not a descriptor"), true, RECEIVER_ONLY, &[4, 9]),
+            polymorphic_arg_slots(Some(&two_objects), true, RECEIVER_ONLY, &[4, 9]),
             vec![Slot::Ref(4), Slot::Value(9)]
+        );
+        // a receiver that the call has and the caller did not say
+        assert_eq!(
+            polymorphic_arg_slots(Some(&of_call_site("(I)V")), false, &[], &[4, 9]),
+            vec![Slot::Value(4), Slot::Value(9)]
         );
     }
 

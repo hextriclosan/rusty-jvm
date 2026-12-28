@@ -20,11 +20,15 @@ use tracing::trace;
 /// question for a `@PolymorphicSignature` intrinsic, where the declared descriptor is the
 /// placeholder `(Object[])Object` and the real types live at the call site instead.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SignatureOrigin {
+pub(crate) enum SignatureOrigin<'a> {
     /// Read from the constant pool entry that made the call. For a polymorphic method this is the
     /// descriptor the call was written with, so it names the real argument and return types
     /// (JVMS §5.4.3.3).
-    CallSite,
+    ///
+    /// It comes with what the constant kept of that descriptor: which chunks of the arguments
+    /// hold a reference, the receiver not counted
+    /// ([`MethodRef::argument_references`](crate::vm::method_area::method_refs::MethodRef::argument_references)).
+    CallSite(&'a [bool]),
     /// A resolved method's own declared signature, handed over by VM-side MethodHandle dispatch.
     /// For a polymorphic target that is the placeholder, which describes neither the real types nor
     /// the real widths — and cannot be told apart from a fitting descriptor by inspection, since a
@@ -35,7 +39,7 @@ pub(crate) enum SignatureOrigin {
 pub(crate) fn invoke(
     stack_frames: &mut StackFrames,
     full_signature: &str,
-    signature_origin: SignatureOrigin,
+    signature_origin: SignatureOrigin<'_>,
     method_args: &[i32],
     java_method: &JavaMethod,
     class_name: &str,
@@ -46,7 +50,7 @@ pub(crate) fn invoke(
 
         // The name and the descriptor the call was written with are for a polymorphic method
         // alone: any other is called as what it is.
-        let (method_name, call_site_descriptor) = if is_polymorphic {
+        let (method_name, call_site_descriptor, call_site_references) = if is_polymorphic {
             let (method_name, descriptor) = full_signature.split_once(':').ok_or_else(|| {
                 Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
             })?;
@@ -54,13 +58,14 @@ pub(crate) fn invoke(
             // Only a call-site descriptor describes a polymorphic call's real types; a resolved
             // method's own is the placeholder. Nothing distinguishes them by inspection, so
             // provenance has to be carried here rather than guessed at.
-            let call_site_descriptor = match signature_origin {
-                SignatureOrigin::CallSite => Some(descriptor),
-                SignatureOrigin::ResolvedMethod => None,
-            };
-            (method_name, call_site_descriptor)
+            match signature_origin {
+                SignatureOrigin::CallSite(references) => {
+                    (method_name, Some(descriptor), Some(references))
+                }
+                SignatureOrigin::ResolvedMethod => (method_name, None, None),
+            }
         } else {
-            ("", None)
+            ("", None, None)
         };
 
         let result = if is_polymorphic {
@@ -76,7 +81,7 @@ pub(crate) fn invoke(
             // re-enters Java before installing that frame. A temporary root scope covers it without
             // disturbing which frame the wrappers see as the top one.
             let args = polymorphic_arg_slots(
-                call_site_descriptor,
+                call_site_references,
                 !is_static,
                 java_method.arg_ref_chunks()?,
                 method_args,

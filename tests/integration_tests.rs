@@ -2797,6 +2797,29 @@ three hundred calls of two handles on two classes in turn: 3450
 }
 
 #[test]
+fn should_hold_the_objects_among_the_arguments_of_a_handle_call() {
+    // A call of a method handle is written with the types of its arguments, and the constant of
+    // the call keeps which of them are references: by that the VM holds the objects while the
+    // call gets to its method, and reads no descriptor for a call. A handle is called with
+    // eight arguments, objects among an int, a long, a double and a float, all made for the
+    // call, and the class of its method collects the heap in its initializer before the method
+    // takes them. Handles of five shapes of arguments are called a hundred times, a method
+    // collects before it reads a string made for the call, a handle is called on an object and
+    // bound to one, and a variable is set by its handle with collections in between. Output
+    // matches the reference JVM.
+    assert_success(
+        "samples.reflection.methodhandlearguments.MethodHandleArgumentsExample",
+        r#"Late is initialized, after a collection
+made for the call 7 1099511627776 samples.reflection.methodhandlearguments.MethodHandleArgumentsExample$Box 2.5 3:3 0.5 end
+two hundred calls with eight arguments: 8060
+a hundred rounds of five shapes of arguments: 85040352483590 ababnoneababnoneababnoneababnone
+on an object, with a collection in the method: <held>257698037760 [bound]5
+a variable set by its handle fifty times: v49 true 7
+"#,
+    );
+}
+
+#[test]
 fn should_work_with_method_handle() {
     assert_success(
         "samples.reflection.methodhandleexample.MethodHandleExample",

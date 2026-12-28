@@ -336,6 +336,13 @@ Nearly every instruction is run on objects of one class or of two, and finds the
 the constant itself. An instruction that is run on objects of many classes, as
 `key.hashCode()` in `HashMap` is, finds the methods of the later ones in a map of its own.
 
+With the names, the constant keeps what its descriptor says of the arguments: how many
+chunks of the operand stack they take, and which of the chunks hold a reference. A call of a
+method of a polymorphic signature, `MethodHandle.invokeExact` for one, goes by the second: the
+method has no descriptor that tells, only the constant that calls it has the types of the
+call. The VM holds the arguments that are objects by it while the call gets to its method,
+and reads no descriptor for a call.
+
 What is found once stays true: no class is ever unloaded, and none comes by other methods.
 A static method is the one thing that is not kept at once. The call has the class of the
 method initialized first ([class_static_initialization.md](class_static_initialization.md)),
