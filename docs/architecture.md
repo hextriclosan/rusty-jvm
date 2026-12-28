@@ -98,6 +98,52 @@ of the VM.
 ### 2.2 Class Static Initialization
 Refer to the dedicated document [class_static_initialization.md](class_static_initialization.md).
 
+### 2.3 A class that threads load at the same moment
+
+A class is in `CLASSES` under its name and under its id, the number its instances have in
+their header. Whatever thread finds a class there finds two things true of it:
+
+- **It is complete.** It has its mirror, the `java.lang.Class` object of the class.
+  `LoadedClasses::define` takes the id of the class, makes the mirror, gives it to the class,
+  and puts the class in the table after that.
+- **It is the one class of its name.** Reading and parsing are not done one thread at a
+  time: two threads that find no class of a name each read the bytes and each build a
+  `JavaClass`. One thread at a time is in `define`. The first has its class put in the table;
+  the second finds that class there and goes on with it, and the `JavaClass` it built is
+  dropped. So a class has one `JavaClass`, one mirror and one set of static fields, and is
+  initialized once (§2.2).
+
+```mermaid
+sequenceDiagram
+    participant A as Thread A
+    participant B as Thread B
+    participant D as define<br/>(one thread at a time)
+    participant T as CLASSES
+
+    par no Foo in the table
+        A->>A: read, parse, build JavaClass (a)
+    and
+        B->>B: read, parse, build JavaClass (b)
+    end
+    A->>D: define(a)
+    B->>D: define(b), waits
+    D->>T: Foo?
+    T-->>D: none
+    D->>D: take an id, make the mirror, give it to (a)
+    D->>T: put (a) by its id, then by its name
+    D-->>A: (a)
+    D->>T: Foo?
+    T-->>D: (a)
+    D-->>B: (a), and (b) is dropped
+```
+
+An array class goes the same way, after the class of its elements and after the array
+classes between that one and it, from the innermost out: each has its mirror when the next,
+whose mirror refers to it as its component type, is made. `java/lang/Object` and
+`java/lang/Class` are the two that are in the table before they have their mirrors, as the
+VM starts and one thread runs: a mirror is an instance of the second, which is a subclass of
+the first.
+
 ---
 
 ## 3. Heap Memory Model
