@@ -1,0 +1,1108 @@
+# Just-in-time compilation
+
+> Status: **a plan.** None of it is built. The document has two parts:
+>
+> | Part | Sections | Tells | When the plan is done |
+> |---|---|---|---|
+> | I | 1 to 8 | how the compiler works | stays, and tells what is there |
+> | II | 9 to 12 | how it is built, phase by phase | goes |
+>
+> Part I is written as the compiler will be. Until a phase of Part II is done, what Part I
+> tells of it is what is aimed at. The last step of the plan makes this document a plain
+> description of the architecture, as the other documents are (§10, phase 5).
+
+---
+
+> **Part I: how it works**
+
+## 1. At a glance
+
+The VM starts every method in the interpreter loop ([architecture.md](architecture.md) §4).
+A just-in-time compiler, a JIT, makes machine code of a method while the program runs. It
+does that only for a method that runs often, a *hot* one. The interpreter runs the rest, and
+the two hand a method over to each other in the middle of it.
+
+```mermaid
+flowchart LR
+    BC["the bytecode<br/>of a method"] --> INT["the interpreter<br/>every method starts here"]
+    INT -- "counts calls<br/>and loop rounds" --> HOT{"hot?"}
+    HOT -- no --> INT
+    HOT -- yes --> COMP["the compiler<br/>bytecode to machine code"]
+    COMP --> CODE["compiled code<br/>of the method"]
+    CODE -- "a call, a return,<br/>an exception" --> INT
+    INT -- "the next call,<br/>loop round or return" --> CODE
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    class BC,INT now
+    class HOT,COMP,CODE new
+```
+
+Green is the interpreter, red is the compiler.
+
+| | |
+|---|---|
+| **1 rule** | whenever the VM looks at a frame, the frame is right (§2) |
+| **1 folder** | all of the compiler is in `src/vm/jit/` (§5) |
+| **2 options** | `-Xjit` turns the compiler on, `-Xint` turns it off (§3) |
+| **4 ways to run a work** | the performance tests run each work on this VM and on OpenJDK, with and without the compiler of each (§7) |
+
+The words of this document:
+
+| Word | Meaning |
+|---|---|
+| hot | run often: by the count of its calls and of the rounds of its loops |
+| compiled code | the machine code the compiler made of one method |
+| handler | the interpreter's own code for one bytecode instruction |
+| to leave | compiled code returns to the interpreter loop, which goes on from the frames |
+| to write back | to put the values that compiled code has in registers into the frame |
+| poll | where a thread looks whether it was asked to stop ([threading.md](threading.md) §11) |
+
+---
+
+## 2. The one rule: the frame is the truth
+
+Everything the VM knows of a method that runs is in its `StackFrame`
+([architecture.md](architecture.md) §5.3): the locals and the operand stack in tagged slots,
+the instruction it is at, the monitors it holds. Much of the VM reads it:
+
+| Who looks at the frames | What for |
+|---|---|
+| the collector | the roots: the tagged slots, less the locals the method no longer holds ([garbage_collection.md](garbage_collection.md) §2) |
+| an exception | the handler, by the instruction each frame is at, and the frames to unwind |
+| a stack trace, `getCallerClass`, a dump of another thread | the method and the line of each frame |
+| a `NullPointerException` | the instruction, for its helpful message |
+| a return, an unwind | the monitor of a `synchronized` method, to release it |
+
+A compiler usually keeps the values of a method in registers and in a machine frame of its
+own. Then each reader in this table needs a second way to read: maps of references, tables
+for unwinding, and data to build an interpreter's frame from a machine frame.
+
+This compiler does not do that. It has one rule:
+
+> **Compiled code works on the `StackFrame` the interpreter works on. Whenever the VM can
+> look at a frame, the frame is right: its values and their tags are in its slots, and it
+> is at the instruction it runs.**
+
+```mermaid
+flowchart LR
+    subgraph ENGINES["two ways to run a method"]
+        direction TB
+        I["the interpreter"]
+        C["compiled code"]
+    end
+    F["the StackFrame<br/>slots · tags · pc · monitors"]
+    subgraph READERS["who reads a frame: nothing changes here"]
+        direction TB
+        GC["the collector"]
+        EX["exceptions"]
+        ST["stack traces"]
+        MON["monitors"]
+    end
+    I <--> F
+    C <--> F
+    F --> GC & EX & ST & MON
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    class I,F,GC,EX,ST,MON now
+    class C new
+```
+
+The VM can look at a frame in four places, and nowhere else:
+
+- compiled code calls the VM: a handler, or a function that allocates;
+- a poll finds that the thread was asked to stop;
+- compiled code calls another method;
+- compiled code leaves.
+
+Between two such places compiled code has its values in registers. At each of them it writes
+back what changed:
+
+```mermaid
+sequenceDiagram
+    participant R as registers
+    participant F as the StackFrame
+    participant VM as the VM
+    Note over R: a loop runs with its values in registers
+    R->>R: add, compare, branch
+    R->>R: poll: nobody asks
+    R->>R: add, compare, branch
+    Note over R,VM: the next poll finds a request
+    R->>F: write back the values, their tags, the pc
+    R->>VM: poll()
+    VM-->>F: the collector reads the roots of the frame
+    VM-->>R: go on
+    Note over R: the loop goes on, the values still in registers
+```
+
+What the rule buys:
+
+| | |
+|---|---|
+| The collector, exceptions, stack traces, monitors | work as they are. They do not know that code was compiled. |
+| Leaving compiled code | is possible at every instruction. The interpreter goes on from the same frame. |
+| Entering it in the middle of a method | is possible at every loop. The values are in the frame already. |
+| An instruction the compiler has no code for | is run by the interpreter's handler, called from compiled code. |
+| An exception | is thrown by the interpreter. Compiled code leaves, and the interpreter runs the instruction that throws. |
+| Maps of references in machine frames | are not needed. |
+| A mistake in a write-back | is found by `-XX:+GCStressAtSafepoints`, as a missing root is found. |
+
+What it costs:
+
+- **A store for every value that changed**, at each place the VM can look. In a loop with no
+  call that is the poll, and only when the poll finds a request.
+- **A `StackFrame` for every call**, with its slots.
+- **No method inside another.** Code of two methods in one piece would need two frames where
+  the VM looks (§8).
+
+JavaScriptCore and SpiderMonkey start the same way: their first compilers keep the frame of
+their interpreters, for the same reasons.
+
+---
+
+## 3. From a method to its code
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "interpreted" as Interpreted
+    state "being compiled" as Compiling
+    state "compiled" as Compiled
+    state "interpreted for good" as Never
+    [*] --> Interpreted
+    Interpreted --> Interpreted : a call or a loop round is counted
+    Interpreted --> Compiling : the count gets to the threshold
+    Compiling --> Compiled : its code is made
+    Compiling --> Never : its code is not to be made out
+```
+
+- **Counting.** The `FrameMethod` of a method has a counter. A call of the method adds to
+  it, and so does a backward branch in it. A method with one long loop gets hot by its
+  rounds.
+- **Compiling.** The thread that gets to the threshold compiles the method, and then runs
+  the code. Other threads interpret the method until the code is there. A method is
+  compiled once.
+- **Running.** Before the loop interprets an instruction, it looks whether the method has
+  code with a way in at that instruction (§4.1). A frame that was interpreted when its
+  method got its code goes on in the code at its next loop round, or when a call returns to
+  it.
+- **Keeping.** Code is never freed, as no class is ever unloaded.
+- **Not compiling.** A method with `jsr` or `ret`, or one whose operand stack the compiler
+  cannot follow, stays interpreted. `reference_locals.rs` treats such code the same way.
+- **Trying itself.** When the compiler is turned on, it compiles one small function and runs
+  it. On a machine that does not run generated code, the VM says so and interprets.
+
+The options:
+
+| Option | |
+|---|---|
+| `-Xjit` | turns the compiler on: hot methods run as compiled code |
+| `-Xint` | turns it off: everything is interpreted |
+| `-Xcomp` | compiles every method before its first call. It is for tests: the whole suite then runs as compiled code. |
+| `-XX:CompileThreshold=<n>` | how many calls and loop rounds make a method hot |
+| `-Xlog:jit` | a line for each method compiled, and at the start the machine it compiles for |
+
+A line of the log tells what became of a method, and the tests read it (§11):
+
+```text
+ [jit] Sum.sum(I)J: 5 blocks, 2 ways in, 14 in machine code, 0 by a function, 2 by the handler, 212 bytes, 0.3 ms
+```
+
+**Which is the default.** Until the last phase of the plan the VM interprets, and `-Xjit` is
+the one way to turn the compiler on. The last phase turns that round: the compiler is on,
+and `-Xint` is the way to turn it off (§10, phase 5). `-Xcomp` and the threshold say how the
+compiler works when it is on. They do not turn it on.
+
+`-Xjit` is the name OpenJ9 has for the option. The others are HotSpot's.
+
+---
+
+## 4. What compiled code is
+
+### 4.1 The shape of a compiled method
+
+One method becomes one machine function. It gets the slots of the frame and the instruction
+to start at, and it returns when the method returns or when it leaves.
+
+```mermaid
+flowchart TD
+    IN(["the loop enters:<br/>the frame, and the instruction it is at"]) --> SW{"which way in?"}
+    SW -- "instruction 0" --> B0["block of the start"]
+    SW -- "a loop head" --> B1["block of the loop"]
+    SW -- "after a call" --> B2["block after the call"]
+    SW -- "a handler" --> B3["block of the handler"]
+    B0 --> B1
+    B1 -- "loop round" --> POLL{"asked to stop?"}
+    POLL -- no --> B1
+    POLL -- yes --> PO["write back, poll()"] --> B1
+    B1 --> CALL["a call of a method<br/>with no code"]
+    CALL --> OUT
+    B2 --> RET["the return"]
+    B3 --> RET
+    RET --> OUT(["leaves: the loop goes on<br/>from the frame on top"])
+
+    classDef way fill:#e8eaf6,stroke:#3949ab,color:#000
+    class IN,OUT way
+```
+
+**Ways in.** The loop can enter the code where the frame alone tells everything:
+
+| Way in | When |
+|---|---|
+| instruction 0 | a call of the method |
+| a loop head | a backward branch of a frame that was interpreted until now |
+| after a call | the callee returned to this frame |
+| a handler | an exception was caught in this frame |
+| after an instruction the interpreter ran | the instruction threw nothing, and the frame goes on |
+
+**Ways out.** There is one. Compiled code leaves, and the loop goes on from whatever frame is
+on top, as it does after every instruction it interprets:
+
+| Why compiled code leaves | The frame on top is then |
+|---|---|
+| the method called one that has no code | the callee's |
+| the method returned to the loop | the caller's, with the value on its operand stack |
+| an instruction threw | the one with the handler, or none |
+| a check failed: a null, a zero divisor, an index | its own, at the instruction. The interpreter runs it again and throws. |
+| a method it called left | whatever the callee left on top (§4.4) |
+
+Compiled code never throws and never unwinds by itself.
+
+### 4.2 Four kinds of instruction
+
+| Kind | Instructions | What the compiler emits |
+|---|---|---|
+| **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found | machine instructions, and nothing else |
+| **by a small function of the VM** | `new`, the frame of a call, a cast | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
+| **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, `ldc`, `aastore`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
+| **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
+
+The third row is what makes the compiler complete: it can compile every method, and what it
+has no code for, the interpreter does for it.
+
+```mermaid
+sequenceDiagram
+    participant L as the interpreter loop
+    participant C as compiled code
+    participant H as a handler
+    L->>C: enter at instruction 0
+    Note over C: machine code
+    C->>H: athrow, monitorenter, ldc …
+    H-->>C: done, the frame is still on top
+    Note over C: machine code
+    C->>H: a call of a native method
+    H-->>C: another frame is on top
+    C-->>L: leaves
+    Note over L: goes on from the frames
+    L->>C: enter after the call
+    Note over C: machine code
+    C-->>L: leaves at its return
+```
+
+### 4.3 An example
+
+```java
+static long sum(int n) {
+    long s = 0;
+    for (int i = 0; i < n; i++) { s += i; }
+    return s;
+}
+```
+
+One round of the loop is ten bytecodes:
+
+```text
+  4: iload_3          i
+  5: iload_0          n
+  6: if_icmpge 20     out of the loop if i >= n
+  9: lload_1          s
+ 10: iload_3          i
+ 11: i2l
+ 12: ladd
+ 13: lstore_1         s = s + i
+ 14: iinc 3, 1        i++
+ 17: goto 4
+```
+
+Compiled, it has `n`, `s` and `i` in registers for as long as nobody looks:
+
+```text
+ loop:   cmp   i, n                 ; iload_3, iload_0, if_icmpge
+         b.ge  out
+         add   s, s, i, sxtw        ; lload_1, iload_3, i2l, ladd, lstore_1
+         add   i, i, #1             ; iinc
+         ldr   t, [context, #stop]  ; the poll of the backward branch
+         cbz   t, loop
+                                    ; asked to stop: write s and i back to the frame,
+                                    ; call poll(), and go on at loop
+```
+
+The listing is a sketch of what is aimed at, not what the code generator printed.
+
+### 4.4 Calls
+
+Compiled code calls compiled code. The VM makes the frame of the callee, as it does for the
+interpreter, and the caller then calls the code of the callee on the machine stack.
+
+```mermaid
+sequenceDiagram
+    participant L as the interpreter loop
+    participant A as code of caller()
+    participant V as the VM
+    participant B as code of callee()
+    L->>A: enter
+    A->>V: make the frame of the callee
+    V-->>A: here is its code
+    A->>B: call
+    Note over B: runs to its return
+    B-->>A: returned: the value is on your operand stack
+    Note over A: goes on after the call
+    A-->>L: leaves at its own return
+```
+
+- **A callee with no code.** The caller leaves, and the loop interprets the callee. When it
+  returns, the loop enters the caller again after the call.
+- **When the callee leaves, the caller leaves.** A callee that calls an interpreted method,
+  or throws, returns "left". The caller then leaves too, and so on down to the loop. The
+  frames are right, so the loop goes on from them: it enters each caller again after its
+  call, or finds the handler of the exception. The machine stack is only a faster way
+  through the frames, given up whenever something else has to happen.
+- **`invokevirtual` and `invokeinterface`.** The class of the receiver is compared with the
+  two the instruction has kept ([architecture.md](architecture.md) §5.1). Another class goes
+  by the handler.
+- **The machine stack.** The check for room that `Engine::execute` makes is made at a call
+  of compiled code too. A call with no room leaves: the loop then runs the callee with no
+  machine frame, up to the limit of the Java stack.
+
+### 4.5 Polls
+
+Compiled code polls where the interpreter's count of instructions does not reach: at every
+backward branch, and at its start. A poll is a load of the thread's flag and a branch. Only
+when the flag is set does the code write back and call the VM, which stops the thread or
+collects as it does for the interpreter (`Safepoint::poll`, `gc::poll`).
+
+Under `-XX:+GCStressAtSafepoints` the compiler emits the call at every poll, with no look at
+the flag. The collector then runs at every loop round of compiled code, and reads what was
+written back.
+
+### 4.6 What compiled code reads by itself
+
+Generated code can read only memory whose layout is fixed:
+
+| | For compiled code |
+|---|---|
+| a slot of a frame | a word for the tag, a word for the value |
+| the slots of a frame | a pointer handed to the code. The slots do not move while the frame lives. |
+| the pc, the depth of the operand stack | not read: the compiler knows both at every instruction, and hands them to the VM with each call |
+| the flag of a poll | its address, in what the code is handed |
+| an object | one block: a header, then its words. An array has its length after the header. |
+| the table of the heap | a plain array of pointers to chunks ([object_layout.md](object_layout.md) §1) |
+| a static field | a word at a fixed place, read and written there once its class is initialized |
+
+The rules for all generated code:
+
+- **It never traps.** Every check is a branch, and a failed check leaves (§4.1). The VM has
+  no signal handlers and gets none.
+- **A function of the VM that it calls never unwinds into it.** It is `extern "C"`, and
+  returns what happened.
+- **A slot is read and written as 32 bits**, and a `long` is put together by arithmetic. The
+  same code is then right on a big-endian machine.
+
+---
+
+## 5. Where the compiler lives
+
+All of the compiler is in one folder, `src/vm/jit/`. The rest of the VM gets to it by one
+door, and it gets to the rest of the VM by one file.
+
+```mermaid
+flowchart LR
+    subgraph IN["what calls the compiler"]
+        direction TB
+        CLI["cli<br/>the options"]
+        LOOP["execution_engine<br/>the loop"]
+    end
+    subgraph JIT["src/vm/jit/"]
+        direction LR
+        DOOR["mod.rs<br/>the door"]
+        POL["policy.rs<br/>when to compile"]
+        BLK["blocks.rs<br/>blocks, ways in"]
+        TR["translate/<br/>bytecode to Cranelift"]
+        CODE["code.rs<br/>code memory"]
+        RT["runtime.rs<br/>what compiled code calls"]
+    end
+    subgraph OUT["what the compiler calls"]
+        direction TB
+        STEP["execution_engine<br/>one instruction, a poll"]
+        DATA["heap, method_area<br/>a field, an element, new"]
+    end
+    CR["Cranelift"]
+    CLI --> DOOR
+    LOOP -- "count, enter" --> DOOR
+    DOOR --> POL --> BLK --> TR --> CODE
+    CODE -- "the code calls" --> RT
+    TR --> CR
+    CODE --> CR
+    RT --> STEP
+    RT --> DATA
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    classDef ext fill:#fff3cd,stroke:#b7950b,color:#000
+    class CLI,LOOP,STEP,DATA now
+    class DOOR,POL,BLK,TR,CODE,RT new
+    class CR ext
+```
+
+Green is the rest of the VM, red is the folder, yellow is the code generator (§6).
+
+| In `src/vm/jit/` | What is in it | Names Cranelift |
+|---|---|:---:|
+| `mod.rs` | the door: the only functions the rest of the VM calls. Count a call, count a loop round, is there code to enter, enter it. | no |
+| `policy.rs` | the counters, the threshold and the options: when a method is compiled | no |
+| `blocks.rs` | the bytecode of a method as blocks, its ways in, the depth of its operand stack at every instruction | no |
+| `translate/` | a block to Cranelift's intermediate code. One file for each processor of the interpreter: `constants.rs`, `loads.rs`, `stores.rs`, `stack.rs`, `math.rs`, `conversions.rs`, `comparisons.rs`, `control.rs`, `references.rs`, `extended.rs`. | yes |
+| `code.rs` | the Cranelift module, the memory of the code, the code of a method and its ways in | yes |
+| `runtime.rs` | the functions of the VM that compiled code calls: one instruction by its handler, a poll, a field, an element, `new`, the frame of a call | no |
+| `frame.rs` | what compiled code knows of a frame: the layout of a slot | no |
+| `log.rs` | `-Xlog:jit` | no |
+
+Who wants to know how `iadd` is compiled looks in `translate/math.rs`, as its handler is in
+`execution_engine/ops_math_processor.rs`.
+
+What the rest of the VM has of the compiler is short enough to list:
+
+| Outside the folder | What it has of the compiler |
+|---|---|
+| `execution_engine/engine.rs` | one question before it interprets an instruction: is there code to enter? And the function for one instruction, which it shares with `runtime.rs`. |
+| `FrameMethod`, in `stack/stack_frame.rs` | one field: what the compiler keeps for the method, its count and its code |
+| a call, a backward branch | one call each: count |
+| `stack/slot.rs` | the fixed layout of a slot |
+| `cli/argument_parser.rs` | the options, handed on to `policy.rs` |
+| `Cargo.toml` | the feature `jit` and the crates of Cranelift |
+
+The rules that keep it so:
+
+- **One door in.** The rest of the VM calls the functions of `jit/mod.rs` and no others.
+- **One file out.** Generated code calls the functions of `runtime.rs` and no others.
+- **Cranelift stays in two places.** No type of Cranelift is named outside `translate/` and
+  `code.rs`. Another code generator would change those two.
+- **One place for `cfg`.** The compiler is a feature of the crate, `jit`, which is on by
+  default so that `-Xjit` works in every build. Without the feature `mod.rs` has the same
+  functions, which do nothing: no other file asks whether the feature is on.
+- **One place for `unsafe`.** It is in `code.rs` and `runtime.rs`, as that of the heap is in
+  its table ([design-decisions.md](design-decisions.md) §3).
+- **CI holds the line.** It builds the VM without the feature too. A use of the compiler
+  that went round the door does not build there.
+
+---
+
+## 6. The code generator: Cranelift
+
+The compiler does not write machine code. It writes the intermediate code of
+[Cranelift](https://cranelift.dev), which makes the machine code, puts the values in
+registers and gives memory that can be run.
+
+```mermaid
+flowchart LR
+    B["bytecode"] -- "blocks.rs" --> BL["blocks,<br/>ways in"]
+    BL -- "translate/" --> IR["Cranelift's<br/>intermediate code"]
+    IR -- "Cranelift" --> MC["machine code<br/>x86-64 · aarch64 · s390x"]
+    MC -- "code.rs" --> MEM["memory<br/>that can be run"]
+
+    classDef ours fill:#fde2e2,stroke:#c0392b,color:#000
+    classDef ext fill:#fff3cd,stroke:#b7950b,color:#000
+    class B,BL,IR ours
+    class MC,MEM ext
+```
+
+| | Cranelift | A compiler of our own | LLVM |
+|---|---|---|---|
+| x86-64, aarch64, s390x: all that CI runs | one compiler for the three | a backend to write for each | yes |
+| Values in registers (§2) | has it | to write | has it |
+| Written in | Rust | Rust | C++: a toolchain to build, hard on Windows |
+| Time to compile a method | short: made for this | shortest | long |
+| Quality of the code | good | plain | best |
+| What it adds to the build | about 40 crates | little | very much |
+
+---
+
+## 7. Performance tests
+
+The performance tests run the same works four ways and print one table.
+
+```mermaid
+flowchart LR
+    W["a work<br/>loop, field, call …"]
+    W --> A["rusty-jvm<br/>-Xint"]
+    W --> B["rusty-jvm<br/>-Xjit"]
+    W --> C["OpenJDK<br/>-Xint"]
+    W --> D["OpenJDK<br/>no option"]
+    A & B & C & D --> T["one table:<br/>the time of one round,<br/>four ways"]
+
+    classDef ours fill:#fde2e2,stroke:#c0392b,color:#000
+    classDef ref fill:#fff3cd,stroke:#b7950b,color:#000
+    class A,B ours
+    class C,D ref
+```
+
+| | Interpreted | Compiled |
+|---|---|---|
+| **rusty-jvm** | `-Xint` | `-Xjit` |
+| **OpenJDK**, the `java` of `JAVA_HOME` | `-Xint` | no option |
+
+**The works.** Each is a loop around one thing a program does:
+
+| Work | One round of it |
+|---|---|
+| `loop` | `s += i` |
+| `field` | `p.y = p.x + i; s += p.y` |
+| `static` | `counter += i; s += counter` |
+| `array` | `a[i & 1023] = i; s += a[(i + 7) & 1023]` |
+| `call` | `s += add(i, 1)` |
+| `virtual` | `s += shapes[i & 1].area(i & 15)` |
+| `new` | `kept = new Point(i, 1); s += kept.y`. The object is kept in a static field, so that no VM can do without making it. |
+| `fib` | `fib(15)` |
+| `sort` | 256 numbers filled in and sorted by `Arrays.sort` |
+| `map` | `map.put(i & 1023, i); s += map.get(i & 511)` |
+| `string` | `sb.setLength(0); sb.append(i).append('x')` |
+| `start` | a program that does nothing, from the start of the process to its end |
+
+**What is measured.**
+
+| | |
+|---|---|
+| the time of one round | a run of *n* rounds, less a run of no rounds, by *n*. Each run is the quicker of two. The start of the VM is not in it. The compiling is. |
+| the rounds | as many for each of the four ways as make the run a third of a second longer than a run of none. A fast way runs more rounds: the test finds how many. |
+| the clock | wall time, everywhere. Machine instructions as well on macOS, where `/usr/bin/time -l` counts them for a process. |
+| a round too quick to tell | where a VM does two billion rounds in no time, it has found that it can do without them. The table says so, and compares nothing with it. |
+| `start` | the whole run: what the compiler adds to a program too short to gain by it |
+
+**What it prints.** Three tables: the time of one round, the time of a whole run that does
+nothing, and the machine instructions of one round where they are counted. Each has a column
+for every way, and then how far each way is ahead of the first:
+
+```text
+ | Work    | rusty-jvm,  | rusty-jvm, | OpenJDK,    | OpenJDK, | rusty-jvm, compiled | OpenJDK, …  |
+ |         | interpreted | compiled   | interpreted | compiled | is ahead by         | is ahead by |
+ | `loop`  |        … ns |       … ns |        … ns |     … ns |                 … × |         … × |
+ | `field` |        … ns |       … ns |        … ns |     … ns |                 … × |         … × |
+ …
+```
+
+**What it asserts.** One thing: no work is slower compiled than interpreted, on this VM. What
+OpenJDK takes is printed, and nothing is asserted of it.
+
+**Where it is, and how it runs.**
+
+| | |
+|---|---|
+| the tests | `tests/performance.rs`, beside the integration suites. It runs OpenJDK the way they do (`tests/utils.rs`). |
+| the works | one fixture, `tests/test_data/PerformanceWorks.java` |
+| by hand | `cargo test --release --test performance -- --ignored --nocapture` |
+| in an ordinary run of the tests | the measuring is skipped: it wants a quiet machine. What it stands on is tested: every work comes to the same here and on OpenJDK. |
+| on a laptop | one process at a time, a third of a second each: a minute for three ways |
+| in CI | the job `performance`, in the runs at night and in those started by hand, as the GC stress job is. It measures a build without the checks of a debug build, and puts the tables in the summary of the run. |
+
+---
+
+## 8. What is not there
+
+- **A method inside another.** Small methods are most of what Java calls, and inlining them
+  is what a compiler gains most by. It needs two frames for one piece of code where the VM
+  looks.
+- **Maps of references.** With them a call would write nothing back, as the collector would
+  find a reference in a register's place on the machine stack. Cranelift has them.
+- **Compiling again.** A method is compiled once: with what the interpreter had found by
+  then, and with no knowledge of which of its branches are taken.
+- **A compiler thread.** The thread that finds a method hot compiles it, and waits for it.
+- **Freeing code.** It is kept for as long as the VM runs.
+- **Allocation in place.** `new` calls the VM.
+- **A call with no `StackFrame`.** Every call has one.
+- **Tracing.** An interpreted instruction can be traced, a compiled one cannot.
+
+---
+
+> **Part II: how it is built**
+>
+> This part is the plan and the record of the work. When a phase is done, its status in §10
+> says so, and its steps stay. The last step of the plan (§10, phase 5) takes this part out
+> and corrects Part I.
+
+## 9. Where we start
+
+### 9.1 What a bytecode costs today
+
+```text
+ one bytecode of a counting loop, in machine instructions
+
+ rusty-jvm 0.7.0, interpreter   ████████████████████████████████████████████████  143
+ HotSpot, interpreter           ███▌                                               10.4
+ HotSpot, first compiler (C1)   ▎                                                   1.0
+ HotSpot, both compilers        ▏                                                   0.4
+```
+
+| Work | rusty-jvm 0.7.0 | HotSpot, interpreter | HotSpot, C1 | HotSpot, C1 and C2 |
+|---|---:|---:|---:|---:|
+| `loop` | 143 | 10.4 | 1.0 | 0.4 |
+| `field` | 168 | 8.9 | 0.8 | 0.4 |
+| `array` | 149 | 7.6 | 1.2 | 0.8 |
+| `call` | 173 | 14.7 | 0.7 | 0.4 |
+| `virtual` | 177 | 14.6 | 3.3 | 1.0 |
+| `new` | 299 | 20.4 | 1.5 | 0.2 |
+| `fib` | 190 | 20.2 | 1.6 | 1.6 |
+
+The numbers are machine instructions for one bytecode. The works are those of §7. `sort`,
+`map` and `string` cost 169 to 258 here and 8 to 22 in HotSpot's interpreter.
+
+What the table tells:
+
+- **The interpreter is 9 to 20 times HotSpot's interpreter.** A part of that is the
+  interpreter's own to win, with no compiler. Phase 0 measures where it goes.
+- **Compiled code is ten times further on.** No interpreter gets there: it reads each
+  instruction, finds its handler, and keeps every value in memory. Only a compiler does not.
+
+<details>
+<summary>How this was measured</summary>
+
+| | |
+|---|---|
+| instructions | `/usr/bin/time -l`: the work, less the same run with no rounds. One run each. |
+| bytecodes | counted by a build of the VM that counts them. The works run the same bytecode on both VMs. |
+| rusty-jvm | the release build of 0.7.0. The rounds differ by the work: 500 of `fib`, 400 000 of `loop`. |
+| HotSpot, interpreter | OpenJDK 26.0.2.1 with `-Xint`, the same rounds |
+| HotSpot, C1 | `-XX:TieredStopAtLevel=1`, a hundred times the rounds, so that compiling does not weigh |
+| HotSpot, C1 and C2 | no options, a hundred times the rounds |
+| the machine | Apple M5, macOS 26.7.3, on AC power |
+
+The counts of HotSpot are of the whole process: they have its compiler threads and its
+collector in them.
+
+</details>
+
+### 9.2 What was tried of Cranelift
+
+A test program of 90 lines, on the laptop (macOS, Apple silicon), with `cranelift-jit`
+0.139.1:
+
+| Question | Answer |
+|---|---|
+| Does code it generates run? | **Yes.** A function was compiled, called, and returned the right sum. |
+| Can the code call a function of the VM, and hand over where its frame is? | **Yes.** The function read a value out of the frame of the code. |
+| Does it tell where a reference is in a machine frame? | **Yes**: "an `i32` at `sp+0`". The plan does not need it (§2). It is there for later (§8). |
+| What does it add to a build? | 34 seconds for a clean build on four cores. The test program is 3.3 MB. The VM is 4.6 MB today. |
+| Which Rust does it need? | 1.98. `Cargo.toml` says 1.80 today, and CI builds with the stable toolchain. |
+| Has it the backends? | **Yes**: the features `x86`, `arm64`, `s390x` and `riscv64`. |
+
+What was not tried, and what 0.5 tries on CI:
+
+- Windows, and Linux on x86-64.
+- s390x under QEMU, as the big-endian job of CI runs.
+- One thread that compiles while others run code that was compiled before.
+
+---
+
+## 10. The plan
+
+```mermaid
+flowchart LR
+    P0["Phase 0<br/>foundations"] --> P1["Phase 1<br/>the compiler:<br/>values in the frame"]
+    P1 --> P2["Phase 2<br/>the heap without<br/>the handler"]
+    P2 --> P3["Phase 3<br/>calls without<br/>the loop"]
+    P3 --> P4["Phase 4<br/>values in<br/>registers"]
+    P4 --> P5["Phase 5<br/>the default:<br/>-Xjit to -Xint"]
+    P0 --> L["Layout track<br/>an object in one block"]
+    L -.-> P2
+
+    classDef phase fill:#e8eaf6,stroke:#3949ab,color:#000
+    classDef track fill:#fff3cd,stroke:#b7950b,color:#000
+    classDef last fill:#dff3e4,stroke:#1e8449,color:#000
+    class P0,P1,P2,P3,P4 phase
+    class L track
+    class P5 last
+```
+
+| Phase | What is new | To turn it on | Aim, in instructions for a bytecode | Pull requests | Status |
+|---|---|---|---|:---:|---|
+| 0 | nothing runs compiled yet: the performance tests, the folder and its door, counters, options, Cranelift on every platform | | set by the profile | 5, and those of the profile | 0.1 is merged ([#1122](https://github.com/hextriclosan/rusty-jvm/pull/1122)). 0.2 is in work: the loop ([#1123](https://github.com/hextriclosan/rusty-jvm/pull/1123), [#1124](https://github.com/hextriclosan/rusty-jvm/pull/1124)) and the classes of `new`, `checkcast` and `instanceof` ([#1125](https://github.com/hextriclosan/rusty-jvm/pull/1125)) are merged, and the types of arrays ([#1130](https://github.com/hextriclosan/rusty-jvm/pull/1130)) are merged. The calls through method handles ([#1136](https://github.com/hextriclosan/rusty-jvm/pull/1136)) are open. The layout track is merged: L.1 ([#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132)), L.2 ([#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133)) and L.3 ([#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134)). |
+| 1 | the compiler. Simple instructions in machine code, the rest by the handler. | `-Xjit` | `loop`: about 5, from 143 | 9 | not started |
+| layout | an object in one block | nothing: it is for every program | two loads fewer to a field | 3 | merged: L.1 ([#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132)), L.2 ([#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133)) and L.3 ([#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134)) |
+| 2 | fields, elements, `new` and casts without the handler | `-Xjit` | `field`: about 8 by functions, about 5 in place, from 168 | 6 | not started |
+| 3 | a call from compiled code to compiled code | `-Xjit` | set when phase 0 has measured what a call pays | 3 | not started |
+| 4 | values in registers | `-Xjit` | `loop`: under 1 | 2 | not started |
+| 5 | the compiler is the default, and this document a description | nothing: `-Xint` turns it off | | 2 | not started |
+
+The aims are estimates: counts of the instructions the code should have. Each phase ends
+with the performance tests of §7, and the next one starts from what they printed.
+
+**Why this order.** After phase 1 an instruction in machine code costs about five machine
+instructions, and one that goes by the handler costs what it costs today, 150 and more.
+Even if one bytecode in twenty goes by the handler, the handlers are then most of the time.
+So the heap and the calls come before the registers, which make cheap instructions cheaper.
+Phases 2, 3 and 4 do not depend on one another: what the tests print after phase 1 can
+change their order.
+
+**Why `-Xjit` first.** Until phase 5 a program that does not ask for the compiler does not
+meet it. Each pull request can then be merged when its own tests pass, with nothing to fear
+for the programs that run today.
+
+**How the rule grows.** The rule of §2 comes in two strengths, and the plan takes the strong
+one first:
+
+| | The frame is right | Values are |
+|---|---|---|
+| phases 1 to 3 | after every instruction | in the slots, always |
+| phase 4 | whenever the VM can look (§2) | in registers between two such places |
+
+**What moves when.** Each phase moves instructions from the handler to machine code:
+
+| Processor of the interpreter | Phase 1 | Later |
+|---|---|---|
+| constants (0 to 20) | machine code, but `ldc` | |
+| loads (21 to 53) | locals in machine code, array elements by the handler | elements in phase 2 |
+| stores (54 to 86) | locals in machine code, array elements by the handler | elements in phase 2 |
+| stack (87 to 95) | machine code | |
+| math (96 to 132) | machine code | |
+| conversions (133 to 147) | machine code | |
+| comparisons (148 to 166) | machine code | |
+| control (167 to 177) | branches and switches in machine code, returns by the handler | returns in phase 3 |
+| references (178 to 195) | by the handler | fields, `new`, casts in phase 2, calls in phase 3 |
+| extended (196 to 201) | `wide`, `ifnull`, `ifnonnull`, `goto_w` in machine code | |
+
+### The pull requests
+
+The compiler is built by pull requests, each of which goes to `main` by itself and brings
+its own tests. The phases below list them, in the order they are merged:
+
+```text
+ Phase 0   0.1 ─ 0.2 ─ 0.3 ─ 0.4 ─ 0.5
+ Layout    L.1 ─ L.2 ─ L.3                                        beside phases 0 and 1
+ Phase 1   1.1 ─ 1.2 ─ 1.3 ─ 1.4 ─ 1.5 ─ 1.6 ─ 1.7 ─ 1.8 ─ 1.9    1.3 to 1.8 in any order
+ Phase 2   2.1 ─ 2.2 ─ 2.3 ─ 2.4 ─ 2.5 ─ 2.6                      2.6 needs L.3
+ Phase 3   3.1 ─ 3.2 ─ 3.3
+ Phase 4   4.1 ─ 4.2
+ Phase 5   5.1 ─ 5.2
+
+ 30 pull requests, and one for each thing the profile of 0.2 finds
+```
+
+Every one of them has the same five things:
+
+| | |
+|---|---|
+| **one thing** | one mechanism, or one group of instructions. It is small enough to read in one sitting. |
+| **unit tests** | in `src/vm/jit/`, beside the code they test. For an instruction: a small method run both ways (§11). |
+| **functional tests** | fixtures in the package `samples.jit`, run by `tests/integration_tests_jit.rs` three ways, with the log read (§11) |
+| **a green CI** | the suites as they are and the build without the feature, on the pull request. From 1.2 on the four runs of §11 as well, in a run of the whole workflow started by hand on its branch. |
+| **numbers** | the table of the performance tests in its description, from 0.1 on |
+
+Four things keep `main` right while the compiler is half built:
+
+| | |
+|---|---|
+| the compiler is off without `-Xjit` | a program that does not ask for it runs as it does today |
+| whatever has no machine code goes by the handler | the compiler is complete from 1.2 on, and after every pull request that follows |
+| the four runs of §11 | a change passes them before it is merged |
+| the feature and its door (§5) | the VM builds, and passes its tests, with no compiler in it |
+
+Three kinds of change reach a program that never asks for the compiler, and are merged
+with that in mind:
+
+| Change | Pull requests | What it does to every program |
+|---|---|---|
+| the build | 0.5 | the crates of Cranelift are compiled, and a newer Rust is needed |
+| the interpreter's part | 0.3, 0.4, 1.2 | a count at a call and at a backward branch, and a question before an instruction. The interpreted column of the performance tests is printed before and after each. |
+| the layout track | L.1 to L.3 | all of it: no option turns it off. It is merged as changes of the heap are merged today. |
+
+Three pull requests change nothing that a program can see: 0.3, L.1 and 5.2. A functional
+test of their own would have nothing to tell apart, so the suites as they are are their
+functional tests, and the lists below say so.
+
+A release made in the middle of the plan has `-Xjit` as an option that is not finished, and
+its notes say so.
+
+### Phase 0: foundations
+
+Nothing runs compiled at the end of this phase. Everything the compiler stands on is there.
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **0.1** Performance tests | `tests/performance.rs`, the fixture of the works, a job of CI. Three of the four ways of §7: this VM interpreted, OpenJDK interpreted, OpenJDK compiled. | the time of a round from two runs; the table as text | each work, with a few rounds, prints on this VM what it prints on OpenJDK, in the ordinary run of the tests. The job of CI prints the table. |
+| **0.2** The interpreter, profiled again | What the 143 instructions of a bytecode are, and what a call, a field and an element pay. One pull request for each thing taken out. Compiled code calls these handlers until phases 2 and 3. | of the function each one changes | a fixture on the path each one changes; the interpreted column of the performance tests, before and after |
+| **0.3** One instruction as a function | The body of the loop in `Engine::interpret` becomes a function: what it notes before an instruction, its poll, and what it does with an error after it. The loop calls it, and so will `jit/runtime.rs`. | an instruction run on a frame: its result and the pc; one that throws: the frame is at its handler; the poll when its count is up | none of its own. The suites as they are, and the interpreted column of the performance tests. |
+| **0.4** The folder, its door, the options | `src/vm/jit/` with `mod.rs`, `policy.rs` and `log.rs`. The options of §3. The counter of a method, added to at a call and at a backward branch. Nothing is compiled yet. | each option, alone and with the others; the counter gets to the threshold by calls, by rounds, by both; nothing is counted without `-Xjit` | a fixture with a method called often and a method with a long loop: `-Xjit -Xlog:jit` names each as hot, once. Without `-Xjit` the log is empty. |
+| **0.5** Cranelift in the build | The feature `jit`, the crates, `rust-version`, `jit/code.rs`. The compiler tries itself when it is turned on (§3). CI builds without the feature too. | a function compiled, run, and right; one thread compiles while another runs code; without the feature the door answers no | `-Xjit -Xlog:jit` tells the machine it compiles for, on every platform of CI. A build without the feature says that it has no compiler, and runs the program. |
+
+**Done when:** CI passes on every platform with the feature and without it, the performance
+tests print their table in CI, and `-Xjit -Xlog:jit` names the hot methods of a program.
+
+### Phase 1: the compiler, with every value in the frame
+
+```mermaid
+flowchart LR
+    A["1.1<br/>the blocks<br/>of a method"] --> B["1.2<br/>the first compiler:<br/>all by the handler"]
+    B --> C["1.3 to 1.8<br/>machine code,<br/>group by group"]
+    C --> D["1.9<br/>the fourth way<br/>of the performance tests"]
+    B -. "from here on" .-> CI["CI runs the suites<br/>under -Xjit -Xcomp"]
+
+    classDef ci fill:#dff3e4,stroke:#1e8449,color:#000
+    class CI ci
+```
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **1.1** The blocks of a method | `jit/blocks.rs`: the bytecode cut where a branch goes to or comes from, the ways in (§4.1), the depth of the operand stack at every instruction. A method where two ways disagree on the depth is not compiled. The walk of `reference_locals.rs` is shared. | straight code, a branch, a loop, a switch, a handler: their blocks, ways in and depths; two ways that disagree, `jsr`: refused | `-Xjit -Xcomp -Xlog:jit` on a fixture: the log tells the blocks and the ways in of its methods, and refuses none of the JDK's methods that ran |
+| **1.2** The first compiler | `jit/translate/`, `jit/runtime.rs`, the fixed layout of a slot. Every instruction is one call of the function of 0.3. The loop asks the door for code before it interprets an instruction. It is slow, and it is complete. | a method entered at each of its ways in: the frame after is the interpreter's; a call, a return, a throw: the code leaves, and the right frame is on top; the layout of a slot | `tests/integration_tests_jit.rs` and its first fixtures: a loop, a call, recursion, an exception caught two frames up, a `synchronized` method, a native method. CI gets the four runs of §11. |
+| **1.3** Constants, locals, the operand stack | `translate/constants.rs`, `loads.rs`, `stores.rs`, `stack.rs` | each instruction both ways: every constant; a load and a store of each type, in each of the first four locals and beyond; `pop`, `pop2`, `dup` and its five kin, `swap` | a fixture of them; the log says none goes by the handler |
+| **1.4** `int` and `long` arithmetic | `translate/math.rs`. The check of a division comes with it: without it the machine would trap. | each instruction both ways, with the least and the largest numbers; the least `int` by -1; a shift by 33; a zero divisor leaves | a fixture; an `ArithmeticException` is caught with its message, and its stack trace has the line it has interpreted |
+| **1.5** `float` and `double` arithmetic | `translate/math.rs` | each instruction both ways, with NaN, the infinities and -0.0; `frem` and `drem` | a fixture that prints the bits of every result |
+| **1.6** Conversions | `translate/conversions.rs` | each of the fifteen both ways; a number too large for the type, NaN | a fixture |
+| **1.7** Comparisons, branches, the poll | `translate/comparisons.rs`, `control.rs`. The poll comes with the branches (§4.5): a loop of machine code with no poll cannot be stopped, and a collection would wait for it for good. | each branch, taken and not; `lcmp`, and the four comparisons of `float` and `double` with NaN; a poll whose flag is set calls the VM | a thread in a compiled loop with no call in it: another thread gets a collection and the stack trace of the first. Under GC stress as well. |
+| **1.8** Switches, `iinc`, the extended ones | `translate/control.rs`, `extended.rs` | a `tableswitch` and a `lookupswitch`, at each case and at the default; `iinc`; the `wide` forms; `ifnull`, `ifnonnull`, `goto_w` | a fixture |
+| **1.9** The fourth way | The performance tests run this VM with `-Xjit` as well, and assert (§7). The threshold, which starts at 1 000, is set. | the table with four columns | the job of CI: no work is slower compiled than interpreted |
+
+In this phase every instruction does to the slots what the interpreter does, with the
+reading of the bytecode and the search for the handler gone:
+
+```text
+ iload_3:      x = slot[3]                  ; a local
+               stack[0] = x                 ; with the tag of a number
+ iload_0:      y = slot[0]
+               stack[1] = y
+ if_icmpge:    a = stack[0];  b = stack[1]
+               if a >= b goto out
+ …
+```
+
+| One round of the loop of §4.3 | Machine instructions | |
+|---|---:|---|
+| the interpreter, today | 1 434 | measured |
+| phase 1 | about 45 | an estimate: three to five for a bytecode |
+| phase 4 | 7 | an estimate: the listing of §4.3 |
+
+Where Java and the machine differ, the code generator must be told:
+
+| | Java | To do | In |
+|---|---|---|:---:|
+| `idiv`, `ldiv` by zero | `ArithmeticException` | a check that leaves | 1.4 |
+| the least `int` by -1 | the least `int`, no error | a check, and the answer by itself | 1.4 |
+| a shift by 33 | by 1: the count is taken by its low bits | the same in Cranelift: a test makes sure | 1.4 |
+| `frem`, `drem` | as C's `fmod` | the function the interpreter uses, called | 1.5 |
+| `f2i` of a number too large, or of NaN | the largest `int`, or 0 | the conversion that saturates | 1.6 |
+| `fcmpl`, `fcmpg` with NaN | -1 or 1, by the instruction | two comparisons | 1.7 |
+
+**Done when:** the four runs of §11 pass, and the performance tests show `loop` faster
+compiled than interpreted.
+
+**Watch for:** a way in that the loop takes with a frame that is not as the code expects. The
+depth of 1.1 is what the code relies on.
+
+### Layout track: an object in one block
+
+**Merged:** L.1 is [#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132), L.2 is
+[#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133) and L.3 is
+[#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134). An object is one block of
+memory, as the last line of the picture below shows, and 2.6 can be done when phase 2 gets
+to it. [object_layout.md](object_layout.md) tells what an object is now.
+
+It ran beside phase 0, and phase 2 ends on it. It is worth doing with no compiler at
+all: [object_layout.md](object_layout.md) §8 lists it. The interpreter saves a load for
+every field, and the heap takes one block of memory for an object and gives one back, where
+it takes two. The profile of 0.2 found that an allocation is about 1,300 machine
+instructions, of which the two blocks are nearly half; one block less is about 290.
+
+```text
+ at 0.7.0     reference ─▶ chunk ─▶ slot ─▶ what it is, and where its words are ─▶ header · field · field
+
+ after L.1    reference ─▶ chunk ─▶ slot ─▶ what describes it, and where its words are ─▶ header · field · field
+                                            the object tells what it is, and the slot is a plain pointer
+
+ aimed at     reference ─▶ chunk ─▶ slot ─▶ what describes it · header · field · field       an instance
+                                            what describes it · length · elements             an array
+
+              a load fewer to a field, one block of memory an object, and every offset fixed
+```
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **L.1** The slot points at the object | A slot is a plain pointer to the object, and the object tells what it is: what describes it comes first in it, and says first whether it describes an instance or an array. The `HeapValue` is what the heap lends, no longer what it keeps. | what an object is by where it is; an object back from its pointer; a copy as what it is; a reference of a dead object given to one of the other kind | a fixture with instances and arrays side by side, the dead of each kind giving their references to the other, with GC stress and without. The costs of fields, elements and allocation, before and after: nothing a program can see changes. |
+| **L.2** An array in one block | what describes it, its length, then its elements, in one block of memory | an array of each type of element: its length, its elements, what it takes; a copy | a fixture with an array of every type; `array` of the performance tests and the cost of `new int[8]`, before and after |
+| **L.3** An instance in one block | what describes it, then its header and its fields, in one block of memory | the words of an instance by its layout; what it takes; a copy; a class mirror | a fixture with a field of every kind, read and written, with GC stress and without; `field` and `new` of the performance tests, before and after |
+
+### Phase 2: the heap without the handler
+
+A handler reads its instruction, looks up what the interpreter found once, takes its
+operands off the frame, and does the work. Compiled code knows the first three when it is
+made.
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **2.1** Fields | `getfield` and `putfield` of a field the interpreter has found: a function of `runtime.rs`, called with the reference and the word. A null reference leaves. A field not found yet goes by the handler, which finds it. | a field of each kind, read and written both ways; a null reference; a field not found yet | a fixture; the log says its fields go by a function; a `NullPointerException` has the helpful message and the line it has interpreted |
+| **2.2** Static fields | read and written at their fixed place, once the class is initialized | both ways; a class not initialized yet goes by the handler | a fixture whose class initializers print: each class is initialized at the moment it is when interpreted |
+| **2.3** Array elements, `arraylength` | functions with the null check and the bounds check. `aastore` stays with the handler: it checks the type of what it stores. | an element of each type both ways; the index -1, and the length; a null array | a fixture; an `ArrayIndexOutOfBoundsException` has the message it has interpreted |
+| **2.4** `new` | a function that allocates by the layout, for a class that is initialized | both ways; a class not initialized yet goes by the handler | a fixture that allocates in a compiled loop with a small `-Xmx`: it collects, and ends in `OutOfMemoryError` where the interpreter does |
+| **2.5** `instanceof`, `checkcast` | the answer for the class the instruction met last is kept | both ways: the class kept, another class, null | a fixture; a `ClassCastException` has the message it has interpreted |
+| **2.6** In place | After L.3: a field is three loads in the code, an element the same with a comparison. | the tests of 2.1 and 2.3, on the new code | the log says fields and elements are in machine code; `field`, `array` and `sort` of the performance tests |
+
+**Done when:** the four runs pass, and the performance tests show `field`, `array`, `new` and
+`sort` faster.
+
+**Watch for:** a method compiled before its fields were found. Its instructions go by the
+handler for good, as code is compiled once (§8). Under a threshold the hot path of a method
+has run before the method is compiled, and has found its fields.
+
+### Phase 3: calls without the loop
+
+In phase 1 every call leaves: the loop runs the callee and enters the caller again after it.
+In this phase compiled code calls compiled code, as §4.4 tells.
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **3.1** `invokestatic`, `invokespecial` | The code has `runtime.rs` make the frame of the callee, and calls the code of the callee. Two things come with it, as a call is wrong without them: when the callee leaves, the caller leaves, down to the loop; and the check for room on the machine stack. | caller and callee compiled: the value comes back; the callee leaves: the caller leaves, and the frames are right; no room: the call leaves | fixtures: recursion; an exception thrown three calls down and caught at the top, with the stack trace it has interpreted; a recursion with no end gets its `StackOverflowError`, and the program goes on |
+| **3.2** `invokevirtual`, `invokeinterface` | by the two classes the instruction has kept | a receiver of the first class, of the second, of a third; a null receiver leaves | a fixture with three classes of one interface; a call on null has its helpful message |
+| **3.3** Returns | in machine code. A `synchronized` method returns by the handler, which releases its monitor. | a return of each type, to code and to the loop | a fixture; `call`, `virtual`, `fib`, `map` and `string` of the performance tests |
+
+Native methods, `synchronized` methods and `invokedynamic` stay with the handler.
+
+**Done when:** the four runs pass, and the performance tests show the five works faster.
+
+**Watch for:** what a call pays for the frame itself. That is the VM's own code, the same for
+the interpreter, and 0.2 measures it.
+
+### Phase 4: values in registers
+
+Until here the frame is right after every instruction. From here on it is right where the VM
+can look, and nowhere else (§2).
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **4.1** The operand stack in registers | inside a block. What is on it where a block ends, or where the VM can look, is written to the frame. | a value on the stack across the end of a block, across a call of the VM, and when the code leaves: the frame is the interpreter's, tags and all | a fixture with conditional expressions, and calls inside expressions that allocate: a reference that is only on the operand stack lives through a collection. It runs under GC stress. |
+| **4.2** Locals in registers | Each way in loads them from the frame. Each place the VM can look writes back those that changed. | a local changed in a loop is in the frame at a poll that finds a request, at a call of the VM, and when the code leaves; a way in at a loop head loads it | a fixture: an object that only a local of a compiled loop holds lives through the collections of another thread, and a stack trace of the loop taken by another thread has its line. Under GC stress as well. `loop` of the performance tests. |
+
+Two things hold from 4.1 on, as a write-back is wrong without them:
+
+- **Tags.** The compiler knows of each value whether it is a reference, and a write-back
+  writes the tag with it.
+- **Stress.** Under `-XX:+GCStressAtSafepoints` every poll calls the VM (§4.5), so every
+  poll writes back and a collection reads what was written.
+
+**Done when:** the four runs pass, and `loop` is under one instruction for a bytecode.
+
+**Watch for:** a value that is not written back. The collector then frees an object the code
+still has, or a handler reads an old value. The runs with stress are what finds it.
+
+### Phase 5: the default, and this document
+
+**The bar.** Before 5.1 is merged, the four runs pass on every platform, and the performance
+tests show no work slower compiled than interpreted, `start` among them: a hello world does
+not pay for a compiler it has no use for.
+
+| Pull request | What it changes | Unit tests | Functional tests |
+|---|---|---|---|
+| **5.1** The switch | The compiler is on with no option, and `-Xint` turns it off. `-Xjit` is still taken, and changes nothing. CI turns round in the same pull request: the suites run with the compiler by default, and one job runs them with `-Xint`. The interpreter is what compiled code leaves to: it has to stay right by itself. | what `policy.rs` says with no option, with `-Xint`, with `-Xjit` | a fixture run with no option: `-Xlog:jit` tells of compiled methods. With `-Xint` it tells of none. |
+| **5.2** The documents | Part II of this document goes, with the two notes that name the parts. Part I tells in the present tense what is there: the listing of §4.3 is what the compiler prints, and §7 has the table the tests print. Why Cranelift, the table of §6, becomes a decision in [design-decisions.md](design-decisions.md). In the README the compiler leaves the roadmap. | none: it has no code | none: it has no code |
+
+**Done when:** a program run with no option runs its hot methods compiled, and this document
+has one part.
+
+---
+
+## 11. How it is tested
+
+### The tests of a pull request
+
+**A unit test runs a small method both ways.** Its bytecode is written in the test. The
+interpreter runs it on one frame, compiled code on another, and the two frames must be the
+same after it: the values, their tags, the pc. The tests are in `src/vm/jit/`, beside the
+code they test, and the first of them comes with 1.2.
+
+```mermaid
+flowchart LR
+    M["a small method<br/>its bytecode written in the test"] --> I["the interpreter"]
+    M --> C["compiled code"]
+    I --> FI["the frame after"]
+    C --> FC["the frame after"]
+    FI --> EQ{"the same?<br/>values · tags · pc"}
+    FC --> EQ
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    class I,FI now
+    class C,FC new
+```
+
+**A functional test runs a fixture three ways, and reads the log.** The fixtures are Java
+programs in the package `samples.jit`, as those of the collector are in `samples.gc`.
+`tests/integration_tests_jit.rs` runs each of them three ways and asks two things:
+
+```mermaid
+flowchart LR
+    F["a fixture<br/>samples.jit.…"] --> A["-Xint"]
+    F --> B["-Xjit -Xcomp"]
+    F --> T["-Xjit,<br/>a threshold of 2"]
+    A --> O{"the same output,<br/>and the same as OpenJDK's?"}
+    B --> O
+    T --> O
+    B --> LG{"-Xlog:jit:<br/>compiled the way<br/>the pull request says?"}
+    T --> LG
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    class A now
+    class B,T new
+```
+
+- **The output.** The three ways print the same, and what OpenJDK prints: results, the
+  messages of exceptions, the lines of stack traces.
+- **The log.** `-Xlog:jit` tells for each method how many of its instructions are in
+  machine code, by a function, and by the handler (§3). The test reads that the instructions
+  of its pull request went the way the pull request says. Without it a test would pass with
+  nothing compiled at all.
+
+### The runs of CI
+
+```mermaid
+flowchart TD
+    T["the integration suites<br/>as they are"] --> D["no option:<br/>interpreted, as today"]
+    T --> X["-Xjit -Xcomp:<br/>every method compiled<br/>before it has run"]
+    T --> N["-Xjit, a threshold of 2:<br/>every method compiled<br/>after it has run"]
+    X --> XS["the same,<br/>with GC stress"]
+    N --> NS["the same,<br/>with GC stress"]
+    P["the performance tests<br/>of §7"] --> PT["a table in the summary<br/>of the run"]
+
+    classDef now fill:#dff3e4,stroke:#1e8449,color:#000
+    classDef new fill:#fde2e2,stroke:#c0392b,color:#000
+    class T,D now
+    class X,N,XS,NS,P,PT new
+```
+
+- **The same tests, run more ways.** The suites that are there today know nothing of the
+  compiler. The options go in by `RUSTY_JVM_TEST_VM_OPTIONS`, as those of the GC stress job
+  do. The four red runs of the suites are "the four runs" of §10, and CI has them from 1.2
+  on: at night, and when the workflow is started by hand, as it has the GC stress job.
+- **Why two ways.** Under `-Xcomp` nothing was found by the interpreter when a method is
+  compiled, so every field and call goes by the handler: that run is for the ways in and
+  out. Under a threshold of 2 the fields and calls were found, so the code of phases 2 and 3
+  runs.
+- **The build without the feature.** It tells that the door of §5 is the only way in.
+- **The performance tests.** After every phase, and in CI. The numbers go in the description
+  of the pull request. This document gets them once, in 5.2.
+
+---
+
+## 12. Risks and open questions
+
+| Risk or question | How we find out | If it goes wrong |
+|---|---|---|
+| Cranelift on Windows, on Linux, on s390x under QEMU | 0.5, on CI | the feature is off on that platform, and the VM interprets there |
+| One thread compiles while others run code | 0.5 | compiling with the world stopped, as a collection runs |
+| The interpreter gets slower by its part of the compiler: the count, the question before an instruction | the interpreted column of the performance tests, before and after 0.3, 0.4 and 1.2 | both go behind one test of whether the compiler is on |
+| The handlers are most of the time after phase 1 | the performance tests of 1.9 | that is expected: phases 2 and 3 are for it, and 0.2 before them |
+| A write-back is missing | the runs with GC stress, from phase 4 | |
+| A pause while a method is compiled on the thread that runs it | the times of `-Xlog:jit` | a compiler thread (§8) |
+| The compiler slows the start of a small program | `start` of the performance tests | the bar of phase 5 is not met, and `-Xjit` stays an option |
+| The big-endian job takes twenty times as long under emulation, and more with `-Xcomp` | the first run of it | a part of the suite under `-Xcomp` there |
+| The four runs are not in the checks of a pull request: they run at night and by hand, as the GC stress job does | a mistake that gets to `main` shows the next night | the run under `-Xjit -Xcomp` goes to the checks of a pull request |
+| Times measured in CI are noisy | the first runs of the job | the assertion gets a margin, or counts instructions where it can |
+| The build: 40 more crates, half a minute, a newer Rust | measured (§9.2) | the feature `jit` can be left out of a build |
