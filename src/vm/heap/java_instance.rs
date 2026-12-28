@@ -18,7 +18,8 @@ use dashmap::DashMap;
 use once_cell::race::OnceRef;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use std::ptr::NonNull;
+use std::alloc;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -288,6 +289,16 @@ impl Serialize for JavaInstance {
 /// ([`read`](Self::read), [`write`](Self::write)) are not: no such copy is one a program can
 /// declare `volatile`.
 ///
+/// An array is one block of memory: what describes it, how many bytes its elements take, and
+/// then the elements themselves. So it has no size the compiler knows, and is made in a box
+/// ([`Array::zeroed`]):
+///
+/// ```text
+/// ┌──────────────┬──────────────┬─────────────────┬─────────────────┐
+/// │ its type     │ bytes        │ elements        │ elements        │ ...
+/// └──────────────┴──────────────┴─────────────────┴─────────────────┘
+/// ```
+///
 /// What describes the array comes first in it, for [`ObjectKind::of`].
 #[derive(Debug)]
 #[repr(C)]
@@ -296,7 +307,7 @@ pub(crate) struct Array {
     /// How many bytes its elements take together.
     bytes: usize,
     /// The elements, from the first byte of the first word on.
-    words: Box<[AtomicU64]>,
+    words: [AtomicU64],
 }
 
 /// The value of an element of an array, as an instruction puts it on the operand stack.
@@ -524,24 +535,69 @@ impl ArrayType {
 }
 
 impl Array {
-    pub fn new(type_name: &str, len: i32) -> Self {
+    pub fn new(type_name: &str, len: i32) -> Box<Self> {
         Self::of_type(ArrayType::of(type_name), len)
     }
 
     /// An array of the type `of` with `len` elements, each of them zero.
-    pub(crate) fn of_type(of: &'static ArrayType, len: i32) -> Self {
+    pub(crate) fn of_type(of: &'static ArrayType, len: i32) -> Box<Self> {
         Self::zeroed(of, len as usize * of.element_bytes)
     }
 
     /// An array of the type `of` whose elements take `bytes` bytes together, each of them zero.
-    fn zeroed(of: &'static ArrayType, bytes: usize) -> Self {
-        Self {
-            of,
-            bytes,
+    fn zeroed(of: &'static ArrayType, bytes: usize) -> Box<Self> {
+        let words = Self::words_of(bytes);
+        let layout = Self::block_of(words);
+        // SAFETY: the block is not of size zero: it has what comes before the elements. It is
+        // zeroed, so each of its words holds zero, and what comes before them is written
+        // here: the array is whole. Its pointer is that of the block with the number of its
+        // words, and the box frees the block by the layout of the array, which is the layout
+        // the block was taken by.
+        unsafe {
             // of memory the allocator hands out zeroed: an array of any length is made
             // without a write to its words, and takes its memory as it is written to
-            words: zeroed::slice(bytes.div_ceil(size_of::<AtomicU64>())),
+            let block = zeroed::block(layout);
+            let array = Self::with_words(block.cast(), words).as_ptr();
+            ptr::addr_of_mut!((*array).of).write(of);
+            ptr::addr_of_mut!((*array).bytes).write(bytes);
+            let array = Box::from_raw(array);
+            debug_assert_eq!(alloc::Layout::for_value(&*array), layout);
+            array
         }
+    }
+
+    /// How many words the elements of an array take that take `bytes` bytes together.
+    fn words_of(bytes: usize) -> usize {
+        bytes.div_ceil(size_of::<AtomicU64>())
+    }
+
+    /// The layout of the block of an array whose elements take `words` words.
+    fn block_of(words: usize) -> alloc::Layout {
+        let elements = alloc::Layout::array::<AtomicU64>(words);
+        let block = elements.and_then(|elements| HEAD_OF_ARRAY.extend(elements));
+        let (block, _) = block.expect("an array too large for memory");
+        block.pad_to_align()
+    }
+
+    /// The array at `object`, which is the block of one whose elements take `words` words.
+    fn with_words(object: NonNull<()>, words: usize) -> NonNull<Self> {
+        let block = ptr::slice_from_raw_parts_mut(object.as_ptr().cast::<AtomicU64>(), words);
+        // the pointer of an array is that of its block with the number of its words, as
+        // the pointer of the words alone would be
+        // SAFETY: the pointer is not null, as `object` is not.
+        unsafe { NonNull::new_unchecked(block as *mut Self) }
+    }
+
+    /// The array at `object`, with as many words as it says its elements take.
+    ///
+    /// # Safety
+    ///
+    /// `object` is where an array is.
+    unsafe fn at(object: NonNull<()>) -> NonNull<Self> {
+        // SAFETY: an array begins with what comes before its elements, by the contract of
+        // this function.
+        let bytes = unsafe { object.cast::<HeadOfArray>().as_ref().bytes };
+        Self::with_words(object, Self::words_of(bytes))
     }
 
     /// What this array takes of the heap.
@@ -550,7 +606,7 @@ impl Array {
     }
 
     /// An array of the type `type_name` with an element for each of `array`.
-    pub fn new_with_values(type_name: &str, array: &[i32]) -> Self {
+    pub fn new_with_values(type_name: &str, array: &[i32]) -> Box<Self> {
         let new = Self::new(type_name, array.len() as i32);
         let size = new.of.element_bytes;
         for (index, value) in array.iter().enumerate() {
@@ -560,7 +616,7 @@ impl Array {
     }
 
     /// An array of the type `type_name` whose elements are `bytes`, as they lie in memory.
-    pub(crate) fn new_with_bytes(type_name: &str, bytes: &[u8]) -> Self {
+    pub(crate) fn new_with_bytes(type_name: &str, bytes: &[u8]) -> Box<Self> {
         let new = Self::zeroed(ArrayType::of(type_name), bytes.len());
         new.write(0, bytes);
         new
@@ -879,14 +935,25 @@ impl Array {
     }
 }
 
-/// A copy of an array has the same elements: what `Object.clone()` makes.
-impl Clone for Array {
-    fn clone(&self) -> Self {
+impl Array {
+    /// A copy of the array, with the same elements: what `Object.clone()` makes.
+    pub(crate) fn copy(&self) -> Box<Self> {
         let copy = Self::zeroed(self.of, self.bytes);
         copy.write(0, &self.read(0, self.bytes).unwrap_or_default());
         copy
     }
 }
+
+/// What comes before the elements in the block of an [`Array`]: the fields of one, in their
+/// order.
+#[repr(C)]
+struct HeadOfArray {
+    of: &'static ArrayType,
+    bytes: usize,
+}
+
+/// The layout of what comes before the elements in the block of an array.
+const HEAD_OF_ARRAY: alloc::Layout = alloc::Layout::new::<HeadOfArray>();
 
 /// What an object on the heap is: an instance of a class, or an array.
 ///
@@ -949,9 +1016,9 @@ impl From<JavaInstance> for Block {
     }
 }
 
-impl From<Array> for Block {
-    fn from(array: Array) -> Self {
-        Self(NonNull::from(Box::leak(Box::new(array))).cast())
+impl From<Box<Array>> for Block {
+    fn from(array: Box<Array>) -> Self {
+        Self(NonNull::from(Box::leak(array)).cast())
     }
 }
 
@@ -964,7 +1031,7 @@ impl Drop for Block {
                 ObjectKind::Instance => {
                     drop(Box::from_raw(self.0.cast::<JavaInstance>().as_ptr()))
                 }
-                ObjectKind::Array => drop(Box::from_raw(self.0.cast::<Array>().as_ptr())),
+                ObjectKind::Array => drop(Box::from_raw(Array::at(self.0).as_ptr())),
             }
         }
     }
@@ -993,7 +1060,7 @@ unsafe impl Kept for Block {
             let object = NonNull::new_unchecked(raw);
             match ObjectKind::of(object) {
                 ObjectKind::Instance => HeapValue::Object(object.cast::<JavaInstance>().as_ref()),
-                ObjectKind::Array => HeapValue::Arr(object.cast::<Array>().as_ref()),
+                ObjectKind::Array => HeapValue::Arr(Array::at(object).as_ref()),
             }
         }
     }
@@ -1028,7 +1095,7 @@ impl HeapValue<'_> {
     pub(crate) fn copy(self) -> Block {
         match self {
             HeapValue::Object(instance) => instance.clone().into(),
-            HeapValue::Arr(array) => array.clone().into(),
+            HeapValue::Arr(array) => array.copy().into(),
         }
     }
 }
@@ -1505,6 +1572,72 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_an_array_in_one_block_with_its_elements_behind_its_length() {
+        // what comes before the elements is what `Array::at` reads it as
+        assert_eq!(
+            std::mem::offset_of!(Array, of),
+            std::mem::offset_of!(HeadOfArray, of)
+        );
+        assert_eq!(
+            std::mem::offset_of!(Array, bytes),
+            std::mem::offset_of!(HeadOfArray, bytes)
+        );
+        for (type_name, length, words) in [
+            ("[B", 0, 0),
+            ("[B", 1, 1),
+            ("[B", 8, 1),
+            ("[B", 9, 2),
+            ("[C", 5, 2),
+            ("[I", 3, 2),
+            ("[J", 3, 3),
+            ("[Ljava/lang/Object;", 16, 8),
+            ("[[D", 1, 1),
+        ] {
+            let array = Array::new(type_name, length);
+            assert_eq!(array.words.len(), words, "{type_name}");
+            // the elements begin where what comes before them ends, in the block of the array
+            let block = std::ptr::from_ref(&*array).cast::<u8>() as usize;
+            assert_eq!(
+                array.words.as_ptr() as usize - block,
+                size_of::<HeadOfArray>(),
+                "{type_name}"
+            );
+            // and the block is what the box of the array frees it by
+            assert_eq!(
+                alloc::Layout::for_value(&*array),
+                Array::block_of(words),
+                "{type_name}"
+            );
+            assert_eq!(
+                size_of_val(&*array),
+                size_of::<HeadOfArray>() + 8 * words,
+                "{type_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_find_an_array_with_all_its_words_by_where_it_is() {
+        for length in [0, 1, 7, 8, 9, 1000] {
+            let array = Array::new("[B", length);
+            if length > 0 {
+                array.set_value(length - 1, vec![5]).unwrap();
+            }
+            let object = NonNull::from(&*array).cast::<()>();
+
+            // SAFETY: an array is there, for as long as `array` is.
+            let found = unsafe { Array::at(object).as_ref() };
+            assert_eq!(found.get_length(), length);
+            assert_eq!(found.words.len(), array.words.len());
+            if length > 0 {
+                assert_eq!(found.get_value(length - 1).unwrap(), vec![5]);
+            }
+            // it has no element past its last, by any way to it
+            assert!(found.get_value(length).is_err());
+        }
+    }
+
+    #[test]
     fn should_know_the_elements_of_an_array_by_its_type() {
         for (type_name, bytes, references) in [
             ("[Z", 1, false),
@@ -1846,13 +1979,13 @@ mod tests {
     #[test]
     fn should_copy_an_array_with_its_elements() {
         let array = Array::new_with_values("[C", &[65, 66, 67]);
-        let copy = array.clone();
+        let copy = array.copy();
         array.set_value(0, vec![90]).unwrap();
 
         assert_eq!(copy.type_name(), "[C");
         assert_eq!(copy.get_entire_value(), vec![vec![65], vec![66], vec![67]]);
         assert_eq!(array.get_value(0).unwrap(), vec![90]);
-        assert_eq!(Array::new("[J", 0).clone().get_length(), 0);
+        assert_eq!(Array::new("[J", 0).copy().get_length(), 0);
     }
 
     #[test]

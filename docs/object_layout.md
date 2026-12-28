@@ -15,15 +15,14 @@ every number, and the slot has where the object is (`vm/heap/heap.rs`, `vm/heap/
 graph LR
     REF["reference<br/>i32"] --> HEAP["the table<br/>a slot for every reference"]
     HEAP --> OBJ["an instance<br/>JavaInstance"]
-    HEAP --> ARR["an array<br/>Array"]
+    HEAP --> ARR["an array, in one block<br/>Array: how many bytes · elements · …"]
     OBJ --> BLOCK["a block of words<br/>header · field · field · …"]
     OBJ -.-> LAYOUT["the Layout of its class<br/>which field is in which word"]
-    ARR --> BYTES["its elements<br/>in words"]
     ARR -.-> TYPE["the ArrayType of its type<br/>its name, the size of an element"]
 
     classDef own fill:#fde2e2,stroke:#c0392b,color:#000
     classDef shared fill:#dff3e4,stroke:#1e8449,color:#000
-    class OBJ,ARR,BLOCK,BYTES own
+    class OBJ,ARR,BLOCK own
     class LAYOUT,TYPE shared
 ```
 
@@ -76,7 +75,8 @@ kinds it describes (`ObjectKind` in `vm/heap/java_instance.rs`).
 
 ```text
   a slot ──▶ ┌──────────────┬────────────────────
-             │ described by │ where its words are        a JavaInstance, or an Array
+             │ described by │ where its words are,       a JavaInstance,
+             │              │ or the words themselves    or an Array
              └──────┬───────┴────────────────────
                     ▼
              ┌──────────────┬────────────────────
@@ -338,8 +338,20 @@ their field and on no neighbour. The offsets of static fields are numbered apart
 
 ## 5. An array
 
-An array is its elements, one after the other, and how many bytes they take together (`Array`
-in `vm/heap/java_instance.rs`). What every array of its type has in common is kept once, in
+An array is one block of memory: what describes it, how many bytes its elements take
+together, and then the elements, one after the other (`Array` in
+`vm/heap/java_instance.rs`).
+
+```text
+  a slot ──▶ ┌──────────────┬──────────────┬─────────────────┬─────────────────┐
+             │ its type     │ bytes        │ elements        │ elements        │ ...
+             └──────────────┴──────────────┴─────────────────┴─────────────────┘
+               8 bytes        8 bytes        words of 8 bytes, as many as the elements take
+```
+
+The block is taken zeroed from the allocator, and only the two words in front are written:
+an array of any length is made without a write to its elements. What every array of its type
+has in common is kept once, in
 the `ArrayType`: the name of the type, how many bytes an element takes, whether the elements
 are references, and whether an element of two bytes has a sign. An instruction that makes
 arrays finds the `ArrayType` once and keeps it
@@ -487,8 +499,9 @@ its fields at their Java sizes, rounded up to 8 (`vm/heap/object_size.rs`). This
 `-Xmx`, `Runtime.totalMemory()` and the collector's log count, so that an `-Xmx` means here
 what it means there. It is kept in the layout and has nothing to do with the block.
 
-**Of the process**, it takes its block, a value that says what it is and where its block is,
-and its slot in the table (§1). Measured on a release build: 200 000 objects of one shape, all
+**Of the process**, an instance takes its block, a value that says what describes it and
+where its block is, and its slot in the table (§1); an array takes its one block and its slot.
+Measured on a release build on macOS: 200 000 objects of one shape, all
 kept, with no collection on the way, and the memory of the process against that of the same
 program keeping none.
 
@@ -502,10 +515,10 @@ program keeping none.
 | an `Integer` | 16 B | 59 B | `██▍` |
 | a short `String`, with its `byte[]` | 49 B | 148 B | `█████▉` |
 | an `ArrayList` of three `Integer`s | 128 B | 331 B | `█████████████▎` |
-| `new byte[16]` | 32 B | 59 B | `██▍` |
-| `new int[16]` | 80 B | 107 B | `████▎` |
-| `new Object[16]` | 80 B | 107 B | `████▎` |
-| `new byte[1024]` | 1 040 B | 1 071 B | `██████████████████████████████████████████▉` |
+| `new byte[16]` | 32 B | 43 B | `█▊` |
+| `new int[16]` | 80 B | 123 B | `████▉` |
+| `new Object[16]` | 80 B | 122 B | `████▉` |
+| `new byte[1024]` | 1 040 B | 1 405 B | `████████████████████████████████████████████████████████▏` |
 
 Where the 75 B of an object with two `int` fields are:
 
@@ -518,9 +531,24 @@ Where the 75 B of an object with two `int` fields are:
 ```
 
 - **The slot** is a pointer, for every reference that was ever given out (§1).
-- **What it is** is the same 32 B for an instance and an array: which of the two, the layout
-  of the class or the type of the array, and where the words are and how many.
+- **What it is** is 32 B for an instance: the layout of its class, and where its words are
+  and how many. An array has no such value: it is one block (§5).
 - **The block** is the words, and the allocator rounds it up to a multiple of 16 B.
+
+Where the 43 B of a `byte[16]` are:
+
+```text
+ its slot in the table           ███▎           8 B
+ the block: type, bytes          ██████▍        16 B
+ the block: its sixteen bytes    ██████▍        16 B
+ the reference that keeps it     █▋             4 B, in the array of the measurement
+```
+
+The allocator gives out blocks in sizes of its own. That of macOS has a size for every 16 B
+up to 128 B, and four sizes for every doubling above that: a block of 1 040 B is given as one
+of 1 280 B. So an array whose elements take a power of two of bytes, from 256 B on, takes up
+to a quarter more than its elements for the two words in front of them. The allocator of
+glibc on Linux has a size for every 16 B, and takes nothing more for them.
 
 While the heap is collected, the collector keeps a list of the objects it has found and not
 yet followed, 24 B for each. An array of 200 000 references puts as many on it at once.
@@ -528,9 +556,8 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 ## 8. What is not there yet
 
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
-- **An object in one block.** What a slot points to says what describes the object and
+- **An instance in one block.** What a slot points to says what describes the instance and
   where its words are, which are a block of their own: a load more to a field, and two blocks
-  of memory to take and to give back for every object. Generated code would want the words
-  right there, and the length of an array in front of its elements.
+  of memory to take and to give back for every instance. An array is one block already (§5).
 - **Static fields in a block.** Each static field is a word of its own on the heap of the
   process, apart from the other fields of its class.
