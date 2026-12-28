@@ -176,11 +176,8 @@ pub(crate) fn member_name_init(member_name_ref: i32, obj_ref: i32) -> Result<()>
             let modifiers =
                 HEAP.get_object_field_value(obj_ref, obj_name.as_str(), "modifiers")?[0];
             let method_flags = MethodModifier::from_bits_truncate(modifiers as u16);
-            let kind = if method_flags.contains(MethodModifier::Static) {
-                REF_invokeStatic
-            } else {
-                todo!("member_name_init: Handle non-static method resolution")
-            };
+            let clazz_ref = HEAP.get_object_field_value(obj_ref, obj_name.as_str(), "clazz")?[0];
+            let kind = kind_of_a_method(method_flags, klass(clazz_ref)?.is_interface());
             init_from_method_or_constructor(member_name_ref, obj_ref, kind, MN_IS_METHOD)?;
         }
         "java/lang/reflect/Constructor" => {
@@ -204,6 +201,22 @@ pub(crate) fn member_name_init(member_name_ref: i32, obj_ref: i32) -> Result<()>
     }
 
     Ok(())
+}
+
+/// How a method of the modifiers `flags` is called through a handle that is made of its
+/// `Method`: a static one as `invokestatic` calls it; one that nothing can override, a private
+/// or a final one, as it is; one of an interface by what the class of the object has for it,
+/// as `invokeinterface` finds it; and any other as `invokevirtual` does.
+fn kind_of_a_method(flags: MethodModifier, of_an_interface: bool) -> ReferenceKind {
+    if flags.contains(MethodModifier::Static) {
+        REF_invokeStatic
+    } else if flags.intersects(MethodModifier::Private | MethodModifier::Final) {
+        REF_invokeSpecial
+    } else if of_an_interface {
+        REF_invokeInterface
+    } else {
+        REF_invokeVirtual
+    }
 }
 
 fn init_from_method_or_constructor(
@@ -244,4 +257,49 @@ fn init_from_method_or_constructor(
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_call_a_static_method_as_it_is() {
+        let of_a_class = kind_of_a_method(MethodModifier::Public | MethodModifier::Static, false);
+        assert_eq!(of_a_class, REF_invokeStatic);
+        // of an interface too, and a final or private one all the same
+        let flags = MethodModifier::Static | MethodModifier::Private | MethodModifier::Final;
+        assert_eq!(kind_of_a_method(flags, true), REF_invokeStatic);
+    }
+
+    #[test]
+    fn should_call_a_method_nothing_overrides_as_it_is() {
+        assert_eq!(
+            kind_of_a_method(MethodModifier::Private, false),
+            REF_invokeSpecial
+        );
+        let of_a_class = kind_of_a_method(MethodModifier::Public | MethodModifier::Final, false);
+        assert_eq!(of_a_class, REF_invokeSpecial);
+        // a private method of an interface is not looked for in the class of the object
+        assert_eq!(
+            kind_of_a_method(MethodModifier::Private, true),
+            REF_invokeSpecial
+        );
+    }
+
+    #[test]
+    fn should_call_any_other_method_by_the_class_of_the_object() {
+        assert_eq!(
+            kind_of_a_method(MethodModifier::Public, false),
+            REF_invokeVirtual
+        );
+        let abstract_one = MethodModifier::Public | MethodModifier::Abstract;
+        assert_eq!(kind_of_a_method(abstract_one, false), REF_invokeVirtual);
+        assert_eq!(kind_of_a_method(abstract_one, true), REF_invokeInterface);
+        // a default method of an interface
+        assert_eq!(
+            kind_of_a_method(MethodModifier::Public, true),
+            REF_invokeInterface
+        );
+    }
 }
