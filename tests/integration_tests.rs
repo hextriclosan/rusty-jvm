@@ -4529,6 +4529,27 @@ six threads making both kinds while the heap is collected: 1440434520
 }
 
 #[test]
+fn should_keep_the_elements_of_an_array_in_its_block() {
+    // An array is one block: its type, how many bytes its elements take, and the elements.
+    // Arrays of nine types of element and of every length up to 33, across the words they
+    // take, are written at both ends, and nothing else of them changes. Two hundred arrays
+    // made one after the other are each as they were filled, and refuse an element past their
+    // end. Copies have the elements of what they copy. Arrays of arrays of all lengths, an
+    // array of two million of which three elements are written, and arrays held while the
+    // ones around them are collected. Output matches the reference JVM.
+    assert_success(
+        "samples.arrays.blocks.ArrayBlocksExample",
+        r#"arrays of nine types of element and of every length up to 33: 278538509, untouched elements 496
+two hundred arrays, each filled to its end: 200 as they were filled, 200 refused an element past the end
+copies: [1, 5, 9223372036854775807] of [1, -2, 9223372036854775807], nteen let, 20 0 s, [0, 0, 0, 0, 0, 0, 2, 3, 4], true true 1420901491
+arrays of arrays: 2229 8 0 [30, 31, 32] -1
+large arrays: 2000000 0 -7 7, 30001 862 44
+arrays held while the ones around them were collected: 300 34119622
+"#,
+    );
+}
+
+#[test]
 fn should_make_arrays_of_the_type_an_instruction_found_before() {
     // `newarray`, `anewarray` and `multianewarray` find the type of their array once and go by
     // it after. An instruction for each type of primitives and for seven types of references

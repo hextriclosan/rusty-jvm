@@ -5,6 +5,7 @@
 //! cost, and takes memory only as far as it is used.
 
 use std::alloc;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, AtomicU64};
 
 /// A type a value of which may be made of nothing but zero bits.
@@ -32,12 +33,21 @@ pub(super) fn slice<T: Zeroed>(count: usize) -> Box<[T]> {
     // and a value of `T` may be made of zero bits. The box frees it with the allocator and the
     // layout it was allocated with.
     unsafe {
-        let values = alloc::alloc_zeroed(layout).cast::<T>();
-        if values.is_null() {
-            alloc::handle_alloc_error(layout);
-        }
+        let values = block(layout).cast::<T>().as_ptr();
         Box::from_raw(std::ptr::slice_from_raw_parts_mut(values, count))
     }
+}
+
+/// A block of zero bits by `layout`, in memory the allocator hands out zeroed. Whoever takes it
+/// frees it with the allocator and that layout.
+///
+/// # Safety
+///
+/// `layout` is not of size zero.
+pub(super) unsafe fn block(layout: alloc::Layout) -> NonNull<u8> {
+    // SAFETY: the layout is not of size zero, by the contract of this function.
+    let block = unsafe { alloc::alloc_zeroed(layout) };
+    NonNull::new(block).unwrap_or_else(|| alloc::handle_alloc_error(layout))
 }
 
 #[cfg(test)]

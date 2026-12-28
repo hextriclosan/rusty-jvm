@@ -310,7 +310,7 @@ impl Heap {
         self.place(Array::new_with_bytes("[B", bytes))
     }
 
-    pub(crate) fn get_entire_array(&self, array_ref: i32) -> Result<Array> {
+    pub(crate) fn get_entire_array(&self, array_ref: i32) -> Result<Box<Array>> {
         if array_ref == 0 {
             return Err(Error::new_execution(
                 "NullPointerException: null array reference",
@@ -320,7 +320,7 @@ impl Heap {
             .get(array_ref)
             .and_then(|object| match object {
                 Arr(array) => {
-                    let cloned = array.clone();
+                    let cloned = array.copy();
                     Some(cloned)
                 }
                 _ => None,
