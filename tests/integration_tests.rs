@@ -1261,6 +1261,29 @@ Testing GOTO_W
 }
 
 #[test]
+fn should_give_every_call_its_own_caller() {
+    // A method that asks who called it gets the class that made that call, every time: what
+    // the VM keeps of a method for the walk of the stack is of the method, and not of who
+    // called it last. MethodHandles.lookup() is called by three classes in turn, a hundred and
+    // fifty times; by reflection, by two classes in turn; a method that asks is called by reflection
+    // and by a handle; from forty frames down; by reflection on reflection up to six times
+    // over, where the caller is many frames of the JDK away; and by four threads at once.
+    // Output matches the reference JVM.
+    assert_success(
+        "samples.reflection.callerclass.CallerClassCallsExample",
+        r#"three callers in turn, a hundred and fifty calls: 50 50 50, another 0
+this class asks: samples.reflection.callerclass.CallerClassCallsExample
+the method called by reflection, by two classes in turn: 40 40
+a method that asks, called by reflection: First Second
+methods that ask, called by handles a hundred times: 100
+from forty frames down: First
+by reflection on reflection, one to six times over: Second Second Second Second Second Second
+four threads, two callers: 400, failed 0
+"#,
+    );
+}
+
+#[test]
 fn should_get_caller_class() {
     const ENTRY: &str =
         "samples.jdkinternal.reflection.getcallerclass.ReflectionGetCallerClassExample";

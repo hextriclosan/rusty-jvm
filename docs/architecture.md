@@ -511,6 +511,33 @@ with the `valueOf` of its wrapper, as the method handles of the JDK do.
 A handle made of a `Method` (`MethodHandles.Lookup.unreflect`) is of a member that the VM
 gives its kind by the same rule: static, as it is, of an interface, or virtual.
 
+### 5.6 Who called: `Reflection.getCallerClass`
+
+Some methods of the JDK ask who called them: `Method.invoke` to check access,
+`MethodHandles.lookup()` for the class of the lookup it makes. They call the native
+`Reflection.getCallerClass`, which walks the frames of the thread from the newest
+(`StackFramesUtil::get_caller_class`), as HotSpot's `JVM_GetCallerClass` does:
+
+| Frame | Has to be | Otherwise |
+|---|---|---|
+| 0 | `Reflection.getCallerClass` itself | `InternalError` |
+| 1 | a method that may ask: annotated `@CallerSensitive`, in a class of the bootstrap or of the platform class loader | `InternalError` |
+| 2 and on | the caller: the first frame that is not machinery of reflection or of method handles | the walk goes on to the next frame |
+
+What the walk goes by is of the method of a frame, and no call changes it: whether the
+method may ask, whether its frames are skipped, and the mirror of its class, which is what the
+walk gives. It is found the first time a walk comes by a frame of the method, by the names of
+its class and of the method, and kept with what the frames of the method have of it
+(`FrameMethod`). A walk after that reads it off each frame.
+
+```mermaid
+flowchart LR
+    W["a walk comes by<br/>a frame"] --> K{"kept for the method<br/>of the frame?"}
+    K -- yes --> R["read off the frame:<br/>may ask? skipped?<br/>the mirror of its class"]
+    K -- "no: the first walk<br/>by this method" --> F["look up its class,<br/>its annotations and<br/>the loader of the class"]
+    F --> R
+```
+
 ---
 
 ## 6. JNI Bridge
