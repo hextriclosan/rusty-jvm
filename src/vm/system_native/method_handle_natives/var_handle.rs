@@ -7,14 +7,12 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{i32toi64, i64_to_vec, klass, vec_to_i64};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
+use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::system_native::method_handle_natives::method_type::MethodType;
-use crate::vm::system_native::method_handle_natives::native_accessor::{
-    box_primitive, wrapper_class,
-};
 use crate::vm::system_native::method_handle_natives::resolved_method_name::ResolvedMethodName;
 use jdescriptor::{MethodDescriptor, TypeDescriptor};
 use std::sync::Arc;
@@ -374,6 +372,16 @@ impl Value {
         }
     }
 
+    /// A primitive value as a frame holds it, which is not a reference.
+    fn of_primitive(value: StackValueKind) -> Self {
+        match value {
+            StackValueKind::I32(value) => Value::Int(value),
+            StackValueKind::I64(value) => Value::Long(value),
+            StackValueKind::F32(value) => Value::Float(value),
+            StackValueKind::F64(value) => Value::Double(value),
+        }
+    }
+
     fn into_argument(self) -> StackValueKind {
         match self {
             Value::Int(value) | Value::Ref(value) => StackValueKind::I32(value),
@@ -396,33 +404,18 @@ impl Value {
     }
 }
 
-/// The primitive types, in the order that a type converts by widening only to one after it.
-fn primitive_rank(type_descriptor: &TypeDescriptor) -> Option<u8> {
-    match type_descriptor {
-        TypeDescriptor::Byte => Some(0),
-        TypeDescriptor::Short => Some(1),
-        TypeDescriptor::Char => Some(1),
-        TypeDescriptor::Integer => Some(2),
-        TypeDescriptor::Long => Some(3),
-        TypeDescriptor::Float => Some(4),
-        TypeDescriptor::Double => Some(5),
-        _ => None,
-    }
-}
-
 /// Whether a value of the primitive type `from` converts to the primitive type `to` (JLS §5.1.1,
 /// §5.1.2): the same type, or a widening primitive conversion.
 fn widens(from: &TypeDescriptor, to: &TypeDescriptor) -> bool {
-    if from == to {
-        return true;
+    match (Primitive::of(from), Primitive::of(to)) {
+        (Some(from), Some(to)) => from.widens_to(to),
+        _ => from == to,
     }
-    match (primitive_rank(from), primitive_rank(to)) {
-        // A `char` widens to `int` and beyond only, and nothing widens to a `char`.
-        (Some(_), _) if *to == TypeDescriptor::Char => false,
-        (Some(_), Some(_)) if *from == TypeDescriptor::Char => primitive_rank(to) >= Some(2),
-        (Some(from), Some(to)) => from < to,
-        _ => false,
-    }
+}
+
+/// The class that boxes a value of the primitive type `type_descriptor`.
+fn wrapper_class(type_descriptor: &TypeDescriptor) -> Option<&'static str> {
+    Primitive::of(type_descriptor).map(Primitive::wrapper_class)
 }
 
 fn is_primitive(type_descriptor: &TypeDescriptor) -> bool {
@@ -434,17 +427,7 @@ fn is_primitive(type_descriptor: &TypeDescriptor) -> bool {
 
 /// The primitive type the class `class_name` boxes, if it is a wrapper.
 fn unwrapped(class_name: &str) -> Option<TypeDescriptor> {
-    Some(match class_name {
-        "java/lang/Boolean" => TypeDescriptor::Boolean,
-        "java/lang/Byte" => TypeDescriptor::Byte,
-        "java/lang/Character" => TypeDescriptor::Char,
-        "java/lang/Short" => TypeDescriptor::Short,
-        "java/lang/Integer" => TypeDescriptor::Integer,
-        "java/lang/Long" => TypeDescriptor::Long,
-        "java/lang/Float" => TypeDescriptor::Float,
-        "java/lang/Double" => TypeDescriptor::Double,
-        _ => return None,
-    })
+    Primitive::boxed_by(class_name).map(Primitive::descriptor)
 }
 
 fn class_name(type_descriptor: &TypeDescriptor) -> String {
@@ -501,7 +484,9 @@ fn convert(
     match (is_primitive(from), is_primitive(to)) {
         (true, true) => Ok(Some(widen(value, from, to))),
         (true, false) => {
-            let boxed = box_primitive(from, value.into_argument())?;
+            let primitive = Primitive::of(from)
+                .ok_or_else(|| Error::new_execution(&format!("{from} has no wrapper")))?;
+            let boxed = boxes::boxed(primitive, value.into_argument())?;
             boxes.add_root(Slot::Ref(boxed));
             Ok(Some(Value::Ref(boxed)))
         }
@@ -531,20 +516,17 @@ fn convert(
 
 /// `value`, of the primitive type `from`, widened to the primitive type `to`.
 fn widen(value: Value, from: &TypeDescriptor, to: &TypeDescriptor) -> Value {
-    match (value, to) {
-        (Value::Int(int), TypeDescriptor::Long) => Value::Long(int as i64),
-        (Value::Int(int), TypeDescriptor::Float) => Value::Float(int as f32),
-        (Value::Int(int), TypeDescriptor::Double) => Value::Double(int as f64),
-        (Value::Long(long), TypeDescriptor::Float) => Value::Float(long as f32),
-        (Value::Long(long), TypeDescriptor::Double) => Value::Double(long as f64),
-        (Value::Float(float), TypeDescriptor::Double) => Value::Double(float as f64),
-        // The same type, or an integral type to a wider one up to `int`, which an `int` holds
-        // already extended.
-        _ => {
-            debug_assert!(widens(from, to), "{from} does not widen to {to}");
-            value
-        }
-    }
+    let widened = match (value, Primitive::of(to)) {
+        (Value::Ref(_) | Value::Void, _) | (_, None) => value,
+        (value, Some(to)) => Value::of_primitive(boxes::widened(value.into_argument(), to)),
+    };
+    // What comes out as it went in is of the same type, or of an integral type on its way to
+    // a wider one up to `int`, which an `int` holds already extended.
+    debug_assert!(
+        widened != value || widens(from, to),
+        "{from} does not widen to {to}"
+    );
+    widened
 }
 
 /// The value of the box `value` as the primitive type `to`: the value of a wrapper whose primitive
@@ -558,14 +540,14 @@ fn unbox(value: Value, to: &TypeDescriptor) -> Result<Option<Value>> {
         set_pending_null_pointer_exception()?;
         return Ok(None);
     }
-    let actual = HEAP.get_instance_name(reference)?;
-    match unwrapped(&actual) {
-        Some(primitive) if widens(&primitive, to) => {
-            let raw = HEAP.get_object_field_value(reference, &actual, "value")?;
-            let unboxed = Value::from_result(&primitive, &raw);
-            Ok(Some(widen(unboxed, &primitive, to)))
-        }
-        _ => {
+    let unboxed = match Primitive::of(to) {
+        Some(to) => boxes::unboxed(reference, to)?,
+        None => None,
+    };
+    match unboxed {
+        Some(unboxed) => Ok(Some(Value::of_primitive(unboxed))),
+        None => {
+            let actual = HEAP.get_instance_name(reference)?;
             set_pending_class_cast_exception(&format!(
                 "Cannot cast {} to {}",
                 actual.replace('/', "."),

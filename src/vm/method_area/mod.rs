@@ -1,3 +1,4 @@
+pub(crate) mod boxes;
 pub(crate) mod class_refs;
 pub(crate) mod field;
 pub(crate) mod field_refs;

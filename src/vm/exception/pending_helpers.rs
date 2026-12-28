@@ -104,6 +104,11 @@ pub(crate) fn set_pending_illegal_argument_exception(message: &str) -> Result<()
     set_pending_exception_with_message("java/lang/IllegalArgumentException", message)
 }
 
+/// Sets a pending `IllegalArgumentException` (no message).
+pub(crate) fn set_pending_illegal_argument_exception_without_message() -> Result<()> {
+    set_pending_exception("java/lang/IllegalArgumentException", "<init>:()V", &[])
+}
+
 /// Sets a pending `UnsatisfiedLinkError` (no message).
 pub(crate) fn set_pending_unsatisfied_link_error_without_message() -> Result<()> {
     set_pending_exception("java/lang/UnsatisfiedLinkError", "<init>:()V", &[])
