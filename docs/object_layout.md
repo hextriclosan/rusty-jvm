@@ -572,7 +572,7 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
 - **Blocks of its own.** Every block is taken from the allocator of the system when its
-  object is made, and given back when the object is collected: about half of what an
-  allocation takes. The heap could keep the blocks of the dead for the objects to come.
+  object is made, and given back when the object is collected. The block has the size that
+  allocator gives it, which on macOS is more than the object asks for above 128 bytes (§7).
 - **Static fields in a block.** Each static field is a word of its own on the heap of the
   process, apart from the other fields of its class.
