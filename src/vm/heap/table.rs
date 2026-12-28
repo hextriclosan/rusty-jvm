@@ -4,6 +4,9 @@
 //! the table, and what is in the slot is where the object is. Nothing is hashed and nothing is
 //! locked on the way from a reference to its object.
 //!
+//! A slot is one pointer wide, and a value is whatever goes into one pointer and comes back
+//! out of it ([`Kept`]): the table knows nothing more of what it keeps.
+//!
 //! ```text
 //!  reference 2 097 155  =  2 × 1 048 576 + 3
 //!
@@ -53,14 +56,48 @@ const CHUNK_SLOTS: usize = 1 << CHUNK_BITS;
 const CHUNKS: usize = 1 << (31 - CHUNK_BITS);
 
 /// Where an object is, or null where there is none.
-type Slot<V> = AtomicPtr<V>;
+type Slot = AtomicPtr<()>;
 /// A chunk of slots, or the place of one that was not made yet.
-type Chunk<V> = OnceLock<Box<[Slot<V>]>>;
+type Chunk = OnceLock<Box<[Slot]>>;
+
+/// What a [`Table`] can keep: a value that goes into the one pointer of a slot, and comes back
+/// out of it.
+///
+/// # Safety
+///
+/// [`into_raw`](Self::into_raw) returns a pointer that is not null, and that the value can be
+/// had back from, on any thread. What [`lend`](Self::lend) returns is good for as long as the
+/// value is not had back.
+pub(crate) unsafe trait Kept: Sized {
+    /// What [`Table::get`] lends of a value: a reference to it, or what stands for one.
+    type Lent<'a>
+    where
+        Self: 'a;
+
+    /// The value as a pointer, which owns it from here on.
+    fn into_raw(self) -> *mut ();
+
+    /// The value back from its pointer.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is what [`into_raw`](Self::into_raw) returned for a value that was not had back
+    /// since, and nothing that was lent of it is in use.
+    unsafe fn from_raw(raw: *mut ()) -> Self;
+
+    /// The value of the pointer, lent for `'a`.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is what [`into_raw`](Self::into_raw) returned for a value that is not had back
+    /// before `'a` ends.
+    unsafe fn lend<'a>(raw: *mut ()) -> Self::Lent<'a>;
+}
 
 /// The values of the heap by their references: see the module documentation.
-pub(crate) struct Table<V> {
+pub(crate) struct Table<V: Kept> {
     /// The chunks, each made the first time a reference in it is given out.
-    chunks: Box<[Chunk<V>]>,
+    chunks: Box<[Chunk]>,
     /// One past the largest reference given out so far.
     next: AtomicI32,
     /// The references of removed values that are to be given out again ([`reuse`](Self::reuse)),
@@ -72,19 +109,19 @@ pub(crate) struct Table<V> {
     owns: PhantomData<*mut V>,
 }
 
-// SAFETY: the table hands a value to any thread that asks, as a shared reference, and drops on
-// one thread what another put in: nothing it does not ask of `V` here.
-unsafe impl<V: Send + Sync> Sync for Table<V> {}
+// SAFETY: the table lends a value to any thread that asks, as the value shared would, and
+// drops on one thread what another put in: nothing it does not ask of `V` here.
+unsafe impl<V: Kept + Send + Sync> Sync for Table<V> {}
 // SAFETY: the table owns its values, and goes where they may go.
-unsafe impl<V: Send> Send for Table<V> {}
+unsafe impl<V: Kept + Send> Send for Table<V> {}
 
-impl<V> Default for Table<V> {
+impl<V: Kept> Default for Table<V> {
     fn default() -> Self {
         Self::starting_at(1)
     }
 }
 
-impl<V> Table<V> {
+impl<V: Kept> Table<V> {
     /// A table with nothing in it, whose first reference is `first`: one, but for a test of
     /// what becomes of the last. Zero is no reference: it is null.
     fn starting_at(first: i32) -> Self {
@@ -114,15 +151,14 @@ impl<V> Table<V> {
         let chunk = self.chunks[index >> CHUNK_BITS].get_or_init(|| zeroed::slice(CHUNK_SLOTS));
         let slot = &chunk[index & (CHUNK_SLOTS - 1)];
 
-        let value = Box::into_raw(Box::new(value));
-        let before = slot.swap(value, Ordering::Release);
+        let before = slot.swap(value.into_raw(), Ordering::Release);
         debug_assert!(before.is_null(), "the reference {reference} is taken");
         self.count.fetch_add(1, Ordering::Relaxed);
         reference
     }
 
     /// The slot of `reference`, if it is one of a chunk that was made.
-    fn slot(&self, reference: i32) -> Option<&Slot<V>> {
+    fn slot(&self, reference: i32) -> Option<&Slot> {
         let index = usize::try_from(reference).ok()?;
         let chunk = self.chunks.get(index >> CHUNK_BITS)?.get()?;
         Some(&chunk[index & (CHUNK_SLOTS - 1)])
@@ -131,12 +167,15 @@ impl<V> Table<V> {
     /// The value `reference` refers to, `None` if there is none: for null, for a reference
     /// that was never given out, and for one whose value was removed.
     #[inline]
-    pub(crate) fn get(&self, reference: i32) -> Option<&V> {
+    pub(crate) fn get(&self, reference: i32) -> Option<V::Lent<'_>> {
         let value = self.slot(reference)?.load(Ordering::Acquire);
-        // SAFETY: a slot holds null or a pointer `insert` made of a box, and the value is
-        // there until `retain` removes it, which it does when nobody has a reference to it
-        // that this returned, nor gets one meanwhile: that is its contract.
-        unsafe { value.as_ref() }
+        if value.is_null() {
+            return None;
+        }
+        // SAFETY: a slot holds null or a pointer `insert` made of a value, and the value is
+        // there until `retain` removes it, which it does when nobody has what this lent of
+        // it, nor gets it meanwhile: that is its contract.
+        Some(unsafe { V::lend(value) })
     }
 
     /// One past the largest reference given out so far.
@@ -151,7 +190,7 @@ impl<V> Table<V> {
 
     /// The slots that may have a value in them, each with its reference: those of the
     /// references given out so far.
-    fn slots(&self) -> impl Iterator<Item = (i32, &Slot<V>)> {
+    fn slots(&self) -> impl Iterator<Item = (i32, &Slot)> {
         // past the last reference there is, the count has gone round to below zero
         let given_out = usize::try_from(self.next()).unwrap_or(CHUNKS * CHUNK_SLOTS);
         self.chunks
@@ -181,9 +220,9 @@ impl<V> Table<V> {
                 continue;
             }
             slot.store(ptr::null_mut(), Ordering::Release);
-            // SAFETY: the pointer is one `insert` made of a box, and it is in no slot anymore.
-            // Nobody has a reference to the value, by the contract of this function.
-            drop(unsafe { Box::from_raw(value) });
+            // SAFETY: the pointer is one `insert` made of a value, and it is in no slot
+            // anymore. Nobody has anything lent of the value, by the contract of this function.
+            drop(unsafe { V::from_raw(value) });
             removed.push(reference);
         }
         self.count.fetch_sub(removed.len(), Ordering::Relaxed);
@@ -201,33 +240,36 @@ impl<V> Table<V> {
     }
 }
 
-impl<V> Drop for Table<V> {
+impl<V: Kept> Drop for Table<V> {
     fn drop(&mut self) {
         for (_, slot) in self.slots() {
             let value = slot.load(Ordering::Relaxed);
             if !value.is_null() {
-                // SAFETY: the pointer is one `insert` made of a box, and nobody has a
-                // reference to the value: the table itself is borrowed by nobody anymore.
-                drop(unsafe { Box::from_raw(value) });
+                // SAFETY: the pointer is one `insert` made of a value, and nobody has anything
+                // lent of the value: the table itself is borrowed by nobody anymore.
+                drop(unsafe { V::from_raw(value) });
             }
         }
     }
 }
 
 /// A table is written out as its values by their references, for the dump of the heap.
-impl<V: Serialize> Serialize for Table<V> {
+impl<V: Kept> Serialize for Table<V>
+where
+    for<'a> V::Lent<'a>: Serialize,
+{
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut values = serializer.serialize_map(None)?;
         for (reference, _) in self.slots() {
             if let Some(value) = self.get(reference) {
-                values.serialize_entry(&reference, value)?;
+                values.serialize_entry(&reference, &value)?;
             }
         }
         values.end()
     }
 }
 
-impl<V> Debug for Table<V> {
+impl<V: Kept> Debug for Table<V> {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Table")
@@ -243,6 +285,33 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
+    /// Has the table keep values of the types of these tests, each in a box of its own.
+    macro_rules! kept_in_a_box {
+        ($($value:ty),*) => {$(
+            // SAFETY: the pointer is that of a box, which is not null, and the value is in
+            // the box until it is had back.
+            unsafe impl Kept for $value {
+                type Lent<'a> = &'a $value;
+
+                fn into_raw(self) -> *mut () {
+                    Box::into_raw(Box::new(self)).cast()
+                }
+
+                unsafe fn from_raw(raw: *mut ()) -> Self {
+                    // SAFETY: `into_raw` made the pointer of a box of this type.
+                    *unsafe { Box::from_raw(raw.cast::<$value>()) }
+                }
+
+                unsafe fn lend<'a>(raw: *mut ()) -> &'a $value {
+                    // SAFETY: `into_raw` made the pointer of a box of this type, which is
+                    // there for `'a`.
+                    unsafe { &*raw.cast::<$value>() }
+                }
+            }
+        )*};
+    }
+    kept_in_a_box!(&'static str, i32, (i32, i32), Counted);
+
     /// A value that counts in `dropped` when it is dropped.
     struct Counted(Arc<AtomicUsize>);
 
@@ -253,7 +322,7 @@ mod tests {
     }
 
     /// [`Table::retain`] on a table that is the test's own.
-    fn retain<V>(table: &Table<V>, keep: impl FnMut(i32) -> bool) -> Vec<i32> {
+    fn retain<V: Kept>(table: &Table<V>, keep: impl FnMut(i32) -> bool) -> Vec<i32> {
         // SAFETY: no other thread has the table, and this one has nothing of it in hand.
         unsafe { table.retain(keep) }
     }

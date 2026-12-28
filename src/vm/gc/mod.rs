@@ -437,7 +437,7 @@ impl Marks {
 /// Adds to `found` every reference `object` holds for the collector to follow, null ones included
 /// as zero. The referent of a reference object is not among them: it is returned.
 fn references_of(
-    object: &HeapValue,
+    object: HeapValue<'_>,
     layouts: &mut Layouts,
     found: &mut Vec<i32>,
 ) -> Result<Option<Referent>> {
@@ -573,8 +573,8 @@ mod tests {
         };
         let mut layouts = Layouts::from([(reference.klass_id(), Arc::new(layout))]);
         let mut found = Vec::new();
-        let object = HeapValue::Object(reference.clone());
-        let referent = references_of(&object, &mut layouts, &mut found).unwrap();
+        let object = HeapValue::Object(reference);
+        let referent = references_of(object, &mut layouts, &mut found).unwrap();
         (found, referent)
     }
 

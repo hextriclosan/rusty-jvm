@@ -102,7 +102,7 @@ Refer to the dedicated document [class_static_initialization.md](class_static_in
 
 ## 3. Heap Memory Model
 
-The heap is represented by a `Heap` wrapper whose backing storage is `objects: Table<HeapValue>`:
+The heap is represented by a `Heap` wrapper whose backing storage is `objects: Table<Block>`:
 a table with a slot for every reference, in which an object is found by counting, with no hash and no lock.
 Every object reference in the VM is a plain `i32` (matching the JVM operand-stack word size).
 References start at 1; 0 is the JVM null.
@@ -110,7 +110,7 @@ References start at 1; 0 is the JVM null.
 ```mermaid
 classDiagram
     class Heap {
-        -objects: Table~HeapValue~
+        -objects: Table~Block~
         -ref_by_stringvalue: DashMap~String,i32~
         +create_instance(JavaInstance) i32
         +create_array(type_name, len) i32
@@ -121,10 +121,15 @@ classDiagram
         +set_array_value(arrayref, index, value)
     }
 
+    class Block {
+        -where the object is
+        +value() HeapValue
+    }
+
     class HeapValue {
-        <<enum>>
-        Object(JavaInstance)
-        Arr(Array)
+        <<enum, lent>>
+        Object(&JavaInstance)
+        Arr(&Array)
     }
 
     class JavaInstance {
@@ -133,6 +138,7 @@ classDiagram
     }
 
     class Layout {
+        -kind: an instance
         -klass_id: usize
         -classes: class → field → word and kind
         -references: words that hold a reference
@@ -144,18 +150,25 @@ classDiagram
     }
 
     class ArrayType {
+        -kind: an array
         -name: &str
         -element_bytes: usize
         -references: bool
         -of_elements: ArrayType, if they are arrays
     }
 
-    Heap "1" *-- "N" HeapValue
+    Heap "1" *-- "N" Block
+    Block ..> HeapValue : lends
     HeapValue --> JavaInstance
     HeapValue --> Array
     JavaInstance "N" --> "1" Layout
     Array "N" --> "1" ArrayType
 ```
+
+A slot of the table is one pointer, to the object. The object tells what it is itself: what
+describes it comes first in it, its `Layout` or its `ArrayType`, and that says first whether it
+describes an instance or an array. The heap lends an object as what it is, a `HeapValue`, for
+as long as one of its functions runs.
 
 An instance is a block of 64-bit words, a header and then a word for every field; which field
 is in which word is in the `Layout` of its class, once for all its instances. An array is its

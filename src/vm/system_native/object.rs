@@ -1,7 +1,6 @@
 use crate::vm::error::Result;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::HeapValue;
 use crate::vm::helper::clazz_ref;
 use crate::vm::monitor;
 use murmur3::murmur3_32;
@@ -22,7 +21,7 @@ pub(crate) fn get_class(obj_ref: i32) -> Result<i32> {
 /// what an instruction allocates. Making room may collect: the frame of the native method holds
 /// the object meanwhile.
 pub(crate) fn clone(obj_ref: i32) -> Result<i32> {
-    if let Some(size) = HEAP.inspect(obj_ref, HeapValue::size) {
+    if let Some(size) = HEAP.inspect(obj_ref, |object| object.size()) {
         gc::make_room(size)?;
     }
     let cloned_obj_ref = HEAP.clone_instance(obj_ref)?;

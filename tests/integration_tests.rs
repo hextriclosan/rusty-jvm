@@ -4507,6 +4507,28 @@ eight threads making, testing and casting at once: 36090525
 }
 
 #[test]
+fn should_keep_every_object_what_it_was_made_as() {
+    // A slot of the heap says where an object is, and the object tells whether it is an
+    // instance or an array. Sixteen objects of both kinds, a class mirror, an enum constant and
+    // arrays of arrays among them, are asked what they are five hundred times. A copy is of the
+    // kind of what it copies, and its own. An instance has no length and is not cast to an
+    // array, nor an array to an instance of its elements. Instances and arrays are made in
+    // turn and most of them dropped, with a collection after each round: the dead give their
+    // references to objects of either kind, and what is held is what it was. Six threads do the
+    // same while the heap is collected. Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.objectkinds.ObjectKindsExample",
+        r#"each object is what it was made as: instance of Object; array of int with 3; instance of String; array of String with 2; instance of Integer; array of long with 0; instance of Point; array of Point with 4; instance of Colour; array of Colour with 1; array of int[] with 2; instance of Class; array of Class with 6; array of char with 2; array of Object[] with 0; array of byte with 9; and a lambda is an instance
+asked five hundred times: 3000 instances, 5000 arrays, and the array of them is an array of Object with 16
+a copy is of the kind of what it copies: instance of Point 5 6 1099511627776 true, array of int with 3 1 9 3, array of String[] with 2 c z shared, each its own: true true true
+an instance is no array, and an array no instance of its elements: [no length: Argument is not an array, no length: Argument is not an array, length 3, false true true false true true, no cast to an array, no cast to an instance]
+what is held is what it was, after the dead around it went: 480146040
+six threads making both kinds while the heap is collected: 1440434520
+"#,
+    );
+}
+
+#[test]
 fn should_make_arrays_of_the_type_an_instruction_found_before() {
     // `newarray`, `anewarray` and `multianewarray` find the type of their array once and go by
     // it after. An instruction for each type of primitives and for seven types of references
