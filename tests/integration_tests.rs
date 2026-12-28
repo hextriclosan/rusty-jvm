@@ -1339,6 +1339,84 @@ three hundred rounds: 115980 1.0000140846E11 60
     );
 }
 
+#[rstest]
+#[case::as_the_jdk_chooses(&[])]
+// Every call by the native of the VM, after the lambda too.
+#[case::native_only(&["-Djdk.reflect.useNativeAccessorOnly=true"])]
+fn should_initialize_the_class_and_wrap_the_exception_of_a_reflected_method(
+    #[case] jvm_options: &[&str],
+) {
+    // A call by reflection initializes the class that declares the method before anything
+    // else, once, also when the call is then refused; what the initializer throws is thrown as
+    // it is, and the class stays out of use. What the method or the constructor throws, an
+    // error and an exception of the VM too, is the cause of an InvocationTargetException: so
+    // an IllegalArgumentException of the method is told from a refused call. The first part
+    // runs before anything of java.lang.invoke is used, when the JDK calls by a native of the
+    // VM; the second after a lambda, when it calls by method handles. Output matches the
+    // reference JVM.
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.reflection.exceptions.ReflectionExceptionsExample",
+        &[],
+        r#"before java.lang.invoke is in use
+a constructor:   Late is initialized
+  Late is made
+Late
+another of the class:   Late is made of an int
+Late
+a static method:   Other is initialized
+8
+the method again: 10
+a static method of a superclass, asked of the subclass:   Base is initialized
+base
+a static method of an interface:   Greeter is initialized
+greeting
+a call that is refused:   Refused is initialized
+java.lang.IllegalArgumentException
+a constructor that is refused: java.lang.IllegalArgumentException (wrong number of arguments: 0 expected: 1)
+the method of that class: 2
+an initializer that throws: java.lang.ExceptionInInitializerError of java.lang.IllegalStateException (broken)
+its class after that: java.lang.NoClassDefFoundError of java.lang.ExceptionInInitializerError
+a constructor of it: java.lang.NoClassDefFoundError of java.lang.ExceptionInInitializerError
+a checked exception: java.lang.reflect.InvocationTargetException of java.lang.Exception (checked)
+an unchecked exception: java.lang.reflect.InvocationTargetException of java.lang.IllegalStateException (unchecked)
+an error: java.lang.reflect.InvocationTargetException of java.lang.AssertionError (error)
+an exception of the VM, from six calls in: java.lang.reflect.InvocationTargetException of java.lang.NegativeArraySizeException
+on an object: java.lang.reflect.InvocationTargetException of java.lang.UnsupportedOperationException (on an object)
+in a constructor: java.lang.reflect.InvocationTargetException of java.lang.IllegalArgumentException (why)
+an exception of the method that looks like a refusal: java.lang.reflect.InvocationTargetException of java.lang.IllegalArgumentException (of the method)
+a NullPointerException in the method: java.lang.reflect.InvocationTargetException of java.lang.NullPointerException
+a ClassCastException in the method: java.lang.reflect.InvocationTargetException of java.lang.ClassCastException
+in a method that calls by reflection itself: java.lang.reflect.InvocationTargetException of java.lang.reflect.InvocationTargetException of java.lang.IllegalStateException (unchecked)
+after its finally: java.lang.reflect.InvocationTargetException of java.lang.IllegalStateException (cleaned)
+the finally ran: 1
+the target is the cause: true
+the cause was thrown in: unchecked
+the wrapper was thrown under: main
+three hundred calls: 30000 100
+after a lambda
+a constructor:   LateAgain is initialized
+  LateAgain is made
+LateAgain
+a static method:   OtherAgain is initialized
+8
+the method again: 10
+an initializer that throws: java.lang.ExceptionInInitializerError of java.lang.IllegalStateException (broken again)
+its class after that: java.lang.NoClassDefFoundError of java.lang.ExceptionInInitializerError
+a checked exception: java.lang.reflect.InvocationTargetException of java.lang.Exception (checked)
+an error: java.lang.reflect.InvocationTargetException of java.lang.AssertionError (error)
+on an object: java.lang.reflect.InvocationTargetException of java.lang.UnsupportedOperationException (on an object)
+in a constructor: java.lang.reflect.InvocationTargetException of java.lang.IllegalArgumentException (why)
+in a method that calls by reflection itself: java.lang.reflect.InvocationTargetException of java.lang.reflect.InvocationTargetException of java.lang.IllegalStateException (unchecked)
+three hundred calls: 30000 100
+"#,
+        "",
+        Success,
+        0,
+        HashMap::default(),
+    );
+}
+
 #[test]
 fn should_get_caller_class() {
     const ENTRY: &str =

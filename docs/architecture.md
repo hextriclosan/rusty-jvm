@@ -507,18 +507,23 @@ flowchart TD
 A handle made of a `Method` (`MethodHandles.Lookup.unreflect`) is of a member that the VM
 gives its kind by the same rule: static, as it is, of an interface, or virtual.
 
-#### What the native checks
+#### What the native does
 
 The native takes the method from the `Method` object by two of its fields: the class, and
-the number of the method in that class (`clazz` and `slot`, each a `KnownField`). Before the
-method runs, the native checks the call. The checks, their order and the words of the
-exceptions are those of the Java code of the JDK that calls by a method handle:
+the number of the method in that class (`clazz` and `slot`, each a `KnownField`). What it
+does then, its order and the words of its exceptions are those of the Java code of the JDK
+that calls by a method handle:
 
-| Order | The check | If not |
+| Order | The step | If it fails |
 |---|---|---|
-| 1 | a method that is not static has an object of its class | `NullPointerException` for no object, `IllegalArgumentException` `object of type A is not an instance of B` for another one |
-| 2 | there are as many arguments as parameters | `IllegalArgumentException` `wrong number of arguments: 2 expected: 1` |
-| 3 | each argument goes as the type of its parameter | `IllegalArgumentException` `argument type mismatch` |
+| 1 | initialize the class that declares the method (JVMS §5.5) | what the initializer throws, as it is: an `ExceptionInInitializerError`, and a `NoClassDefFoundError` from then on |
+| 2 | check that a method that is not static has an object of its class | `NullPointerException` for no object, `IllegalArgumentException` `object of type A is not an instance of B` for another one |
+| 3 | check that there are as many arguments as parameters | `IllegalArgumentException` `wrong number of arguments: 2 expected: 1` |
+| 4 | check that each argument goes as the type of its parameter | `IllegalArgumentException` `argument type mismatch` |
+| 5 | run the method | an `InvocationTargetException` that has what the method threw as its cause |
+
+Step 5 wraps every exception of the method, an `Error` too. So a program tells an
+`IllegalArgumentException` that the method threw from one that refused the call.
 
 The arguments come as objects in an array. The descriptor of the method tells the type of
 each parameter:
@@ -680,13 +685,6 @@ See [threading.md](threading.md) for the full design.
 
 ## 8. What is not there yet
 
-- **An exception of a method that the native of reflection calls is not wrapped.** Before
-  `java.lang.invoke` is in use, `Method.invoke` and `Constructor.newInstance` throw the
-  exception of the method itself, where the reference JVM throws an
-  `InvocationTargetException` that has it as its cause.
-- **The native of reflection does not initialize a class.** A static method or a constructor
-  that it calls runs before the static initializer of its class, if nothing else initialized
-  the class.
 - **An argument that does not go, after `java.lang.invoke` is in use.** The JDK tells an
   argument that its own code refused from an exception of the method by the modules in the
   stack trace of the exception. The VM gives a stack trace element no module, so such a call
