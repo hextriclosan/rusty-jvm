@@ -2,6 +2,8 @@
 
 ## What's Changed
 * A call through a method handle is three to four times as fast, and joining strings with `+` takes about a third less time
+* A method called by reflection or by a method handle runs what the class of the object has for it. `Method.invoke` could run the method of the superclass in place of the one that overrides it, and failed on an abstract method; a handle of a method of an interface stopped the VM
+* `MethodHandles.Lookup.unreflect` of a method that is not static
 
 
 # 0.7.0

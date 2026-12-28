@@ -7,26 +7,53 @@ use crate::vm::heap::java_instance::Array;
 use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::lookup;
 use crate::vm::stack::stack_value::{StackValue, StackValueKind};
 use jdescriptor::TypeDescriptor;
 use std::sync::Arc;
 
 /// `jdk.internal.reflect.DirectMethodHandleAccessor$NativeAccessor.invoke0(Ljava/lang/reflect/Method;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;`
+///
+/// A static method is called as it is, whatever object comes with the call. Any other method
+/// is called on the object as `invokevirtual` and `invokeinterface` call it: what runs is what
+/// the class of the object has for the method.
 pub(crate) fn invoke0(method_ref: i32, obj_ref: i32, args_ref: i32) -> Result<i32> {
     let (method, args) = resolve_method_and_args(method_ref, args_ref)?;
 
-    let ret = if obj_ref == 0 {
-        Executor::invoke_static_method(method.class_name(), method.name_signature(), &args)?
-    } else {
-        Executor::invoke_non_static_method(
-            method.class_name(),
-            method.name_signature(),
-            obj_ref,
-            &args,
-        )?
-    };
+    let selected = selected_for(&method, obj_ref)?;
+    let args = with_receiver(method.is_static(), obj_ref, args);
+    let ret = Executor::invoke_method(&selected, &args)?;
 
     box_return_value(&method, &ret)
+}
+
+/// The method a call of `method` on the object `obj_ref` refers to runs: `method` itself if it
+/// is static or nothing can override it, and otherwise what the class of the object has for
+/// it, which a subclass may have overridden and an interface only declares.
+fn selected_for(method: &Arc<JavaMethod>, obj_ref: i32) -> Result<Arc<JavaMethod>> {
+    if method.is_static() || method.is_never_overridden() {
+        return Ok(Arc::clone(method));
+    }
+    let class_of_the_object = HEAP.get_instance_name(obj_ref)?;
+    let signature = method.name_signature();
+    lookup::lookup_instance_method(&class_of_the_object, signature)?.ok_or_else(|| {
+        Error::new_execution(&format!(
+            "the class {class_of_the_object} has no method {signature} to call by reflection"
+        ))
+    })
+}
+
+/// The arguments of a reflective call as the method takes them: those given, after the object
+/// the method is called on. A static method is called on none, and the object that comes with
+/// such a call is left out.
+fn with_receiver(is_static: bool, obj_ref: i32, args: Vec<StackValueKind>) -> Vec<StackValueKind> {
+    if is_static {
+        return args;
+    }
+    let mut with_receiver = Vec::with_capacity(args.len() + 1);
+    with_receiver.push(StackValueKind::I32(obj_ref));
+    with_receiver.extend(args);
+    with_receiver
 }
 
 /// Turns the raw result slots of a reflective call into the `Object` that `Method.invoke` returns:
@@ -193,4 +220,31 @@ fn unbox_if_needed(obj_ref: i32, clazz_ref_: i32) -> Result<StackValueKind> {
     };
 
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(args: &[StackValueKind]) -> String {
+        format!("{args:?}")
+    }
+
+    #[test]
+    fn should_put_the_object_before_the_arguments_of_an_instance_method() {
+        let args = vec![StackValueKind::I32(5), StackValueKind::I64(1 << 40)];
+        let taken = with_receiver(false, 77, args);
+        assert_eq!(told(&taken), "[I32(77), I32(5), I64(1099511627776)]");
+
+        assert_eq!(told(&with_receiver(false, 77, Vec::new())), "[I32(77)]");
+    }
+
+    #[test]
+    fn should_leave_the_object_out_of_a_call_of_a_static_method() {
+        // with no object, and with one that comes with the call all the same
+        let args = vec![StackValueKind::F64(2.5)];
+        assert_eq!(told(&with_receiver(true, 0, args.clone())), "[F64(2.5)]");
+        assert_eq!(told(&with_receiver(true, 77, args)), "[F64(2.5)]");
+        assert_eq!(told(&with_receiver(true, 77, Vec::new())), "[]");
+    }
 }

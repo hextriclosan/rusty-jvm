@@ -67,7 +67,11 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
     let reference_kind = MemberName::reference_kind_of(member_name_ref)?;
     if matches!(
         reference_kind,
-        REF_invokeVirtual | REF_invokeStatic | REF_invokeSpecial | REF_newInvokeSpecial
+        REF_invokeVirtual
+            | REF_invokeInterface
+            | REF_invokeStatic
+            | REF_invokeSpecial
+            | REF_newInvokeSpecial
     ) {
         if let Some((class, method)) = MemberName::resolved_method_of(member_name_ref)? {
             // A virtual call of a method of a polymorphic signature looks for what the member
@@ -91,14 +95,12 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
     }
 
     match reference_kind {
-        REF_invokeVirtual | REF_invokeStatic | REF_invokeSpecial | REF_newInvokeSpecial => {
-            invoke_exact_method(&member_name, method_args)
-        }
+        REF_invokeVirtual | REF_invokeInterface | REF_invokeStatic | REF_invokeSpecial
+        | REF_newInvokeSpecial => invoke_exact_method(&member_name, method_args),
         REF_getField => invoke_exact_get_field(&member_name, method_args),
         REF_putField => invoke_exact_put_field(&member_name, method_args),
         REF_getStatic => invoke_exact_get_static_field(&member_name, method_args),
         REF_putStatic => invoke_exact_put_static_field(&member_name, method_args),
-        REF_invokeInterface => unimplemented!("reference_kind: {:?}", reference_kind),
     }
 }
 
@@ -231,7 +233,7 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
     let (resolved_class, resolved_method_to_invoke) = extract_resolved(member_name)?;
 
     let reference_kind = member_name.reference_kind();
-    let named = if reference_kind == REF_invokeVirtual {
+    let named = if matches!(reference_kind, REF_invokeVirtual | REF_invokeInterface) {
         let type_obj_ref = member_name.type_obj_ref();
         let method_type = MethodType::new(type_obj_ref)?;
         let method_name = member_name.name();
@@ -251,9 +253,10 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
 }
 
 /// Calls `resolved`, the method a member of the kind `reference_kind` was resolved to in
-/// `resolved_class`, with `method_args`: the method itself, or for a virtual call what the
-/// class of the receiver has for it. A virtual call looks for `named`, the name and the type
-/// the member has, or else for what the method is declared as.
+/// `resolved_class`, with `method_args`: the method itself, or for a call of a virtual method
+/// or of a method of an interface what the class of the receiver has for it. Such a call
+/// looks for `named`, the name and the type the member has, or else for what the method is
+/// declared as.
 fn invoke_resolved_method(
     reference_kind: ReferenceKind,
     resolved_class: &JavaClass,
@@ -264,7 +267,12 @@ fn invoke_resolved_method(
     // todo: merge me with opcodes logic including proper exception handling
     // todo: cover functionality below with test within MethodHandleExample
     let (method_to_invoke, method_args) = match reference_kind {
-        REF_invokeVirtual => {
+        // nothing overrides a private method, a final one or a constructor: the class of the
+        // receiver is not asked, which may have a method of its own by that name
+        REF_invokeVirtual | REF_invokeInterface if resolved.is_never_overridden() => {
+            (Arc::clone(resolved), method_args.to_owned())
+        }
+        REF_invokeVirtual | REF_invokeInterface => {
             let reference = method_args
                 .first()
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
@@ -283,9 +291,6 @@ fn invoke_resolved_method(
         }
         REF_invokeSpecial => (Arc::clone(resolved), method_args.to_owned()),
         REF_invokeStatic => (Arc::clone(resolved), method_args.to_owned()),
-        REF_invokeInterface => {
-            todo!()
-        }
         REF_newInvokeSpecial => (
             Arc::clone(resolved),
             mimic_new(resolved_class.this_class_name(), method_args)?,

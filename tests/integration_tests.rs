@@ -2755,6 +2755,48 @@ strings put together three hundred times: 11921 1447040026, the last a299
 }
 
 #[test]
+fn should_call_what_the_class_of_the_object_has_for_a_reflected_method() {
+    // A method called by reflection or by a handle runs what the class of the object has for
+    // it, as a call written in the program does: the method of a subclass that overrides it,
+    // an abstract method, a method of an interface, its default and the method a class has in
+    // its place. A final and a private method run as they are, the private one of the class
+    // that was asked and not one of that name in the class of the object, and a static method
+    // takes no object, whether one comes with the call or none. The first part runs before
+    // anything of java.lang.invoke is used, when the JDK calls a method by a native of the VM;
+    // the second after a lambda, when it calls by method handles; the third calls handles of
+    // methods of an interface, one of them made of a Method. Output matches the reference JVM.
+    assert_success(
+        "samples.reflection.dispatch.ReflectionDispatchExample",
+        r#"a method a subclass overrides: square shape
+an abstract method: 4 3
+a method of an interface: a square of 2 a triangle
+its default, and a class that has its own: hello from a square of 2 a triangle greets
+a final method: fixed in Shape
+a private method, of the class asked: secret of Shape
+a static method, with no object and with one: 2 2
+arguments, and what the class of the object has: 114 1099511627769
+a method of Object: Square[2]
+a constructor: Square[7] square 3
+three hundred calls on two classes in turn: 47250
+a lambda has run
+a method a subclass overrides: a square a shape
+an abstract method: 4 3
+a method of an interface: square 2 triangle
+its default, and a class that has its own: welcome to square 2 a triangle welcomes
+a final method: still in Shape
+a private method, of the class asked: hidden in Shape
+a static method, with no object and with one: 30 30
+a method of Object: true false
+three hundred calls on two classes in turn: 3450
+a handle of a method of an interface: square 2 triangle
+of its default, and a class that has its own: welcome to square 2 a triangle welcomes
+a handle made of a Method of an interface: a square of 2
+three hundred calls of two handles on two classes in turn: 3450
+"#,
+    );
+}
+
+#[test]
 fn should_work_with_method_handle() {
     assert_success(
         "samples.reflection.methodhandleexample.MethodHandleExample",

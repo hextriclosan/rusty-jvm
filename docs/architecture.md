@@ -456,7 +456,7 @@ flowchart LR
   |---|---|
   | a static method | the method, after its class is initialized |
   | a method called as `invokespecial` calls it | the method |
-  | a virtual method | what the class of the receiver has for the method, by its vtable (§5.2) |
+  | a virtual method, or a method of an interface | what the class of the receiver has for the method (§5.2); the method itself if it is private or final, which nothing overrides |
   | a constructor | the constructor, on a new instance of its class, which is initialized first |
   | a field | the field is read or written, found by its offset |
 
@@ -475,6 +475,34 @@ forgotten when a handle is collected or its form is changed.
 Two calls read their member as a whole, with its names: a call of a field, and a virtual
 call of a method of a polymorphic signature, which looks for what the member names and not
 for what the method is declared as.
+
+### 5.5 A call by reflection
+
+`Method.invoke` and `Constructor.newInstance` are Java code of the JDK, which calls the
+method in one of two ways. The JDK chooses, and the result is the same:
+
+| When | How the JDK calls | In the VM |
+|---|---|---|
+| before anything of `java.lang.invoke` was used | by a native method, `DirectMethodHandleAccessor$NativeAccessor.invoke0` | `native_accessor.rs` |
+| after that | by a method handle it makes of the method | §5.4 |
+
+Either way the method that runs is the one a call written in the program would run:
+
+```mermaid
+flowchart TD
+    M["the method of the Method object"] --> S{"static?"}
+    S -- yes --> AS["the method itself,<br/>on no object"]
+    S -- no --> N{"private, final or<br/>a constructor?"}
+    N -- yes --> IT["the method itself,<br/>on the object"]
+    N -- no --> C["what the class of the object<br/>has for the method:<br/>its own, an inherited one,<br/>or a default of an interface"]
+```
+
+The native takes the method from the `Method` object by its class and its number in that
+class, unboxes the arguments the method takes as primitives, and boxes a primitive result
+with the `valueOf` of its wrapper, as the method handles of the JDK do.
+
+A handle made of a `Method` (`MethodHandles.Lookup.unreflect`) is of a member that the VM
+gives its kind by the same rule: static, as it is, of an interface, or virtual.
 
 ---
 
