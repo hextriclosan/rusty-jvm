@@ -9,10 +9,12 @@ use crate::vm::method_area::method_refs::MethodRefs;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
+use crate::vm::stack::stack_frames_util::SeenByACallerWalk;
 use crate::vm::stack::stack_value::StackValue;
 use derive_new::new;
 use jclassmodel::exception_table::ExceptionTableRecord;
 use jclassmodel::CatchType;
+use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
@@ -42,6 +44,9 @@ pub(crate) struct FrameMethod {
     /// they were found to call. `None` for a method that has no instructions, or whose class is
     /// not to be had.
     refs: Option<&'static Refs>,
+    /// What a walk of the stack for the caller of a method goes by, of this method: found the
+    /// first time such a walk comes by a frame of it.
+    seen_by_a_caller_walk: OnceCell<SeenByACallerWalk>,
 }
 
 impl FrameMethod {
@@ -65,6 +70,7 @@ impl FrameMethod {
             reference_locals: None,
             object_constructor: false,
             refs: None,
+            seen_by_a_caller_walk: OnceCell::new(),
         }
     }
 
@@ -107,6 +113,18 @@ impl FrameMethod {
     /// The same, for good: where a frame can refer to it.
     pub(crate) fn kept(self) -> &'static Self {
         Box::leak(Box::new(self))
+    }
+
+    /// What a walk of the stack for the caller of a method goes by, of this method. `found`
+    /// finds it by the names of the class and of the method the first time, and it is kept for
+    /// every walk after: a method is what it is for as long as the VM runs.
+    pub(crate) fn seen_by_a_caller_walk(
+        &self,
+        found: impl FnOnce(&str, &str) -> Result<SeenByACallerWalk>,
+    ) -> Result<SeenByACallerWalk> {
+        self.seen_by_a_caller_walk
+            .get_or_try_init(|| found(&self.class_name, &self.method_name))
+            .copied()
     }
 }
 
@@ -779,6 +797,11 @@ impl StackFrame {
 
     pub fn method_name(&self) -> &'static str {
         &self.method.method_name
+    }
+
+    /// What every frame of the method of this frame has of it.
+    pub(crate) fn method(&self) -> &'static FrameMethod {
+        self.method
     }
 
     /// Returns the exception program counter (ex_pc) if it is set, otherwise returns the current program counter (pc).

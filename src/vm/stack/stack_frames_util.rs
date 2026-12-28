@@ -4,7 +4,7 @@ use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::stack::stack_frame::StackFrame;
+use crate::vm::stack::stack_frame::{FrameMethod, StackFrame};
 use derive_new::new;
 use getset::CopyGetters;
 use std::collections::BTreeMap;
@@ -24,13 +24,38 @@ const PLATFORM_CLASS_LOADER: &str = "jdk/internal/loader/ClassLoaders$PlatformCl
 /// What `Reflection.getCallerClass` finds on the stack.
 #[derive(Debug, PartialEq)]
 pub enum CallerClass {
-    /// The class of the method that called the caller-sensitive method.
-    Found(String),
+    /// The class of the method that called the caller-sensitive method: its mirror.
+    Found(i32),
     /// No frame left below the caller-sensitive method.
     NotFound,
     /// `Reflection.getCallerClass` was not called from a caller-sensitive method: the message of
     /// the `InternalError` HotSpot throws.
     Misuse(String),
+}
+
+/// What a walk of the stack for the caller of a method goes by, of one method.
+///
+/// None of it changes while the VM runs: a class is never unloaded, its loader is the one that
+/// defined it, and its mirror is the one it was given. So it is found the first time a walk
+/// comes by a frame of the method, by the names of its class and of the method, and kept with
+/// what the frames of the method have of it ([`FrameMethod::seen_by_a_caller_walk`]). A walk
+/// after that reads it off each frame, and looks nothing up.
+///
+/// The mirror is a root of its class for the collector, which holds it for as long as the VM
+/// runs: its reference here is no root of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SeenByACallerWalk {
+    /// The mirror of the class of the method: what the walk gives when a frame of the method
+    /// is the caller.
+    class_ref: i32,
+    /// Whether the method is `Reflection.getCallerClass` itself, which a walk starts at.
+    is_get_caller_class: bool,
+    /// Whether the method may ask for its caller: it is annotated `@CallerSensitive`, in a
+    /// class of the bootstrap or of the platform class loader.
+    caller_sensitive: bool,
+    /// Whether a frame of the method is skipped as machinery of reflection or of method
+    /// handles, and is not the caller.
+    skipped: bool,
 }
 
 #[derive(Debug, new, CopyGetters)]
@@ -50,59 +75,63 @@ impl StackFramesUtil {
     /// walking the stack like HotSpot's `JVM_GetCallerClass`: frame 0 must be
     /// `Reflection.getCallerClass` and frames 0 and 1 caller-sensitive; the caller is the first
     /// frame after them that a security stack walk doesn't skip.
-    pub fn get_caller_class_name() -> Result<CallerClass> {
-        // Copied out first: checking the frames' methods may load classes, which must not happen
-        // while the stack is borrowed. The walk usually stops within a few frames of a stack that
-        // may be thousands deep, a reflective recursion's, so the frames are copied out only as
-        // far as it goes, a batch at a time, each twice the last.
-        let mut frames = Vec::new();
+    ///
+    /// What the walk goes by is kept with the method of each frame ([`SeenByACallerWalk`]): only
+    /// the first walk that comes by a method looks its class and its annotations up.
+    pub fn get_caller_class() -> Result<CallerClass> {
+        // Copied out first: what is found of a method the first time may load classes, which
+        // must not happen while the stack is borrowed. The walk usually stops within a few frames
+        // of a stack that may be thousands deep, a reflective recursion's, so the frames are
+        // copied out only as far as it goes, a batch at a time, each twice the last.
+        let mut methods = Vec::new();
         for n in 0.. {
-            if n == frames.len() {
-                frames = Self::newest_frames((2 * n).max(8))?;
-                if n == frames.len() {
+            if n == methods.len() {
+                methods = Self::methods_of_the_newest_frames((2 * n).max(8))?;
+                if n == methods.len() {
                     break;
                 }
             }
-            let (class_name, method_name) = &frames[n];
-            let method = CLASSES.get(class_name)?.get_method(method_name)?;
-            match n {
-                0 if method_name != GET_CALLER_CLASS || class_name != REFLECTION => {
-                    return Ok(CallerClass::Misuse(
-                        "JVM_GetCallerClass must only be called from Reflection.getCallerClass"
-                            .to_string(),
-                    ));
-                }
-                0 | 1 => {
-                    if !Self::is_caller_sensitive(class_name, &method)? {
-                        return Ok(CallerClass::Misuse(format!(
-                            "CallerSensitive annotation expected at frame {n}"
-                        )));
-                    }
-                }
-                _ => {
-                    if !Self::is_ignored_by_security_stack_walk(class_name, &method)? {
-                        return Ok(CallerClass::Found(class_name.clone()));
-                    }
-                }
+            let seen = methods[n].seen_by_a_caller_walk(Self::seen_by_a_caller_walk)?;
+            if let Some(told) = Self::told_by_frame(n, seen) {
+                return Ok(told);
             }
         }
         Ok(CallerClass::NotFound)
     }
 
-    /// The class and method names of the newest `count` frames of the current thread, newest
-    /// first.
-    fn newest_frames(count: usize) -> Result<Vec<(String, String)>> {
-        JavaThread::with_frames(|frames| {
-            frames
-                .take(count)
-                .map(|frame| {
-                    (
-                        frame.current_class_name().to_string(),
-                        frame.method_name().to_string(),
-                    )
-                })
-                .collect()
+    /// What frame `n` of the walk, the newest being frame 0, tells of the caller when its
+    /// method is `seen` so: nothing if the walk goes on to the next frame.
+    fn told_by_frame(n: usize, seen: SeenByACallerWalk) -> Option<CallerClass> {
+        match n {
+            0 if !seen.is_get_caller_class => Some(CallerClass::Misuse(
+                "JVM_GetCallerClass must only be called from Reflection.getCallerClass"
+                    .to_string(),
+            )),
+            0 | 1 if !seen.caller_sensitive => Some(CallerClass::Misuse(format!(
+                "CallerSensitive annotation expected at frame {n}"
+            ))),
+            0 | 1 => None,
+            _ if seen.skipped => None,
+            _ => Some(CallerClass::Found(seen.class_ref)),
+        }
+    }
+
+    /// What a walk for a caller goes by, of the method `method_name` of the class `class_name`.
+    fn seen_by_a_caller_walk(class_name: &str, method_name: &str) -> Result<SeenByACallerWalk> {
+        let class = CLASSES.get(class_name)?;
+        let method = class.get_method(method_name)?;
+        Ok(SeenByACallerWalk {
+            class_ref: class.mirror_clazz_ref()?,
+            is_get_caller_class: class_name == REFLECTION && method_name == GET_CALLER_CLASS,
+            caller_sensitive: Self::is_caller_sensitive(class_name, &method)?,
+            skipped: Self::is_ignored_by_security_stack_walk(class_name, &method)?,
         })
+    }
+
+    /// What the newest `count` frames of the current thread have of their methods, newest
+    /// first.
+    fn methods_of_the_newest_frames(count: usize) -> Result<Vec<&'static FrameMethod>> {
+        JavaThread::with_frames(|frames| frames.take(count).map(StackFrame::method).collect())
     }
 
     fn is_caller_sensitive(class_name: &str, method: &JavaMethod) -> Result<bool> {
@@ -232,5 +261,119 @@ impl StackFramesUtil {
             .map(|(_pc, line)| *line)
             .unwrap_or_default();
         instruction_line_num
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const CLASS_REF: i32 = 41;
+
+    fn seen(
+        is_get_caller_class: bool,
+        caller_sensitive: bool,
+        skipped: bool,
+    ) -> SeenByACallerWalk {
+        SeenByACallerWalk {
+            class_ref: CLASS_REF,
+            is_get_caller_class,
+            caller_sensitive,
+            skipped,
+        }
+    }
+
+    fn misuse(message: &str) -> Option<CallerClass> {
+        Some(CallerClass::Misuse(message.to_string()))
+    }
+
+    #[test]
+    fn should_start_a_walk_at_get_caller_class_alone() {
+        let told = StackFramesUtil::told_by_frame(0, seen(false, true, false));
+        assert_eq!(
+            told,
+            misuse("JVM_GetCallerClass must only be called from Reflection.getCallerClass")
+        );
+        // the method itself, which is caller-sensitive: the walk goes on
+        assert_eq!(
+            StackFramesUtil::told_by_frame(0, seen(true, true, false)),
+            None
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_method_that_may_not_ask_for_its_caller() {
+        assert_eq!(
+            StackFramesUtil::told_by_frame(0, seen(true, false, false)),
+            misuse("CallerSensitive annotation expected at frame 0")
+        );
+        assert_eq!(
+            StackFramesUtil::told_by_frame(1, seen(false, false, false)),
+            misuse("CallerSensitive annotation expected at frame 1")
+        );
+        // one that may, whether a walk would skip its frames or not
+        assert_eq!(
+            StackFramesUtil::told_by_frame(1, seen(false, true, false)),
+            None
+        );
+        assert_eq!(
+            StackFramesUtil::told_by_frame(1, seen(false, true, true)),
+            None
+        );
+    }
+
+    #[test]
+    fn should_find_the_caller_in_the_first_frame_that_is_not_skipped() {
+        let found = Some(CallerClass::Found(CLASS_REF));
+        assert_eq!(
+            StackFramesUtil::told_by_frame(2, seen(false, false, true)),
+            None
+        );
+        assert_eq!(
+            StackFramesUtil::told_by_frame(2, seen(false, false, false)),
+            found
+        );
+        // however far down, and a method that may ask for its own caller is a caller as well
+        assert_eq!(
+            StackFramesUtil::told_by_frame(40, seen(false, true, false)),
+            found
+        );
+        assert_eq!(
+            StackFramesUtil::told_by_frame(3, seen(true, true, false)),
+            found
+        );
+    }
+
+    #[test]
+    fn should_find_once_what_a_walk_goes_by_of_a_method() {
+        let method = FrameMethod::native(
+            Arc::new("lookup:()Ljava/lang/invoke/MethodHandles$Lookup;".to_string()),
+            Arc::new("java/lang/invoke/MethodHandles".to_string()),
+        );
+        let asked = Cell::new(0);
+
+        // nothing is kept of a method that could not be looked up
+        let failed = method.seen_by_a_caller_walk(|_, _| Err(Error::new_execution("no class")));
+        assert!(failed.is_err());
+
+        let found = method
+            .seen_by_a_caller_walk(|class_name, method_name| {
+                asked.set(asked.get() + 1);
+                assert_eq!(class_name, "java/lang/invoke/MethodHandles");
+                assert_eq!(
+                    method_name,
+                    "lookup:()Ljava/lang/invoke/MethodHandles$Lookup;"
+                );
+                Ok(seen(false, true, false))
+            })
+            .unwrap();
+        assert_eq!(found, seen(false, true, false));
+        // found, it is not looked up again
+        let again = method
+            .seen_by_a_caller_walk(|_, _| panic!("looked up a second time"))
+            .unwrap();
+        assert_eq!(again, found);
+        assert_eq!(asked.get(), 1);
     }
 }
