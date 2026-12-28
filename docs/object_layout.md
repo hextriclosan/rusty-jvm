@@ -14,15 +14,14 @@ every number, and the slot has where the object is (`vm/heap/heap.rs`, `vm/heap/
 ```mermaid
 graph LR
     REF["reference<br/>i32"] --> HEAP["the table<br/>a slot for every reference"]
-    HEAP --> OBJ["an instance<br/>JavaInstance"]
+    HEAP --> OBJ["an instance, in one block<br/>JavaInstance: header · field · field · …"]
     HEAP --> ARR["an array, in one block<br/>Array: how many bytes · elements · …"]
-    OBJ --> BLOCK["a block of words<br/>header · field · field · …"]
     OBJ -.-> LAYOUT["the Layout of its class<br/>which field is in which word"]
     ARR -.-> TYPE["the ArrayType of its type<br/>its name, the size of an element"]
 
     classDef own fill:#fde2e2,stroke:#c0392b,color:#000
     classDef shared fill:#dff3e4,stroke:#1e8449,color:#000
-    class OBJ,ARR,BLOCK own
+    class OBJ,ARR own
     class LAYOUT,TYPE shared
 ```
 
@@ -75,8 +74,7 @@ kinds it describes (`ObjectKind` in `vm/heap/java_instance.rs`).
 
 ```text
   a slot ──▶ ┌──────────────┬────────────────────
-             │ described by │ where its words are,       a JavaInstance,
-             │              │ or the words themselves    or an Array
+             │ described by │ its words                  a JavaInstance, or an Array
              └──────┬───────┴────────────────────
                     ▼
              ┌──────────────┬────────────────────
@@ -91,9 +89,11 @@ function of the heap runs.
 
 ## 2. An instance
 
-An instance is a block of 64-bit words (`vm/heap/java_instance.rs`): a header, then one word
-for every field. The block has the values and nothing else. The blocks of a class with two
-`int` fields, and of one with a `long`, a reference and a `boolean`:
+An instance is one block of memory (`vm/heap/java_instance.rs`): what describes it, the
+`Layout` of its class (§3), and then 64-bit words: a header, and one word for every field.
+The words have the values and nothing else. The block is taken zeroed from the allocator, so
+every field of a new instance is zero, null or false with nothing written to it. The words
+of a class with two `int` fields, and of one with a `long`, a reference and a `boolean`:
 
 ```text
  offset   0                 8                 16                24
@@ -499,41 +499,38 @@ its fields at their Java sizes, rounded up to 8 (`vm/heap/object_size.rs`). This
 `-Xmx`, `Runtime.totalMemory()` and the collector's log count, so that an `-Xmx` means here
 what it means there. It is kept in the layout and has nothing to do with the block.
 
-**Of the process**, an instance takes its block, a value that says what describes it and
-where its block is, and its slot in the table (§1); an array takes its one block and its slot.
+**Of the process**, an object takes its one block and its slot in the table (§1).
 Measured on a release build on macOS: 200 000 objects of one shape, all
 kept, with no collection on the way, and the memory of the process against that of the same
 program keeping none.
 
 | An object of | Java heap | Process | |
 |---|---:|---:|:---|
-| `new Object()` | 16 B | 59 B | `██▍` |
-| two `int` fields | 24 B | 75 B | `███` |
-| three references and an `int` | 32 B | 91 B | `███▋` |
-| six fields, over three classes | 40 B | 108 B | `████▍` |
+| `new Object()` | 16 B | 27 B | `█▏` |
+| two `int` fields | 24 B | 43 B | `█▊` |
+| three references and an `int` | 32 B | 60 B | `██▍` |
+| six fields, over three classes | 40 B | 100 B | `████` |
 | twelve fields | 80 B | 155 B | `██████▎` |
-| an `Integer` | 16 B | 59 B | `██▍` |
-| a short `String`, with its `byte[]` | 49 B | 148 B | `█████▉` |
-| an `ArrayList` of three `Integer`s | 128 B | 331 B | `█████████████▎` |
+| an `Integer` | 16 B | 43 B | `█▊` |
+| a short `String`, with its `byte[]` | 49 B | 123 B | `████▉` |
+| an `ArrayList` of three `Integer`s | 128 B | 245 B | `█████████▊` |
 | `new byte[16]` | 32 B | 43 B | `█▊` |
 | `new int[16]` | 80 B | 123 B | `████▉` |
 | `new Object[16]` | 80 B | 122 B | `████▉` |
 | `new byte[1024]` | 1 040 B | 1 405 B | `████████████████████████████████████████████████████████▏` |
 
-Where the 75 B of an object with two `int` fields are:
+Where the 43 B of an object with two `int` fields are:
 
 ```text
  its slot in the table           ███▎           8 B
- what it is, where its block is  ████████████▊  32 B
+ the block: what describes it    ███▎           8 B
  the block: header, x, y         █████████▋     24 B
- what the allocator keeps        ███▎           8 B
  the reference that keeps it     █▋             4 B, in the array of the measurement
 ```
 
 - **The slot** is a pointer, for every reference that was ever given out (§1).
-- **What it is** is 32 B for an instance: the layout of its class, and where its words are
-  and how many. An array has no such value: it is one block (§5).
-- **The block** is the words, and the allocator rounds it up to a multiple of 16 B.
+- **The block** is what describes the object and its words, and the allocator rounds it up
+  to a size of its own: a multiple of 16 B for a small one.
 
 Where the 43 B of a `byte[16]` are:
 
@@ -556,8 +553,8 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 ## 8. What is not there yet
 
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
-- **An instance in one block.** What a slot points to says what describes the instance and
-  where its words are, which are a block of their own: a load more to a field, and two blocks
-  of memory to take and to give back for every instance. An array is one block already (§5).
+- **Blocks of its own.** Every block is taken from the allocator of the system when its
+  object is made, and given back when the object is collected: about half of what an
+  allocation takes. The heap could keep the blocks of the dead for the objects to come.
 - **Static fields in a block.** Each static field is a word of its own on the heap of the
   process, apart from the other fields of its class.

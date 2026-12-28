@@ -46,13 +46,29 @@ use std::sync::{Arc, LazyLock};
 /// (JLS §17.4.5). The interpreter does not tell the two kinds of field apart, and on the
 /// machines this runs on the difference is an instruction it would not notice.
 ///
+/// An instance is one block of memory: what describes it, and then its words. So it has no
+/// size the compiler knows, and is made in a box ([`JavaInstance::new`]).
+///
 /// What describes the instance comes first in it, for [`ObjectKind::of`].
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct JavaInstance {
     /// Of its class: where its fields are.
     layout: &'static Layout,
-    words: Box<[AtomicU64]>,
+    /// The header, and then a word for every field.
+    words: [AtomicU64],
+}
+
+/// The layout of what comes before the words in the block of an instance: the reference to
+/// what describes it.
+const HEAD_OF_INSTANCE: alloc::Layout = alloc::Layout::new::<&'static Layout>();
+
+/// The layout of a block that has `words` words behind a head of the layout `head`.
+fn block_of(head: alloc::Layout, words: usize) -> alloc::Layout {
+    let behind = alloc::Layout::array::<AtomicU64>(words);
+    let block = behind.and_then(|behind| head.extend(behind));
+    let (block, _) = block.expect("an object too large for memory");
+    block.pad_to_align()
 }
 
 /// How far the id of the mirrored class is shifted up in the header of a class mirror.
@@ -60,15 +76,58 @@ const MIRRORED_SHIFT: u32 = 32;
 
 impl JavaInstance {
     /// A new instance of the class `layout` is of, every field of it zero, null or false.
-    pub(crate) fn new(layout: &'static Layout) -> Self {
-        let words: Box<[AtomicU64]> = (0..layout.words()).map(|_| AtomicU64::new(0)).collect();
-        words[0].store(layout.klass_id() as u64, Ordering::Relaxed);
-        Self { layout, words }
+    pub(crate) fn new(layout: &'static Layout) -> Box<Self> {
+        let words = layout.words();
+        let block = block_of(HEAD_OF_INSTANCE, words);
+        // SAFETY: the block is not of size zero: it has what comes before the words. It is
+        // zeroed, so each of its words holds zero, and what comes before them is written
+        // here: the instance is whole. Its pointer is that of the block with the number of
+        // its words, and the box frees the block by the layout of the instance, which is the
+        // layout the block was taken by.
+        let instance = unsafe {
+            let memory = zeroed::block(block);
+            let instance = Self::with_words(memory.cast(), words).as_ptr();
+            ptr::addr_of_mut!((*instance).layout).write(layout);
+            Box::from_raw(instance)
+        };
+        debug_assert_eq!(alloc::Layout::for_value(&*instance), block);
+        instance.words[0].store(layout.klass_id() as u64, Ordering::Relaxed);
+        instance
+    }
+
+    /// The instance at `object`, which is the block of one of `words` words.
+    fn with_words(object: NonNull<()>, words: usize) -> NonNull<Self> {
+        let block = ptr::slice_from_raw_parts_mut(object.as_ptr().cast::<AtomicU64>(), words);
+        // the pointer of an instance is that of its block with the number of its words, as
+        // the pointer of the words alone would be
+        // SAFETY: the pointer is not null, as `object` is not.
+        unsafe { NonNull::new_unchecked(block as *mut Self) }
+    }
+
+    /// The instance at `object`, with as many words as the layout of its class says.
+    ///
+    /// # Safety
+    ///
+    /// `object` is where an instance is.
+    unsafe fn at(object: NonNull<()>) -> NonNull<Self> {
+        // SAFETY: an instance begins with the reference to its layout, by the contract of
+        // this function.
+        let layout = unsafe { *object.cast::<&'static Layout>().as_ref() };
+        Self::with_words(object, layout.words())
+    }
+
+    /// A copy of the instance, a block with the same words: what `Object.clone()` makes.
+    pub(crate) fn copy(&self) -> Box<Self> {
+        let copy = Self::new(self.layout);
+        for (to, from) in copy.words.iter().zip(&self.words) {
+            to.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        copy
     }
 
     /// A new instance of `java.lang.Class`, whose layout `layout` is, that mirrors the class of
     /// the id `mirrored_klass_id`.
-    pub(crate) fn new_mirror(layout: &'static Layout, mirrored_klass_id: usize) -> Self {
+    pub(crate) fn new_mirror(layout: &'static Layout, mirrored_klass_id: usize) -> Box<Self> {
         let instance = Self::new(layout);
         let mirrored = (mirrored_klass_id as u64 + 1) << MIRRORED_SHIFT;
         instance.words[0].fetch_or(mirrored, Ordering::Relaxed);
@@ -218,20 +277,6 @@ impl JavaInstance {
             Ok(old) => (chunks(field.kind, old), true),
             Err(old) => (chunks(field.kind, old), false),
         })
-    }
-}
-
-/// A copy of an instance is a block with the same words: what `Object.clone()` makes.
-impl Clone for JavaInstance {
-    fn clone(&self) -> Self {
-        Self {
-            layout: self.layout,
-            words: self
-                .words
-                .iter()
-                .map(|word| AtomicU64::new(word.load(Ordering::Relaxed)))
-                .collect(),
-        }
     }
 }
 
@@ -547,7 +592,7 @@ impl Array {
     /// An array of the type `of` whose elements take `bytes` bytes together, each of them zero.
     fn zeroed(of: &'static ArrayType, bytes: usize) -> Box<Self> {
         let words = Self::words_of(bytes);
-        let layout = Self::block_of(words);
+        let layout = block_of(HEAD_OF_ARRAY, words);
         // SAFETY: the block is not of size zero: it has what comes before the elements. It is
         // zeroed, so each of its words holds zero, and what comes before them is written
         // here: the array is whole. Its pointer is that of the block with the number of its
@@ -569,14 +614,6 @@ impl Array {
     /// How many words the elements of an array take that take `bytes` bytes together.
     fn words_of(bytes: usize) -> usize {
         bytes.div_ceil(size_of::<AtomicU64>())
-    }
-
-    /// The layout of the block of an array whose elements take `words` words.
-    fn block_of(words: usize) -> alloc::Layout {
-        let elements = alloc::Layout::array::<AtomicU64>(words);
-        let block = elements.and_then(|elements| HEAD_OF_ARRAY.extend(elements));
-        let (block, _) = block.expect("an array too large for memory");
-        block.pad_to_align()
     }
 
     /// The array at `object`, which is the block of one whose elements take `words` words.
@@ -1010,9 +1047,9 @@ impl Block {
     }
 }
 
-impl From<JavaInstance> for Block {
-    fn from(instance: JavaInstance) -> Self {
-        Self(NonNull::from(Box::leak(Box::new(instance))).cast())
+impl From<Box<JavaInstance>> for Block {
+    fn from(instance: Box<JavaInstance>) -> Self {
+        Self(NonNull::from(Box::leak(instance)).cast())
     }
 }
 
@@ -1028,9 +1065,7 @@ impl Drop for Block {
         // and nothing else owns the object.
         unsafe {
             match ObjectKind::of(self.0) {
-                ObjectKind::Instance => {
-                    drop(Box::from_raw(self.0.cast::<JavaInstance>().as_ptr()))
-                }
+                ObjectKind::Instance => drop(Box::from_raw(JavaInstance::at(self.0).as_ptr())),
                 ObjectKind::Array => drop(Box::from_raw(Array::at(self.0).as_ptr())),
             }
         }
@@ -1059,7 +1094,7 @@ unsafe impl Kept for Block {
         unsafe {
             let object = NonNull::new_unchecked(raw);
             match ObjectKind::of(object) {
-                ObjectKind::Instance => HeapValue::Object(object.cast::<JavaInstance>().as_ref()),
+                ObjectKind::Instance => HeapValue::Object(JavaInstance::at(object).as_ref()),
                 ObjectKind::Array => HeapValue::Arr(Array::at(object).as_ref()),
             }
         }
@@ -1094,7 +1129,7 @@ impl HeapValue<'_> {
     /// A copy of the object, with the same fields or elements: what `Object.clone()` makes.
     pub(crate) fn copy(self) -> Block {
         match self {
-            HeapValue::Object(instance) => instance.clone().into(),
+            HeapValue::Object(instance) => instance.copy().into(),
             HeapValue::Arr(array) => array.copy().into(),
         }
     }
@@ -1152,7 +1187,7 @@ mod tests {
     }
 
     /// An instance of `Child`, which extends `Parent`; both declare a `name`.
-    fn child() -> JavaInstance {
+    fn child() -> Box<JavaInstance> {
         JavaInstance::new(layout(
             7,
             40,
@@ -1336,7 +1371,7 @@ mod tests {
         instance
             .set_field_value("Parent", "count", vec![5])
             .unwrap();
-        let copy = instance.clone();
+        let copy = instance.copy();
         instance
             .set_field_value("Parent", "count", vec![6])
             .unwrap();
@@ -1439,6 +1474,57 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_an_instance_in_one_block_with_its_words_behind_its_layout() {
+        for (of, words) in [
+            (layout(1, 16, &[("java/lang/Object", &[])]), 1),
+            (layout(2, 24, &[("Point", &[("x", "I"), ("y", "I")])]), 3),
+            (child().layout, 6),
+        ] {
+            let instance = JavaInstance::new(of);
+            assert_eq!(instance.words.len(), words);
+            // the words begin where the reference to the layout ends, in the block of the
+            // instance
+            let block = std::ptr::from_ref(&*instance).cast::<u8>() as usize;
+            assert_eq!(
+                instance.words.as_ptr() as usize - block,
+                size_of::<&'static Layout>()
+            );
+            // and the block is what the box of the instance frees it by
+            assert_eq!(
+                alloc::Layout::for_value(&*instance),
+                block_of(HEAD_OF_INSTANCE, words)
+            );
+            assert_eq!(size_of_val(&*instance), 8 + 8 * words);
+        }
+    }
+
+    #[test]
+    fn should_find_an_instance_with_all_its_words_by_where_it_is() {
+        let instance = child();
+        instance
+            .set_field_value("Child", "ratio", vec![1, 2])
+            .unwrap();
+        let object = NonNull::from(&*instance).cast::<()>();
+
+        // SAFETY: an instance is there, for as long as `instance` is.
+        let found = unsafe { JavaInstance::at(object).as_ref() };
+        assert_eq!(found.klass_id(), 7);
+        assert_eq!(found.words.len(), 6);
+        assert_eq!(found.get_field_value("Child", "ratio").unwrap(), vec![1, 2]);
+        // it has its last word and none after it, by any way to it
+        assert!(found.load(5).is_some());
+        assert!(found.load(6).is_none());
+
+        // an instance with no field has its header and nothing else
+        let plain = JavaInstance::new(layout(3, 16, &[("java/lang/Object", &[])]));
+        let object = NonNull::from(&*plain).cast::<()>();
+        // SAFETY: as above.
+        let found = unsafe { JavaInstance::at(object).as_ref() };
+        assert_eq!((found.klass_id(), found.words.len()), (3, 1));
+        assert!(found.load(1).is_none());
+    }
+
+    #[test]
     fn should_tell_a_class_mirror_by_its_header() {
         let of_class = layout(
             3,
@@ -1457,7 +1543,7 @@ mod tests {
         );
         assert_eq!(JavaInstance::new(of_class).mirrored_klass_id(), None);
         // a copy mirrors the same class
-        assert_eq!(mirror.clone().mirrored_klass_id(), Some(0));
+        assert_eq!(mirror.copy().mirrored_klass_id(), Some(0));
     }
 
     #[test]
@@ -1605,7 +1691,7 @@ mod tests {
             // and the block is what the box of the array frees it by
             assert_eq!(
                 alloc::Layout::for_value(&*array),
-                Array::block_of(words),
+                block_of(HEAD_OF_ARRAY, words),
                 "{type_name}"
             );
             assert_eq!(
