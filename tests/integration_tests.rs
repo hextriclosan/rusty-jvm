@@ -4507,6 +4507,37 @@ eight threads making, testing and casting at once: 36090525
 }
 
 #[test]
+fn should_make_arrays_of_the_type_an_instruction_found_before() {
+    // `newarray`, `anewarray` and `multianewarray` find the type of their array once and go by
+    // it after. An instruction for each type of primitives and for seven types of references
+    // makes five hundred arrays, of zeros and of nulls, each its own. The type of an array is
+    // one, whether an instruction, a constant, reflection or another class made the array, and
+    // says what the array takes. One instruction makes two thousand arrays of arrays of arrays
+    // of all lengths, an array without elements among them, and arrays made down to a level
+    // only. A length below zero is refused at any level, below an array without elements too,
+    // and the instruction makes the next array. Arrays of arrays that are held stay as they
+    // were made through collections. Eight threads make arrays at once by instructions none
+    // ran before. Output matches the reference JVM.
+    assert_success(
+        "samples.arrays.types.ArrayTypesExample",
+        r#"an instruction for each type of primitives, five hundred times: [Z [C [F [D [B [S [I [J 11952
+an instruction makes two thousand arrays of ints: of zeros true, each its own true
+an instruction for each of seven types of references: [Ljava.lang.Object; [Ljava.lang.String; [Lsamples.arrays.types.ArrayTypesExample$Shape; [Lsamples.arrays.types.ArrayTypesExample$Square; [[I [[Ljava.lang.String; [[[Lsamples.arrays.types.ArrayTypesExample$Shape; 8722, of nulls true
+the type of an array is one, whatever made the array: [true, true, true, true, true, true, true, true, false, false, false, false, false]
+an array takes what its type says: [refused java.lang.Integer, refused java.lang.String, refused [J, refused [Ljava.lang.Object;], and holds kept true 3 5
+arrays of arrays: [[I of [I, 2 by 3; [[[Ljava.lang.String; of [[Ljava.lang.String; of [Ljava.lang.String;, 2 by 3 by 4
+each row is its own: true true true, 5 0 last null null
+an instruction makes two thousand arrays of arrays of arrays: 335976
+arrays made down to a level: [[[I [[I 3 null, [[J 0, [[[J 3 [[J 0, [Ljava.lang.Object; 0
+a length below zero is refused: [-1, -2, -3, -4, -5, -6, -7, -9, made [[[Ljava.lang.String;]
+an instruction that refused a length makes the next array: made 540, refused 240
+arrays of arrays that are held stay as they were made: 47250 true
+eight threads making arrays by instructions none ran before: 18344
+"#,
+    );
+}
+
+#[test]
 fn should_call_what_an_instruction_called_before() {
     // An instruction that calls finds its method once and calls the same after. One instruction
     // calls on objects of one class, of two and of eleven, enum constants, lambdas and an

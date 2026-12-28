@@ -5,7 +5,7 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::ClassKey;
+use crate::vm::heap::java_instance::{ArrayType, ClassKey};
 use crate::vm::helper::{decorate, klass};
 
 /// `java.lang.reflect.Array.newArray(Ljava/lang/Class;I)Ljava/lang/Object;`
@@ -23,8 +23,9 @@ pub(crate) fn new_array(component_type_clazz_ref: i32, length: i32) -> Result<i3
         return Ok(0);
     }
 
-    gc::make_room_for_array(&decorated_array, &[length])?;
-    let arr_ref = HEAP.create_array(&decorated_array, length);
+    let of = ArrayType::of(&decorated_array);
+    gc::make_room_for_array(of, length)?;
+    let arr_ref = HEAP.create_array_of(of, length);
     Ok(arr_ref)
 }
 

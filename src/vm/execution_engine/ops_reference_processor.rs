@@ -11,7 +11,7 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::JavaInstance;
+use crate::vm::heap::java_instance::{ArrayType, JavaInstance};
 use crate::vm::heap::layout::{Field, Kind};
 use crate::vm::helper::argument_length;
 use crate::vm::method_area::class_refs::ClassRef;
@@ -317,22 +317,9 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
         NEWARRAY => {
             let stack_frame = last_frame_mut(stack_frames)?;
             let atype = stack_frame.extract_one_byte();
-
-            let type_name = match atype {
-                4 => "[Z",
-                5 => "[C",
-                6 => "[F",
-                7 => "[D",
-                8 => "[B",
-                9 => "[S",
-                10 => "[I",
-                11 => "[J",
-                _ => {
-                    return Err(Error::new_execution(&format!(
-                        "Error creating array of type {atype}"
-                    )))
-                }
-            };
+            let of = ArrayType::of_atype(atype).ok_or_else(|| {
+                Error::new_execution(&format!("Error creating array of type {atype}"))
+            })?;
 
             let length = stack_frame.pop();
             if length < 0 {
@@ -342,8 +329,8 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
                 return throw_negative_array_size_exception(length, stack_frames);
             }
 
-            gc::make_room_for_array(type_name, &[length])?;
-            let arrayref = HEAP.create_array(type_name, length);
+            gc::make_room_for_array(of, length)?;
+            let arrayref = HEAP.create_array_of(of, length);
             stack_frame.push(Slot::Ref(arrayref))?;
 
             stack_frame.incr_pc();
@@ -354,32 +341,26 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             let length = stack_frame.pop();
 
             let class_constpool_index = stack_frame.extract_two_bytes() as u16;
-            let klass = CLASSES.get(current_class_name)?;
-            let constant_pool = klass.constant_pool();
-
-            let class_of_array = constant_pool
-                .get_class_name(class_constpool_index)
-                .ok_or_else(|| {
-                    Error::new_constant_pool(&format!(
-                        "Error getting class name by index {class_constpool_index}"
-                    ))
-                })?;
-            let class_of_array = if class_of_array.starts_with("[") {
-                format!("[{class_of_array}")
-            } else {
-                format!("[L{class_of_array};")
-            };
+            // the type is that of the arrays of the class the constant names: it is found by
+            // the name once, and kept with the constant
+            let of = named_class(stack_frame, class_constpool_index)?.of_arrays();
             if length < 0 {
-                trace!("ANEWARRAY -> class_of_array={class_of_array}, length={length} throws NegativeArraySizeException");
+                trace!(
+                    "ANEWARRAY -> class_of_array={}, length={length} throws NegativeArraySizeException",
+                    of.name()
+                );
                 return throw_negative_array_size_exception(length, stack_frames);
             }
 
-            gc::make_room_for_array(&class_of_array, &[length])?;
-            let arrayref = HEAP.create_array(&class_of_array, length);
+            gc::make_room_for_array(of, length)?;
+            let arrayref = HEAP.create_array_of(of, length);
             stack_frame.push(Slot::Ref(arrayref))?;
 
             stack_frame.incr_pc();
-            trace!("ANEWARRAY -> class_of_array={class_of_array}, length={length}, arrayref={arrayref}");
+            trace!(
+                "ANEWARRAY -> class_of_array={}, length={length}, arrayref={arrayref}",
+                of.name()
+            );
         }
         ARRAYLENGTH => {
             let arrayref = {
@@ -593,7 +574,7 @@ impl Deref for Called {
 /// The class the constant at `index` names for an instruction of `stack_frame`, with what was
 /// found for it so far: as the class of the frame keeps it, or read anew for a frame whose
 /// class keeps nothing.
-fn named_class(stack_frame: &StackFrame, index: u16) -> Result<Named> {
+pub(super) fn named_class(stack_frame: &StackFrame, index: u16) -> Result<Named> {
     let read = || read_class_ref(stack_frame.current_class_name(), index);
     match stack_frame.class_refs() {
         Some(kept) => kept.get_or_read(index, read).map(Named::Kept),
@@ -628,7 +609,7 @@ fn is_instance(objectref: i32, named: &ClassRef) -> Result<bool> {
 }
 
 /// The class a constant names, with what was found for it.
-enum Named {
+pub(super) enum Named {
     /// As the class of the frame keeps it.
     Kept(&'static ClassRef),
     /// Read for this one instruction.

@@ -1,13 +1,15 @@
 //! The classes the instructions of a class name, found once.
 //!
-//! `new`, `checkcast` and `instanceof` name their class by an index into the constant pool of
-//! the class they are in, where its name is. Reading the name out copies it, and what the
-//! instruction wants is then found by it: the class by its name, the layout of its instances,
-//! and for a cast the name of the class of the object, which is compared with the names of the
-//! classes above that one, each found by its name in turn. But the answer is the same every
-//! time the instruction runs:
+//! `new`, `anewarray`, `multianewarray`, `checkcast` and `instanceof` name their class by an
+//! index into the constant pool of the class they are in, where its name is. Reading the name
+//! out copies it, and what the instruction wants is then found by it: the class by its name,
+//! the layout of its instances, the type of an array by a name made of it, and for a cast the
+//! name of the class of the object, which is compared with the names of the classes above that
+//! one, each found by its name in turn. But the answer is the same every time the instruction
+//! runs:
 //!
 //! - `new` makes an instance by the one layout the class has;
+//! - `anewarray` and `multianewarray` make arrays of the one type there is of the name;
 //! - `checkcast` and `instanceof` ask whether an object is one of the class, which the class
 //!   of the object tells, and an instruction is run on objects of one class, or of a few,
 //!   nearly every time.
@@ -18,9 +20,9 @@
 //! good.
 
 use crate::vm::error::{Error, Result};
-use crate::vm::heap::java_instance::ClassKey;
+use crate::vm::heap::java_instance::{ArrayType, ClassKey};
 use crate::vm::heap::layout::Layout;
-use once_cell::race::OnceBox;
+use once_cell::race::{OnceBox, OnceRef};
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -92,6 +94,10 @@ pub(crate) struct ClassRef {
     /// What `new` makes an instance by, kept once the class is initialized: from then on there
     /// is nothing left to do before the instance is made.
     of_new: OnceLock<&'static Layout>,
+    /// The type of the arrays whose elements are of the class, which `anewarray` makes.
+    of_arrays: OnceRef<'static, ArrayType>,
+    /// The class as a type of arrays, which it is where `multianewarray` names it.
+    as_array: OnceRef<'static, ArrayType>,
     /// Whether an object is one of the class, as `checkcast` and `instanceof` ask, by the class
     /// of the object: for the first classes of objects they were run on, in the order they
     /// came.
@@ -107,6 +113,8 @@ impl ClassRef {
         Self {
             name: name.into_boxed_str(),
             of_new: OnceLock::new(),
+            of_arrays: OnceRef::new(),
+            as_array: OnceRef::new(),
             of_first_classes: Default::default(),
             of_later_classes: OnceBox::new(),
         }
@@ -125,6 +133,21 @@ impl ClassRef {
     /// see that the class is initialized by then, since nobody looks after this.
     pub(crate) fn keep_of_new(&self, layout: &'static Layout) {
         self.of_new.get_or_init(|| layout);
+    }
+
+    /// The type of the arrays whose elements are of the class: found by the name of the class
+    /// the first time, and kept.
+    pub(crate) fn of_arrays(&self) -> &'static ArrayType {
+        self.of_arrays
+            .get_or_init(|| ArrayType::of_class(&self.name))
+    }
+
+    /// The class as a type of arrays: found by its name the first time, and kept. `None` if
+    /// the class is not one of arrays.
+    pub(crate) fn as_array(&self) -> Option<&'static ArrayType> {
+        self.name
+            .starts_with('[')
+            .then(|| self.as_array.get_or_init(|| ArrayType::of(&self.name)))
     }
 
     /// Whether an object of the class `of_object` is one of the class this constant names, if
@@ -234,6 +257,41 @@ mod tests {
         // what was kept first stays
         kept.keep_of_new(layout(2, 16, &[("Other", &[])]));
         assert!(std::ptr::eq(kept.of_new().unwrap(), of_shape));
+    }
+
+    #[test]
+    fn should_keep_the_type_of_the_arrays_of_the_class() {
+        // of a class, of an interface, and of a class that is one of arrays itself
+        for (name, of_arrays) in [
+            ("Shape", "[LShape;"),
+            ("java/lang/Runnable", "[Ljava/lang/Runnable;"),
+            ("[I", "[[I"),
+            ("[[Ljava/lang/String;", "[[[Ljava/lang/String;"),
+        ] {
+            let kept = ClassRef::new(name.to_string());
+            assert_eq!(kept.of_arrays().name(), of_arrays);
+            // it is the one type there is of that name, each time it is asked for
+            assert!(std::ptr::eq(kept.of_arrays(), ArrayType::of(of_arrays)));
+            assert!(std::ptr::eq(kept.of_arrays(), kept.of_arrays()));
+        }
+    }
+
+    #[test]
+    fn should_keep_the_class_as_a_type_of_arrays_if_it_is_one() {
+        for name in ["[I", "[[D", "[Ljava/lang/String;"] {
+            let kept = ClassRef::new(name.to_string());
+            let as_array = kept.as_array().unwrap();
+            assert_eq!(as_array.name(), name);
+            assert!(std::ptr::eq(as_array, ArrayType::of(name)));
+            assert!(std::ptr::eq(as_array, kept.as_array().unwrap()));
+            // and it is not the type of the arrays of it
+            assert!(!std::ptr::eq(as_array, kept.of_arrays()));
+        }
+        // a class that is not one of arrays is no type of arrays
+        assert!(class_ref().as_array().is_none());
+        assert!(ClassRef::new("java/lang/Object".to_string())
+            .as_array()
+            .is_none());
     }
 
     #[test]

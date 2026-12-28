@@ -319,7 +319,9 @@ their field and on no neighbour. The offsets of static fields are numbered apart
 An array is its elements, one after the other, and how many bytes they take together (`Array`
 in `vm/heap/java_instance.rs`). What every array of its type has in common is kept once, in
 the `ArrayType`: the name of the type, how many bytes an element takes, whether the elements
-are references, and whether an element of two bytes has a sign.
+are references, and whether an element of two bytes has a sign. An instruction that makes
+arrays finds the `ArrayType` once and keeps it
+([architecture.md](architecture.md) §4.1).
 
 ```mermaid
 graph LR

@@ -3,7 +3,9 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
 use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
-use crate::vm::heap::java_instance::{Array, ClassKey, Element, HeapValue, JavaInstance};
+use crate::vm::heap::java_instance::{
+    Array, ArrayType, ClassKey, Element, HeapValue, JavaInstance,
+};
 use crate::vm::heap::table::Table;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
@@ -288,6 +290,14 @@ impl Heap {
 
     pub(crate) fn create_array(&self, type_name: &str, len: i32) -> i32 {
         self.place(Arr(Array::new(type_name, len)))
+    }
+
+    /// Creates an array of the type `of` with `len` elements: what [`create_array`] does for
+    /// who has the type at hand, and need not find it by its name.
+    ///
+    /// [`create_array`]: Self::create_array
+    pub(crate) fn create_array_of(&self, of: &'static ArrayType, len: i32) -> i32 {
+        self.place(Arr(Array::of_type(of, len)))
     }
 
     pub(crate) fn create_array_with_values(&self, type_name: &str, array: &[i32]) -> i32 {
