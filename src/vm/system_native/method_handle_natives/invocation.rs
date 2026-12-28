@@ -8,7 +8,9 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::field::FieldValue;
+use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_area::with_method_area;
@@ -18,6 +20,7 @@ use crate::vm::system_native::method_handle_natives::method_type::MethodType;
 use crate::vm::system_native::method_handle_natives::offsets::{
     get_field_offset, get_static_field_offset,
 };
+use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::*;
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::Lazy;
@@ -31,19 +34,24 @@ const AS_VARARGS_COLLECTOR: &str = "java/lang/invoke/MethodHandleImpl$AsVarargsC
 const COUNTING_WRAPPER: &str = "java/lang/invoke/MethodHandleImpl$CountingWrapper";
 const SIMPLE_METHOD_HANDLE: &str = "java/lang/invoke/SimpleMethodHandle";
 
+/// What a call through a method handle reads of the handle each time: found once, each of them.
+static MEMBER: KnownField = KnownField::new(DIRECT_METHOD_HANDLE, "member");
+static FORM: KnownField = KnownField::new("java/lang/invoke/MethodHandle", "form");
+static VMENTRY: KnownField = KnownField::new("java/lang/invoke/LambdaForm", "vmentry");
+
 static DEBUG_SPECIES_PRINTING: Lazy<bool> =
     Lazy::new(|| env::var("DEBUG_SPECIES_PRINTING").is_ok());
 
 pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
     let handle_name = HEAP.get_instance_name(handle_ref)?;
     if handle_name.starts_with(DIRECT_METHOD_HANDLE) {
-        return direct_method_handle_invocation(handle_ref, method_args, &handle_name);
+        return direct_method_handle_invocation(handle_ref, method_args);
     } else if handle_name.starts_with(BOUND_METHOD_HANDLE)
         || handle_name == AS_VARARGS_COLLECTOR
         || handle_name == SIMPLE_METHOD_HANDLE
         || handle_name == COUNTING_WRAPPER
     {
-        return bound_method_handle_invocation(handle_ref, method_args, &handle_name);
+        return bound_method_handle_invocation(handle_ref, method_args);
     } else if handle_name == MUTABLE_CALL_SITE {
         // todo: ends with CallSite?
         return mutable_call_site_invocation(handle_ref, method_args, &handle_name);
@@ -52,14 +60,28 @@ pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
     unimplemented!("invoke_exact: handle: {} is not supported", handle_name)
 }
 
-fn direct_method_handle_invocation(
-    handle_ref: i32,
-    method_args: &[i32],
-    handle_name: &String,
-) -> Result<()> {
-    let member_name_ref = HEAP.get_object_field_value(handle_ref, handle_name, "member")?[0];
+fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Result<()> {
+    let member_name_ref = MEMBER.reference(handle_ref)?;
+    // A handle of a method is called by what its member was resolved to, which is read off the
+    // member by where it is: the member is not read as a whole, with its names, for each call.
+    let reference_kind = MemberName::reference_kind_of(member_name_ref)?;
+    if matches!(
+        reference_kind,
+        REF_invokeVirtual | REF_invokeStatic | REF_invokeSpecial | REF_newInvokeSpecial
+    ) {
+        if let Some((class, method)) = MemberName::resolved_method_of(member_name_ref)? {
+            // A virtual call of a method of a polymorphic signature looks for what the member
+            // names, which is not what the method is declared as: by the names, below.
+            if reference_kind != REF_invokeVirtual || !method.is_polymorphic_signature() {
+                if matches!(reference_kind, REF_invokeStatic | REF_newInvokeSpecial) {
+                    StaticInit::initialize_java_class(&class)?;
+                }
+                return invoke_resolved_method(reference_kind, &class, &method, None, method_args);
+            }
+        }
+    }
+
     let member_name = MemberName::new(member_name_ref)?;
-    let reference_kind = member_name.reference_kind();
 
     match reference_kind {
         REF_invokeStatic | REF_newInvokeSpecial | REF_getStatic | REF_putStatic => {
@@ -80,42 +102,21 @@ fn direct_method_handle_invocation(
     }
 }
 
-fn bound_method_handle_invocation(
-    handle_ref: i32,
-    method_args: &[i32],
-    handle_name: &String,
-) -> Result<()> {
+fn bound_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Result<()> {
     if *DEBUG_SPECIES_PRINTING {
         print_species(handle_ref, 0)?;
     }
 
-    let lambda_form_ref = HEAP.get_object_field_value(handle_ref, handle_name, "form")?[0];
+    // What the form of the handle is compiled to is the method its entry was resolved to,
+    // which is read off the entry by where it is. An entry that was not resolved is looked for
+    // by its names.
+    let vmentry_ref = VMENTRY.reference(FORM.reference(handle_ref)?)?;
+    let method_to_invoke = match MemberName::resolved_method_of(vmentry_ref)? {
+        Some((_class, method)) => method,
+        None => entry_by_its_names(vmentry_ref)?,
+    };
 
-    let vmentry_ref =
-        HEAP.get_object_field_value(lambda_form_ref, "java/lang/invoke/LambdaForm", "vmentry")?[0];
-
-    let member_name = MemberName::new(vmentry_ref)?;
-    let class_name_to_load = member_name.class_name();
-
-    // todo: hide this block into MemberName struct
-    let type_obj_ref = member_name.type_obj_ref();
-    let method_type = MethodType::new(type_obj_ref)?;
-    let method_name = member_name.name();
-    let ptype_names = method_type.ptype_names();
-    let rtype_name = method_type.rtype_name();
-    let full_method_signature = format!("{method_name}:{ptype_names}{rtype_name}");
-
-    let klass = CLASSES.get(class_name_to_load)?;
-    let method_to_invoke = klass
-        .get_methods()
-        .find_map(|(_, m)| (m.name_signature() == full_method_signature).then(|| Arc::clone(m)))
-        .ok_or_else(|| {
-            Error::new_execution(&format!(
-                "bound_method_handle_invocation: {full_method_signature} not found"
-            ))
-        })?;
-
-    let mut new_args = Vec::new();
+    let mut new_args = Vec::with_capacity(1 + method_args.len());
     new_args.push(handle_ref);
     new_args.extend_from_slice(method_args);
 
@@ -129,9 +130,34 @@ fn bound_method_handle_invocation(
             SignatureOrigin::ResolvedMethod,
             &new_args,
             &method_to_invoke,
-            class_name_to_load,
+            method_to_invoke.class_name(),
         )
     })?
+}
+
+/// The method the entry of a form names, by the name and the type the `MemberName` that
+/// `vmentry_ref` refers to has: one of the methods its class declares.
+fn entry_by_its_names(vmentry_ref: i32) -> Result<Arc<JavaMethod>> {
+    let member_name = MemberName::new(vmentry_ref)?;
+    let class_name_to_load = member_name.class_name();
+
+    // todo: hide this block into MemberName struct
+    let type_obj_ref = member_name.type_obj_ref();
+    let method_type = MethodType::new(type_obj_ref)?;
+    let method_name = member_name.name();
+    let ptype_names = method_type.ptype_names();
+    let rtype_name = method_type.rtype_name();
+    let full_method_signature = format!("{method_name}:{ptype_names}{rtype_name}");
+
+    let klass = CLASSES.get(class_name_to_load)?;
+    let found = klass
+        .get_methods()
+        .find_map(|(_, m)| (m.name_signature() == full_method_signature).then(|| Arc::clone(m)));
+    found.ok_or_else(|| {
+        Error::new_execution(&format!(
+            "bound_method_handle_invocation: {full_method_signature} not found"
+        ))
+    })
 }
 
 fn print_species(handle_ref: i32, indent: usize) -> Result<()> {
@@ -199,10 +225,42 @@ fn mutable_call_site_invocation(
     invoke_exact(target_ref, method_args)
 }
 
+/// Calls the method of `member_name`, read as a whole, with its names: what a virtual call
+/// looks for is the name and the type the member has.
 fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (resolved_class_name, resolved_method_to_invoke) = extract_resolved(member_name)?;
+    let (resolved_class, resolved_method_to_invoke) = extract_resolved(member_name)?;
 
     let reference_kind = member_name.reference_kind();
+    let named = if reference_kind == REF_invokeVirtual {
+        let type_obj_ref = member_name.type_obj_ref();
+        let method_type = MethodType::new(type_obj_ref)?;
+        let method_name = member_name.name();
+        let ptype_names = method_type.ptype_names();
+        let rtype_name = method_type.rtype_name();
+        Some(format!("{method_name}:{ptype_names}{rtype_name}"))
+    } else {
+        None
+    };
+    invoke_resolved_method(
+        reference_kind,
+        &resolved_class,
+        &resolved_method_to_invoke,
+        named.as_deref(),
+        method_args,
+    )
+}
+
+/// Calls `resolved`, the method a member of the kind `reference_kind` was resolved to in
+/// `resolved_class`, with `method_args`: the method itself, or for a virtual call what the
+/// class of the receiver has for it. A virtual call looks for `named`, the name and the type
+/// the member has, or else for what the method is declared as.
+fn invoke_resolved_method(
+    reference_kind: ReferenceKind,
+    resolved_class: &JavaClass,
+    resolved: &Arc<JavaMethod>,
+    named: Option<&str>,
+    method_args: &[i32],
+) -> Result<()> {
     // todo: merge me with opcodes logic including proper exception handling
     // todo: cover functionality below with test within MethodHandleExample
     let (method_to_invoke, method_args) = match reference_kind {
@@ -211,16 +269,10 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
                 .first()
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
             let instance_type_class_name = HEAP.get_instance_name(*reference)?;
-
-            let type_obj_ref = member_name.type_obj_ref();
-            let method_type = MethodType::new(type_obj_ref)?;
-            let method_name = member_name.name();
-            let ptype_names = method_type.ptype_names();
-            let rtype_name = method_type.rtype_name();
-            let full_method_signature = format!("{method_name}:{ptype_names}{rtype_name}");
+            let full_method_signature = named.unwrap_or_else(|| resolved.name_signature());
 
             let java_method =
-                lookup::lookup_instance_method(&instance_type_class_name, &full_method_signature)?
+                lookup::lookup_instance_method(&instance_type_class_name, full_method_signature)?
                     .ok_or_else(|| {
                         Error::new_constant_pool(&format!(
                     "invoke_exact_method: Error getting instance type JavaMethod by class name {instance_type_class_name} and full signature {full_method_signature} getting virtual_method"
@@ -229,20 +281,14 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
 
             (Arc::clone(&java_method), method_args.to_owned())
         }
-        REF_invokeSpecial => (
-            Arc::clone(&resolved_method_to_invoke),
-            method_args.to_owned(),
-        ),
-        REF_invokeStatic => (
-            Arc::clone(&resolved_method_to_invoke),
-            method_args.to_owned(),
-        ),
+        REF_invokeSpecial => (Arc::clone(resolved), method_args.to_owned()),
+        REF_invokeStatic => (Arc::clone(resolved), method_args.to_owned()),
         REF_invokeInterface => {
             todo!()
         }
         REF_newInvokeSpecial => (
-            Arc::clone(&resolved_method_to_invoke),
-            mimic_new(&resolved_class_name, method_args)?,
+            Arc::clone(resolved),
+            mimic_new(resolved_class.this_class_name(), method_args)?,
         ),
         REF_getField | REF_putField | REF_getStatic | REF_putStatic => {
             unreachable!(
@@ -267,7 +313,7 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
 }
 
 /// Extracts the resolved method name and its class from the `MemberName`.
-/// Returns a tuple containing the class name and an `Arc` to the `JavaMethod`.
+/// Returns a tuple containing the class and an `Arc` to the `JavaMethod`.
 ///
 /// Depending on reference_kind returned values will be used in different ways:
 /// - REF_invokeVirtual: exact implementation of the method will be invoked by the instance type (which is got from the first argument of the method)
@@ -275,7 +321,7 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
 /// - REF_invokeStatic: exact implementation of the method will be invoked by the class that declares the method
 /// - REF_invokeInterface: exact implementation of the method will be invoked by the class that implements the interface
 /// - REF_newInvokeSpecial: the method will be invoked by the class that declares the method, but the first argument will be an instance of the class that declares the method
-fn extract_resolved(member_name: &MemberName) -> Result<(String, Arc<JavaMethod>)> {
+fn extract_resolved(member_name: &MemberName) -> Result<(Arc<JavaClass>, Arc<JavaMethod>)> {
     let resolved_method_name = member_name.method().ok_or_else(|| {
         Error::new_execution(&format!("field `method` not found in {member_name:?}"))
     })?;
@@ -283,11 +329,9 @@ fn extract_resolved(member_name: &MemberName) -> Result<(String, Arc<JavaMethod>
     let vmholder_class_ref = resolved_method_name.vmholder();
     let klass = klass(vmholder_class_ref)?;
 
-    let class_name = klass.this_class_name().to_owned();
-
     let method_index = resolved_method_name.vmtarget();
     let method_to_invoke = klass.get_method_by_index(method_index)?;
-    Ok((class_name, method_to_invoke))
+    Ok((klass, method_to_invoke))
 }
 
 fn mimic_new(class_name: &str, method_args: &[i32]) -> Result<Vec<i32>> {

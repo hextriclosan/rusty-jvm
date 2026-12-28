@@ -2,6 +2,9 @@ use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::klass;
+use crate::vm::method_area::java_class::JavaClass;
+use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::system_native::method_handle_natives::resolved_method_name::ResolvedMethodName;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::{
@@ -10,8 +13,12 @@ use crate::vm::system_native::method_handle_natives::types::ReferenceKind::{
 };
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use getset::{CopyGetters, Getters};
+use std::sync::Arc;
 
 const MEMBER_NAME: &str = "java/lang/invoke/MemberName";
+
+static FLAGS: KnownField = KnownField::new(MEMBER_NAME, "flags");
+static METHOD: KnownField = KnownField::new(MEMBER_NAME, "method");
 
 #[derive(Debug, Getters, CopyGetters)]
 pub struct MemberName {
@@ -51,6 +58,26 @@ impl MemberName {
             reference_kind,
             method,
         })
+    }
+
+    /// The reference kind of the `MemberName` that `member_name_ref` refers to, which its
+    /// flags tell. Nothing else of the member is read.
+    pub(crate) fn reference_kind_of(member_name_ref: i32) -> Result<ReferenceKind> {
+        get_reference_kind(FLAGS.int(member_name_ref)?)
+    }
+
+    /// The method the `MemberName` that `member_name_ref` refers to was resolved to, with the
+    /// class that declares it; `None` for a member that was not resolved to a method.
+    ///
+    /// This is what a call through a method handle goes by: the member is not read as a whole,
+    /// with its names, each time a handle of it is called.
+    pub(crate) fn resolved_method_of(
+        member_name_ref: i32,
+    ) -> Result<Option<(Arc<JavaClass>, Arc<JavaMethod>)>> {
+        match METHOD.reference(member_name_ref)? {
+            0 => Ok(None),
+            resolved => ResolvedMethodName::method_of(resolved).map(Some),
+        }
     }
 
     pub fn method(&self) -> Option<&ResolvedMethodName> {

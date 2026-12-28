@@ -1,3 +1,9 @@
+# Unreleased
+
+## What's Changed
+* A call through a method handle is three to four times as fast, and joining strings with `+` takes about a third less time
+
+
 # 0.7.0
 
 ## What's Changed
