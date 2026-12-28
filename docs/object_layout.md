@@ -281,6 +281,24 @@ sequenceDiagram
 Values travel as chunks of 32 bits this way, as they do on the operand stack: one for a
 narrow field or a reference, two for a `long` or a `double`, the upper one first.
 
+### By its word, found once: a field the VM reads again and again
+
+Some fields of the JDK's own classes the VM reads at every call of a kind: the form of a
+method handle, the method of a member name. Each of these is a `KnownField`
+(`vm/method_area/known_field.rs`): a class and the name of a field it declares. It looks its
+word up in the layout of that class the first time it is read, and reads that word after.
+
+```text
+ static FORM: KnownField = KnownField::new("java/lang/invoke/MethodHandle", "form");
+
+ first read    the layout of MethodHandle ──▶ form is word 2, a reference      kept
+ every read    the object ──▶ word 2 ──▶ what it refers to
+```
+
+The word is right for an instance of a subclass too, as a subclass moves no word (§2). That
+the object is of the class is for the caller to know: a build that is not optimized looks
+whether it is so, and an optimized one does not.
+
 ### Either way
 
 - **No lock.** An access finds its object by counting off its slot in the table (§1). The
@@ -554,7 +572,7 @@ yet followed, 24 B for each. An array of 200 000 references puts as many on it a
 
 - **Fields packed by their size.** A `boolean` takes a word of 64 bits (§2).
 - **Blocks of its own.** Every block is taken from the allocator of the system when its
-  object is made, and given back when the object is collected: about half of what an
-  allocation takes. The heap could keep the blocks of the dead for the objects to come.
+  object is made, and given back when the object is collected. The block has the size that
+  allocator gives it, which on macOS is more than the object asks for above 128 bytes (§7).
 - **Static fields in a block.** Each static field is a word of its own on the heap of the
   process, apart from the other fields of its class.

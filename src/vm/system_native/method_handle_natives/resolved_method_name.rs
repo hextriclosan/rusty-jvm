@@ -1,10 +1,17 @@
 use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{i64_to_vec, vec_to_i64};
+use crate::vm::helper::{i64_to_vec, klass, vec_to_i64};
+use crate::vm::method_area::java_class::JavaClass;
+use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::known_field::KnownField;
 use getset::CopyGetters;
+use std::sync::Arc;
 
 const RESOLVED_METHOD_NAME: &str = "java/lang/invoke/ResolvedMethodName";
+
+static VMHOLDER: KnownField = KnownField::new(RESOLVED_METHOD_NAME, "vmholder");
+static VMTARGET: KnownField = KnownField::new(RESOLVED_METHOD_NAME, "vmtarget");
 
 #[derive(Debug, CopyGetters)]
 #[get_copy = "pub"]
@@ -22,6 +29,18 @@ impl ResolvedMethodName {
             vmholder,
             vmtarget,
         })
+    }
+
+    /// The method the `ResolvedMethodName` that `resolved_method_name_ref` refers to stands
+    /// for, with the class that declares it: the class its `vmholder` mirrors, and the method
+    /// its `vmtarget` numbers there. Both are read by where they are in the object, with no
+    /// name looked up.
+    pub(crate) fn method_of(
+        resolved_method_name_ref: i32,
+    ) -> Result<(Arc<JavaClass>, Arc<JavaMethod>)> {
+        let holder = klass(VMHOLDER.reference(resolved_method_name_ref)?)?;
+        let method = holder.get_method_by_index(VMTARGET.long(resolved_method_name_ref)?)?;
+        Ok((holder, method))
     }
 
     pub fn new_load_by_ref(resolved_method_name_ref: i32) -> Result<Self> {

@@ -428,6 +428,54 @@ flowchart TD
 - **The first frame of a run** is made by the VM code that starts the run, a class
   initializer or a call by reflection, and has slots of its own.
 
+### 5.4 A call through a method handle
+
+`MethodHandle.invokeExact`, `invokeBasic` and `invoke` are natives of the VM, and an
+`invokedynamic` instruction calls the handle its call site was linked to, which is kept with
+the instruction after its first run. All of them come to one function, `invoke_exact`
+(`vm/system_native/method_handle_natives/invocation.rs`), which calls what the handle is of.
+What that is, the objects of the handle tell: the JDK filled them in when the handle was
+made, and `MethodHandleNatives.resolve` put the method in.
+
+```mermaid
+flowchart LR
+    CALL["invokeExact, invokeBasic,<br/>invokedynamic"] --> KIND{"the class of<br/>the handle"}
+    KIND -- "DirectMethodHandle" --> MEMBER["member<br/>(a MemberName)"]
+    KIND -- "a handle with a form" --> FORM["form<br/>(a LambdaForm)"]
+    FORM --> VMENTRY["vmentry<br/>(a MemberName)"]
+    MEMBER --> RESOLVED["method<br/>(a ResolvedMethodName)"]
+    VMENTRY --> RESOLVED
+    RESOLVED -- "vmholder: the class<br/>vmtarget: the number of<br/>the method in it" --> METHOD["the JavaMethod"]
+    METHOD --> INVOKE["a frame, as for any call"]
+```
+
+- **A direct handle** is of a member of a class, and the VM does what the kind of the member
+  says, without the form of the handle:
+
+  | Kind of the member | What is called |
+  |---|---|
+  | a static method | the method, after its class is initialized |
+  | a method called as `invokespecial` calls it | the method |
+  | a virtual method | what the class of the receiver has for the method, by its vtable (§5.2) |
+  | a constructor | the constructor, on a new instance of its class, which is initialized first |
+  | a field | the field is read or written, found by its offset |
+
+- **A handle with a form**, a bound one for example, is called by the method its form was
+  compiled to, with the handle itself as the first argument. That method does the rest in
+  bytecode.
+- **A `MutableCallSite`** is asked for its target, which is called in its place.
+
+A call reads these objects by where their fields are, not by the names of the fields. Each
+field is a `KnownField` (`vm/method_area/known_field.rs`), which finds its word in the layout
+of its class the first time it is read ([object_layout.md](object_layout.md) §4). So a call
+through a handle reads a few words and takes the method by its number: no name is looked up
+and no string is made. Nothing is kept of a handle outside the handle, so nothing has to be
+forgotten when a handle is collected or its form is changed.
+
+Two calls read their member as a whole, with its names: a call of a field, and a virtual
+call of a method of a polymorphic signature, which looks for what the member names and not
+for what the method is declared as.
+
 ---
 
 ## 6. JNI Bridge

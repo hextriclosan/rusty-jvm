@@ -725,7 +725,7 @@ flowchart LR
 
 | Phase | What is new | To turn it on | Aim, in instructions for a bytecode | Pull requests | Status |
 |---|---|---|---|:---:|---|
-| 0 | nothing runs compiled yet: the performance tests, the folder and its door, counters, options, Cranelift on every platform | | set by the profile | 5, and those of the profile | 0.1 is merged ([#1122](https://github.com/hextriclosan/rusty-jvm/pull/1122)). 0.2 is in work: the loop ([#1123](https://github.com/hextriclosan/rusty-jvm/pull/1123), [#1124](https://github.com/hextriclosan/rusty-jvm/pull/1124)) and the classes of `new`, `checkcast` and `instanceof` ([#1125](https://github.com/hextriclosan/rusty-jvm/pull/1125)) are merged, and the types of arrays ([#1130](https://github.com/hextriclosan/rusty-jvm/pull/1130)) are merged. The calls through method handles ([#1136](https://github.com/hextriclosan/rusty-jvm/pull/1136)) are open. The layout track is merged: L.1 ([#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132)), L.2 ([#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133)) and L.3 ([#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134)). |
+| 0 | nothing runs compiled yet: the performance tests, the folder and its door, counters, options, Cranelift on every platform | | set by the profile | 5, and those of the profile | 0.1 is merged ([#1122](https://github.com/hextriclosan/rusty-jvm/pull/1122)). 0.2 is in work: the loop ([#1123](https://github.com/hextriclosan/rusty-jvm/pull/1123), [#1124](https://github.com/hextriclosan/rusty-jvm/pull/1124)) and the classes of `new`, `checkcast` and `instanceof` ([#1125](https://github.com/hextriclosan/rusty-jvm/pull/1125)) are merged, as are the types of arrays ([#1130](https://github.com/hextriclosan/rusty-jvm/pull/1130)) and the calls through method handles ([#1136](https://github.com/hextriclosan/rusty-jvm/pull/1136)). Next in 0.2: `Method.invoke`, which takes 90,000 machine instructions a call. The layout track is merged: L.1 ([#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132)), L.2 ([#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133)) and L.3 ([#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134)). |
 | 1 | the compiler. Simple instructions in machine code, the rest by the handler. | `-Xjit` | `loop`: about 5, from 143 | 9 | not started |
 | layout | an object in one block | nothing: it is for every program | two loads fewer to a field | 3 | merged: L.1 ([#1132](https://github.com/hextriclosan/rusty-jvm/pull/1132)), L.2 ([#1133](https://github.com/hextriclosan/rusty-jvm/pull/1133)) and L.3 ([#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134)) |
 | 2 | fields, elements, `new` and casts without the handler | `-Xjit` | `field`: about 8 by functions, about 5 in place, from 168 | 6 | not started |
@@ -905,6 +905,14 @@ depth of 1.1 is what the code relies on.
 [#1134](https://github.com/hextriclosan/rusty-jvm/pull/1134). An object is one block of
 memory, as the last line of the picture below shows, and 2.6 can be done when phase 2 gets
 to it. [object_layout.md](object_layout.md) tells what an object is now.
+
+**Measured and not done:** a pool that keeps the blocks of dead objects for the objects to
+come, in front of the allocator of the system. After L.3 it took 14% of the instructions off
+`new int[8]` and 6% off `new Object()`, but 4% of the cycles off the work `new`, nothing off
+`map`, `sort`, `string` and `array`, and it added 5 to 8 MB to the peak of memory. The
+allocators of the systems are fast for small blocks. A pool does not end the sizes the
+allocator of macOS gives its blocks either ([object_layout.md](object_layout.md) §7): only
+blocks the VM carves itself would.
 
 It ran beside phase 0, and phase 2 ends on it. It is worth doing with no compiler at
 all: [object_layout.md](object_layout.md) §8 lists it. The interpreter saves a load for

@@ -2725,6 +2725,36 @@ instance int set:    7
 }
 
 #[test]
+fn should_call_what_a_method_handle_is_of_every_time_it_is_called() {
+    // A call through a method handle goes by what the member of the handle was resolved to,
+    // which is read off the handle by where it is, with no name looked up. Handles are called
+    // many times each: of a static method, of a method of the class of the object, on three
+    // classes in turn, of the method of a superclass, of a constructor, two bound to an object
+    // each, one of a class that is initialized at its first call and not when it is made, of a
+    // field, of a method that throws every other time, one that its own method calls, two
+    // called by four threads at once, and handles made and dropped between collections. Strings
+    // are put together, which a handle does. Output matches the reference JVM.
+    assert_success(
+        "samples.reflection.methodhandlecalls.MethodHandleCallsExample",
+        r#"a static method, a thousand times: 999000; one of four kinds of arguments, five hundred times: 549755814139500
+a method of the class of the object, on three classes in turn: 2331, named shape square shape
+the method of the superclass, asked of a square a hundred times: shape
+a constructor, five hundred times: made 500, each its own true, numbered up to 124750
+two handles bound to an object each, a thousand times: -2000
+a handle of a class that is not initialized is made
+Late is initialized
+and called a hundred times: 9900
+a field read and written three hundred times: 2576980422450
+a method that throws every other time: returned 9900, threw 100 times, the last odd 199
+a handle that its own method calls, forty deep, twenty times: 800
+two handles called by four threads at once: 1005000, failed 0
+handles made and dropped between collections, and one kept: 9975
+strings put together three hundred times: 11921 1447040026, the last a299
+"#,
+    );
+}
+
+#[test]
 fn should_work_with_method_handle() {
     assert_success(
         "samples.reflection.methodhandleexample.MethodHandleExample",
