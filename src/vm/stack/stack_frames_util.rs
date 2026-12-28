@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::stack_frame::{FrameMethod, StackFrame};
@@ -16,6 +17,7 @@ const REFLECTION: &str = "jdk/internal/reflect/Reflection";
 const GET_CALLER_CLASS: &str = "getCallerClass:()Ljava/lang/Class;";
 const CALLER_SENSITIVE: &str = "Ljdk/internal/reflect/CallerSensitive;";
 const LAMBDA_FORM_COMPILED: &str = "Ljava/lang/invoke/LambdaForm$Compiled;";
+const HIDDEN: &str = "Ljdk/internal/vm/annotation/Hidden;";
 const METHOD: &str = "java/lang/reflect/Method";
 const METHOD_INVOKE: &str = "invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
 const METHOD_ACCESSOR_IMPL: &str = "jdk/internal/reflect/MethodAccessorImpl";
@@ -162,12 +164,27 @@ impl StackFramesUtil {
         Ok(loader_ref == 0 || HEAP.get_instance_name(loader_ref)? == PLATFORM_CLASS_LOADER)
     }
 
+    /// Whether a stack trace leaves the frames of `method`, a method of `klass`, out, as
+    /// HotSpot's `Method::is_hidden` decides: every method of a hidden class, and a method of
+    /// the JDK that has the annotation `@Hidden`. HotSpot ignores the annotation on a class of
+    /// any loader but the bootstrap and the platform one.
+    ///
+    /// It is found the first time a stack trace comes by the method, and kept with it.
+    fn is_out_of_stack_traces(klass: &JavaClass, method: &JavaMethod) -> Result<bool> {
+        method.is_out_of_stack_traces(|| {
+            Ok(klass.is_hidden()
+                || (method.has_annotation(HIDDEN)
+                    && Self::is_privileged(klass.this_class_name())?))
+        })
+    }
+
     /// The stack trace of the throwable of class `throwable_name` being filled in on the current
     /// thread: its newest `max_stack_size` frames, newest first, as HotSpot's
     /// `java_lang_Throwable::fill_in_stack_trace` walks them, from the top and only as far as it
     /// takes. That skips the `fillInStackTrace` frames on top, of `Throwable` or of an override,
     /// then the constructors of the throwable below them, its own and its superclasses', so that
-    /// the trace starts where it was thrown or had its stack trace filled in.
+    /// the trace starts where it was thrown or had its stack trace filled in. Of the frames
+    /// below, those that [a stack trace leaves out](Self::is_out_of_stack_traces) are not in it.
     pub fn collect_stack_trace(
         throwable_name: &str,
         max_stack_size: usize,
@@ -186,11 +203,16 @@ impl StackFramesUtil {
             for frame in frames
                 .skip_while(|frame| is_throwables(frame, "fillInStackTrace"))
                 .skip_while(|frame| is_throwables(frame, "<init>"))
-                .take(max_stack_size)
             {
+                if stack_trace.len() >= max_stack_size {
+                    break;
+                }
                 let klass = CLASSES.get(frame.current_class_name())?;
                 let method_name = frame.method_name();
                 let method = klass.get_method(method_name)?;
+                if Self::is_out_of_stack_traces(&klass, &method)? {
+                    continue;
+                }
                 let method_raw = Arc::as_ptr(&method) as i64;
 
                 let pc = frame.ex_pc();
@@ -226,7 +248,8 @@ impl StackFramesUtil {
     /// executing method), up to `max_stack_size` frames. Unlike [`Self::collect_stack_trace`] this
     /// applies no throwable-specific frame skipping — it is used to snapshot an arbitrary thread's
     /// stack (e.g. `Thread.getStackTrace`) at a safepoint, where the newest frame is wherever the
-    /// thread was paused.
+    /// thread was paused. The frames that [a stack trace leaves
+    /// out](Self::is_out_of_stack_traces) are not in it either.
     pub fn collect_current_stack(max_stack_size: usize) -> Result<Vec<StackElement>> {
         JavaThread::with_frames(|frames| {
             let mut elements = Vec::new();
@@ -236,6 +259,9 @@ impl StackFramesUtil {
                 }
                 let klass = CLASSES.get(frame.current_class_name())?;
                 let method = klass.get_method(frame.method_name())?;
+                if Self::is_out_of_stack_traces(&klass, &method)? {
+                    continue;
+                }
                 let method_raw = Arc::as_ptr(&method) as i64;
                 // Use the call-site PC (`ex_pc`), like `collect_stack_trace`: for a caller frame the
                 // live `pc` has already advanced past the invoke, so it would report the line after

@@ -4,6 +4,7 @@ use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, vec_to_i64};
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
@@ -12,6 +13,12 @@ use tracing::trace;
 
 pub(crate) const SYNTH_CLASS_DELIM: char = '#';
 static COUNTER: AtomicU32 = AtomicU32::new(1);
+
+/// The flag of `defineClass0` that asks for a hidden class (`Lookup.ClassOption`, as
+/// `MethodHandleNatives.Constants.HIDDEN_CLASS`).
+const HIDDEN_CLASS: i32 = 0x2;
+
+static MODULE_OF_A_CLASS: KnownField = KnownField::new("java/lang/Class", "module");
 
 /// `java/lang/ClassLoader:registerNatives:()V`
 pub(crate) fn register_natives() -> Result<()> {
@@ -70,16 +77,19 @@ fn to_java_arrays(options: &[AssertionOption]) -> Result<(i32, i32)> {
 }
 
 /// `java/lang/ClassLoader:defineClass0:(Ljava/lang/ClassLoader;Ljava/lang/Class;Ljava/lang/String;[BIILjava/security/ProtectionDomain;ZILjava/lang/Object;)Ljava/lang/Class;`
+///
+/// The class is defined next to the class `lookup_ref` mirrors: in its package, and so in its
+/// module, which the new class is given. With the flag for it, the class is a hidden one.
 pub(crate) fn define_class0(
     class_loader_ref: i32,
-    _lookup_ref: i32,
+    lookup_ref: i32,
     name_ref: i32,
     buf_ref: i32,
     off: i32,
     len: i32,
     _protection_domain_ref: i32,
     _initialize: bool,
-    _flags: i32,
+    flags: i32,
     _class_data_ref: i32,
 ) -> Result<i32> {
     let name = format!(
@@ -97,11 +107,20 @@ pub(crate) fn define_class0(
         .map(|v| v[0] as u8)
         .collect();
 
+    let hidden = flags & HIDDEN_CLASS != 0;
     let (internal_name, ..) = with_method_area(|method_area| {
-        method_area.create_metaclass(&name, &byte_code, class_loader_ref)
+        method_area.create_class_of(&name, &byte_code, class_loader_ref, hidden)
     })?;
 
-    clazz_ref(&internal_name)
+    let class_ref = clazz_ref(&internal_name)?;
+    let module_ref = match lookup_ref {
+        0 => 0,
+        _ => MODULE_OF_A_CLASS.reference(lookup_ref)?,
+    };
+    if module_ref != 0 {
+        HEAP.set_object_field_value(class_ref, "java/lang/Class", "module", vec![module_ref])?;
+    }
+    Ok(class_ref)
 }
 
 /// `java/lang/ClassLoader:defineClass1:(Ljava/lang/ClassLoader;Ljava/lang/String;[BIILjava/security/ProtectionDomain;Ljava/lang/String;)Ljava/lang/Class;`
