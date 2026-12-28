@@ -4352,6 +4352,33 @@ fn should_trace_an_instruction_without_a_span_when_the_loop_is_not_traced() {
 }
 
 #[test]
+fn should_tell_the_log_why_the_vm_runs_a_method() {
+    // When the VM runs a method by itself, a class initializer or a method one of its own
+    // functions calls, the log of the engine tells why. The reason is put into words only for
+    // the log: here it is asked for, and has the words it had when it was made for every run.
+    let envs = HashMap::from([(
+        "RUST_LOG".to_string(),
+        "rusty_jvm::vm::execution_engine::engine=trace".to_string(),
+    )]);
+    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
+    let lines: Vec<&str> = output.lines().collect();
+
+    for run in [
+        "static initialization jdk/internal/misc/UnsafeConstants",
+        "invoke java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/String;)V \
+         Some(\"primordial thread creation\")",
+        "invoke samples/tracing/InstructionTraceExample.main:([Ljava/lang/String;)V None",
+    ] {
+        let told = format!("TRACE @@@ Entering execute: {run}");
+        assert!(
+            lines.contains(&told.as_str()),
+            "the log does not tell: {run}"
+        );
+    }
+    assert!(lines.contains(&"7"), "the program did not print its number");
+}
+
+#[test]
 fn should_support_regex() {
     assert_success(
         "samples.regex.regexexample.RegexExample",
