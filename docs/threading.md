@@ -158,12 +158,13 @@ cross-thread visibility holds for every one of them. A static field is such an a
 word too. The one thing that needs more than a single access is **compare-and-swap**,
 which must be atomic across its read-compare-write:
 
-- `Heap::compare_and_exchange_object_field` / `..._array_by_raw_offset` are one
-  compare-and-exchange of the field's word or of the element.
+- `JavaInstance::exchange` and `Array::exchange_at` are one compare-and-exchange of the
+  word of a field or of the bytes of an element.
 - `FieldValue::compare_and_exchange` is the same for a static field: one
   compare-and-exchange of its word.
 - `Unsafe.compareAndSet{Int,Long,Reference}` / `compareAndExchangeLong` are built on
-  these (including the `java/lang/Class` static-field case).
+  these (including the `java/lang/Class` static-field case): the object and the offset
+  tell which of the three the access goes to ([object_layout.md](object_layout.md) §4).
 
 This is what makes lock-free code (`AtomicInteger`, `ForkJoinPool`'s control word,
 `java.util.concurrent` locks) correct; a non-atomic CAS silently drops updates and

@@ -218,6 +218,25 @@ impl JavaInstance {
         Some(())
     }
 
+    /// Sets the word `word` to `new` if it holds `expected`, as one step that no other thread
+    /// gets between, for whoever knows which field is there. Returns what the word held, and
+    /// whether it was set. `None` if the instance has no such word, or it is the header.
+    pub(crate) fn exchange(&self, word: usize, expected: u64, new: u64) -> Option<(u64, bool)> {
+        if word == 0 {
+            return None;
+        }
+        let exchanged = self.words.get(word)?.compare_exchange(
+            expected,
+            new,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        Some(match exchanged {
+            Ok(held) => (held, true),
+            Err(held) => (held, false),
+        })
+    }
+
     /// The field `field_name_type` as code that names the class `class_name` means it
     /// ([`Layout::field`]), with its word.
     fn field(&self, class_name: &str, field_name_type: &str) -> Option<(Field, &AtomicU64)> {
@@ -812,6 +831,32 @@ impl Array {
         self.get_value_by_raw_offset(offset, size)
     }
 
+    /// What the `size` bytes at `offset` hold, in the lowest bytes of what is returned, for
+    /// code that goes by an offset and not by an index. `None` if they are not bytes of the
+    /// array, or the size is that of no value.
+    pub(crate) fn load_at(&self, offset: usize, size: usize) -> Option<u64> {
+        self.load(offset, size, ELEMENT)
+    }
+
+    /// Sets the `size` bytes at `offset` to the lowest bytes of `value`. `None` if they are
+    /// not bytes of the array, or the size is that of no value.
+    pub(crate) fn store_at(&self, offset: usize, size: usize, value: u64) -> Option<()> {
+        self.store(offset, size, value, ELEMENT)
+    }
+
+    /// Sets the `size` bytes at `offset` to `new` if they hold `expected`, at once. Returns
+    /// what they held, and whether they were set. `None` if they are not bytes of the array,
+    /// or do not lie where a whole value of the size does.
+    pub(crate) fn exchange_at(
+        &self,
+        offset: usize,
+        size: usize,
+        expected: u64,
+        new: u64,
+    ) -> Option<(u64, bool)> {
+        self.exchange(offset, size, expected, new)
+    }
+
     pub fn get_value_by_raw_offset(&self, offset: usize, size: usize) -> Result<Vec<i32>> {
         let held = self
             .load(offset, size, ELEMENT)
@@ -1321,6 +1366,81 @@ mod tests {
             instance.get_field_value("Parent", "count").unwrap(),
             vec![5]
         );
+    }
+
+    #[test]
+    fn should_set_a_word_only_if_it_holds_what_is_expected() {
+        // by the word of a field, as code that knows the field by its offset does it
+        let instance = child();
+        assert_eq!(instance.field_word("Parent", "count"), Some(1));
+        instance
+            .set_field_value("Parent", "count", vec![-5])
+            .unwrap();
+        let minus_five = -5_i32 as u32 as u64;
+
+        assert_eq!(instance.exchange(1, 4, 9), Some((minus_five, false)));
+        assert_eq!(instance.load(1), Some(minus_five));
+        assert_eq!(
+            instance.exchange(1, minus_five, 9),
+            Some((minus_five, true))
+        );
+        assert_eq!(
+            instance.get_field_value("Parent", "count").unwrap(),
+            vec![9]
+        );
+
+        // a long is all of its word
+        assert_eq!(instance.field_word("Parent", "stamp"), Some(3));
+        let (one, two) = ((1_i64 << 40) as u64, (-2_i64 << 40) as u64);
+        instance.store(3, one).unwrap();
+        assert_eq!(instance.exchange(3, 1, two), Some((one, false)));
+        assert_eq!(instance.exchange(3, one, two), Some((one, true)));
+        assert_eq!(
+            instance.get_field_value("Parent", "stamp").unwrap(),
+            i64_to_vec(-2 << 40)
+        );
+
+        // the header is no field, and there is no word behind the last one
+        assert_eq!(instance.exchange(0, 0, 1), None);
+        assert_eq!(instance.exchange(6, 0, 1), None);
+    }
+
+    #[test]
+    fn should_read_write_and_exchange_the_bytes_of_an_array_at_an_offset() {
+        let ints = Array::new("[I", 4);
+        ints.store_at(4, 4, -7_i32 as u32 as u64).unwrap();
+        assert_eq!(ints.load_at(4, 4), Some(-7_i32 as u32 as u64));
+        assert_eq!(ints.get_value(1).unwrap(), vec![-7]);
+        // only as many of the lowest bytes as the size
+        ints.store_at(8, 4, 0x1_0000_0002).unwrap();
+        assert_eq!(ints.get_value(2).unwrap(), vec![2]);
+
+        assert_eq!(
+            ints.exchange_at(4, 4, 1, 9),
+            Some((-7_i32 as u32 as u64, false))
+        );
+        assert_eq!(
+            ints.exchange_at(4, 4, -7_i32 as u32 as u64, 9),
+            Some((-7_i32 as u32 as u64, true))
+        );
+        assert_eq!(ints.get_value(1).unwrap(), vec![9]);
+
+        // a long over two elements, and a byte of one
+        ints.store_at(8, 8, 0x0102_0304_0506_0708).unwrap();
+        assert_eq!(ints.load_at(8, 8), Some(0x0102_0304_0506_0708));
+        assert_eq!(
+            ints.load_at(8, 1),
+            Some(0x0102_0304_0506_0708_u64.to_ne_bytes()[0] as u64)
+        );
+
+        // what is not bytes of the array, and a size of no value
+        assert_eq!(ints.load_at(16, 4), None);
+        assert_eq!(ints.load_at(13, 4), None);
+        assert_eq!(ints.store_at(16, 1, 1), None);
+        assert_eq!(ints.exchange_at(16, 4, 0, 1), None);
+        assert_eq!(ints.load_at(0, 3), None);
+        // a value is exchanged at once only where a whole one of its size lies
+        assert_eq!(ints.exchange_at(2, 4, 0, 1), None);
     }
 
     #[test]

@@ -448,26 +448,6 @@ impl Heap {
         }
     }
 
-    pub(crate) fn get_array_value_by_raw_offset(
-        &self,
-        arrayref: i32,
-        offset: usize,
-        len: usize,
-    ) -> Result<Vec<i32>> {
-        self.objects
-            .get(arrayref)
-            .and_then(|object| match object {
-                Arr(arr) => {
-                    let value = arr.get_value_by_raw_offset(offset, len).ok()?;
-                    Some(value)
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                Error::new_execution("error getting array value from heap by raw offset")
-            })
-    }
-
     pub(crate) fn set_array_value(
         &self,
         arrayref: i32,
@@ -479,26 +459,6 @@ impl Heap {
             .and_then(|object| match object {
                 Arr(arr) => {
                     arr.set_value(index, value).ok()?;
-                    Some(())
-                }
-                _ => None,
-            })
-            .ok_or_else(|| Error::new_execution("error setting array value"))
-    }
-
-    pub(crate) fn set_array_value_by_raw_offset(
-        &self,
-        arrayref: i32,
-        offset: usize,
-        value: Vec<i32>,
-        size: usize,
-    ) -> Result<()> {
-        self.objects
-            .get(arrayref)
-            .and_then(|object| match object {
-                Arr(arr) => {
-                    arr.set_array_value_by_raw_offset(offset, value, size)
-                        .ok()?;
                     Some(())
                 }
                 _ => None,

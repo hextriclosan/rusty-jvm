@@ -2,6 +2,8 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers::set_pending_internal_error;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::{Array, HeapValue, JavaInstance};
+use crate::vm::heap::layout::WORD_BYTES;
 use crate::vm::helper::{i64_to_vec, klass, vec_to_i64};
 use crate::vm::method_area::java_class::InnerState::Initialized;
 use crate::vm::method_area::java_class::STATIC_FIELDS_START;
@@ -51,6 +53,19 @@ impl PutValue {
             PutValue::I16(value) => vec![*value as i32],
             PutValue::U16(value) => vec![*value as i32],
             PutValue::I8(value) => vec![*value as i32],
+        }
+    }
+
+    /// The value as its bits in the lowest bytes. A value smaller than an `int` is extended to
+    /// one as its type has it, which is how a field holds it; an array takes only as many of
+    /// the lowest bytes as its size.
+    fn bits(&self) -> u64 {
+        match self {
+            PutValue::I64(value) => *value as u64,
+            PutValue::I32(value) => *value as u32 as u64,
+            PutValue::I16(value) => *value as i32 as u32 as u64,
+            PutValue::U16(value) => *value as u64,
+            PutValue::I8(value) => *value as i32 as u32 as u64,
         }
     }
 
@@ -143,6 +158,156 @@ pub(crate) fn static_field_base0(_this: i32, field_ref: i32) -> Result<i32> {
     Ok(class_ref)
 }
 
+/// What an access of `Unsafe` by an object and an offset goes to.
+///
+/// | The object | The offset | The access is of |
+/// |---|---|---|
+/// | an array | of a byte, counted from the first element | the bytes of the value, from there on |
+/// | a class mirror | that of a static field, [`STATIC_FIELDS_START`] and up | the static field of the class that it mirrors |
+/// | any other object | eight times the word of a field | the word of the field |
+///
+/// The object tells which of the three it is, and the offset of a field is its word
+/// ([`find_field_offset`]). So no name is read or looked up for an access: not the name of the
+/// class of the object, and not the name of the field.
+///
+/// [`find_field_offset`]: crate::vm::method_area::java_class::JavaClass::find_field_offset
+enum Part<'a> {
+    /// The elements of an array, and the offset of the first byte of the value in them.
+    Elements(&'a Array, usize),
+    /// An instance, and the word of the field in it.
+    Word(&'a JavaInstance, usize),
+    /// A static field of the class that the object mirrors.
+    Static,
+}
+
+impl<'a> Part<'a> {
+    /// The part of `object` that an access at `offset` goes to. `None` if nothing of the
+    /// object is at that offset: it is negative, or it is in the header of an instance.
+    fn of(object: HeapValue<'a>, offset: i64) -> Option<Self> {
+        match object {
+            HeapValue::Arr(array) => Some(Part::Elements(array, usize::try_from(offset).ok()?)),
+            HeapValue::Object(mirror)
+                if offset >= STATIC_FIELDS_START && mirror.mirrored_klass_id().is_some() =>
+            {
+                Some(Part::Static)
+            }
+            // An access of a value smaller than an `int` may come with an offset into the word
+            // of its field, or with one that it has aligned (`offset & ~3`): either divides
+            // back to the word.
+            HeapValue::Object(instance) => {
+                let word = usize::try_from(offset / WORD_BYTES).ok();
+                Some(Part::Word(instance, word.filter(|word| *word > 0)?))
+            }
+        }
+    }
+}
+
+/// The bits of a value of `size` bytes that a word of an instance holds: a value of eight
+/// bytes is all of the word, and a smaller one is in its lower half.
+fn held_in_a_word(word: u64, size: usize) -> u64 {
+    match size {
+        8 => word,
+        _ => word as u32 as u64,
+    }
+}
+
+/// The bits of a value that a static field gives as chunks.
+fn bits_of(chunks: &[i32]) -> u64 {
+    match chunks {
+        [] => 0,
+        [narrow] => *narrow as u32 as u64,
+        wide => vec_to_i64(wide) as u64,
+    }
+}
+
+/// The chunks that a static field takes a value of `size` bytes as.
+fn chunks_of(bits: u64, size: usize) -> Vec<i32> {
+    match size {
+        8 => i64_to_vec(bits as i64),
+        _ => vec![bits as u32 as i32],
+    }
+}
+
+/// The error of an access of `size` bytes at `offset` of the object `obj_ref` refers to,
+/// where the object has no such bytes, or there is no object.
+fn nothing_at(obj_ref: i32, offset: i64, size: usize) -> Error {
+    Error::new_execution(&format!(
+        "Unsafe: no value of {size} bytes at offset {offset} of the object {obj_ref}"
+    ))
+}
+
+/// The value of `size` bytes at `offset` of the object `obj_ref` refers to, as its bits in the
+/// lowest bytes of what is returned. It takes one look at the object.
+fn load(obj_ref: i32, offset: i64, size: usize) -> Result<u64> {
+    let held = HEAP.inspect(obj_ref, |object| {
+        Some(match Part::of(object, offset)? {
+            Part::Elements(array, at) => Some(array.load_at(at, size)?),
+            Part::Word(instance, word) => Some(held_in_a_word(instance.load(word)?, size)),
+            Part::Static => None,
+        })
+    });
+    match held.flatten() {
+        Some(Some(bits)) => Ok(bits),
+        Some(None) => {
+            let field = klass(obj_ref)?.get_static_field_by_offset(offset)?;
+            Ok(bits_of(&field.raw_value()?))
+        }
+        None => Err(nothing_at(obj_ref, offset, size)),
+    }
+}
+
+/// Sets what is at `offset` of the object `obj_ref` refers to, to `value`.
+fn store(obj_ref: i32, offset: i64, value: PutValue) -> Result<()> {
+    let (size, bits) = (value.size(), value.bits());
+    let stored = HEAP.inspect(obj_ref, |object| {
+        Some(match Part::of(object, offset)? {
+            Part::Elements(array, at) => Some(array.store_at(at, size, bits)?),
+            Part::Word(instance, word) => Some(instance.store(word, bits)?),
+            Part::Static => None,
+        })
+    });
+    match stored.flatten() {
+        Some(Some(())) => Ok(()),
+        Some(None) => {
+            let field = klass(obj_ref)?.get_static_field_by_offset(offset)?;
+            field.set_raw_value(value.to_raw_vec())
+        }
+        None => Err(nothing_at(obj_ref, offset, size)),
+    }
+}
+
+/// Sets the value of `size` bytes at `offset` of the object `obj_ref` refers to, to `new` if
+/// it is `expected`, as one step that no other thread gets between. Returns what was there,
+/// and whether it was set. The values are bits, as [`load`] gives them.
+fn exchange(
+    obj_ref: i32,
+    offset: i64,
+    size: usize,
+    expected: u64,
+    new: u64,
+) -> Result<(u64, bool)> {
+    let exchanged = HEAP.inspect(obj_ref, |object| {
+        Some(match Part::of(object, offset)? {
+            Part::Elements(array, at) => Some(array.exchange_at(at, size, expected, new)?),
+            Part::Word(instance, word) => Some(instance.exchange(word, expected, new)?),
+            Part::Static => None,
+        })
+    });
+    match exchanged.flatten() {
+        Some(Some(done)) => Ok(done),
+        // A `Class<T>` with the offset of a static field is a static field of T. It is one
+        // compare-and-exchange of the word of the field, and so atomic too (`getAndAddInt` on
+        // the counter of `Thread$ThreadNumbering`, from threads that are made at once).
+        Some(None) => {
+            let field = klass(obj_ref)?.get_static_field_by_offset(offset)?;
+            let (held, swapped) =
+                field.compare_and_exchange(&chunks_of(expected, size), &chunks_of(new, size))?;
+            Ok((bits_of(&held), swapped))
+        }
+        None => Err(nothing_at(obj_ref, offset, size)),
+    }
+}
+
 /// `jdk.internal.misc.Unsafe.compareAndSetInt(Ljava/lang/Object;JII)Z`
 pub(crate) fn compare_and_set_int(
     this: i32,
@@ -186,43 +351,16 @@ fn compare_and_x_int(
             Err(witness) => Ok((false, witness)),
         };
     }
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    let (old, swapped) = if class_name.starts_with("[") {
-        HEAP.compare_and_exchange_array_by_raw_offset(
-            obj_ref,
-            offset as usize,
-            size_of::<i32>(),
-            &[expected],
-            &[x],
-        )?
-    } else if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        // A `Class<T>` receiver with a static offset is a CAS on T's static field. It is one
-        // compare-and-exchange of the field's word, and so atomic (e.g. `getAndAddInt` on
-        // `Thread$ThreadNumbering`'s counter from concurrently-created threads).
-        let t_jc = klass(obj_ref)?;
-        let static_field = t_jc.get_static_field_by_offset(offset)?;
-        static_field.compare_and_exchange(&[expected], &[x])?
-    } else {
-        let klass = CLASSES.get(class_name.as_str())?;
-        let (class_name, field_name) = klass.get_field_name_by_offset(offset)?;
-        HEAP.compare_and_exchange_object_field(
-            obj_ref,
-            &class_name,
-            &field_name,
-            &[expected],
-            &[x],
-        )?
-    };
-
-    // The witness is the field's prior value; `compareAndExchange*` returns it and witness-loops
-    // (e.g. `updateAndGet`, ForkJoin) depend on it being accurate. An empty `old` means the heap
-    // returned an unexpected shape, so error out rather than fabricate a `0` witness.
-    let witness = *old.first().ok_or_else(|| {
-        Error::new_execution(&format!(
-            "compare-and-exchange returned no prior value for offset {offset} on {class_name}"
-        ))
-    })?;
-    Ok((swapped, witness))
+    // The witness is what was there before; `compareAndExchange*` returns it, and the loops
+    // that go by it (`updateAndGet`, ForkJoin) need it to be right.
+    let (held, swapped) = exchange(
+        obj_ref,
+        offset,
+        size_of::<i32>(),
+        expected as u32 as u64,
+        x as u32 as u64,
+    )?;
+    Ok((swapped, held as u32 as i32))
 }
 
 /// `jdk.internal.misc.Unsafe.compareAndExchangeByte(Ljava/lang/Object;JBB)B`
@@ -373,14 +511,7 @@ pub(crate) fn compare_and_exchange_reference(
 
 /// `jdk.internal.misc.Unsafe.getReference(Ljava/lang/Object;J)Ljava/lang/Object;`
 pub(crate) fn get_reference(_this: i32, obj_ref: i32, offset: i64) -> Result<i32> {
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    let raw_value = if class_name.starts_with("[") {
-        HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 4)?
-    } else {
-        get_field_raw_value(obj_ref, offset)?
-    };
-
-    Ok(raw_value[0])
+    Ok(load(obj_ref, offset, size_of::<i32>())? as u32 as i32)
 }
 
 // todo: thread-safety - not volatile
@@ -391,100 +522,34 @@ pub(crate) fn get_reference_volatile(this: i32, obj_ref: i32, offset: i64) -> Re
 
 /// `jdk.internal.misc.Unsafe.getByte(Ljava/lang/Object;J)B`
 pub(crate) fn get_byte(_this: i32, obj_ref: i32, offset: i64) -> Result<i8> {
-    if obj_ref != 0 {
-        let class_name = HEAP.get_instance_name(obj_ref)?;
-        if class_name.starts_with("[") {
-            let result = HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 1)?;
-            Ok(result[0] as i8)
-        } else {
-            Ok(get_field_raw_value(obj_ref, offset)?[0] as i8)
-        }
-    } else {
-        Ok(read_raw(offset))
+    if obj_ref == 0 {
+        return Ok(read_raw(offset));
     }
+    Ok(load(obj_ref, offset, size_of::<i8>())? as u8 as i8)
 }
 
 /// `jdk.internal.misc.Unsafe.getShort(Ljava/lang/Object;J)S`
 pub(crate) fn get_short(_this: i32, obj_ref: i32, offset: i64) -> Result<i16> {
-    if obj_ref != 0 {
-        let class_name = HEAP.get_instance_name(obj_ref)?;
-        if class_name.starts_with("[") {
-            let result = HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 2)?;
-            Ok(result[0] as i16)
-        } else {
-            Ok(get_field_raw_value(obj_ref, offset)?[0] as i16)
-        }
-    } else {
-        Ok(read_raw(offset))
+    if obj_ref == 0 {
+        return Ok(read_raw(offset));
     }
+    Ok(load(obj_ref, offset, size_of::<i16>())? as u16 as i16)
 }
 
 /// `jdk.internal.misc.Unsafe.getChar(Ljava/lang/Object;J)C`
 pub(crate) fn get_char(_this: i32, obj_ref: i32, offset: i64) -> Result<u16> {
-    if obj_ref != 0 {
-        let class_name = HEAP.get_instance_name(obj_ref)?;
-        if class_name.starts_with("[") {
-            let result = HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 2)?;
-            Ok(result[0] as u16)
-        } else {
-            Ok(get_field_raw_value(obj_ref, offset)?[0] as u16)
-        }
-    } else {
-        Ok(read_raw(offset))
+    if obj_ref == 0 {
+        return Ok(read_raw(offset));
     }
-}
-
-/// The value of the field at `offset` of a non-array object. A `Class<T>` receiver with a static
-/// offset, as `staticFieldBase` and `staticFieldOffset` give, means a static field of T.
-fn get_field_raw_value(obj_ref: i32, offset: i64) -> Result<Vec<i32>> {
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        return klass(obj_ref)?
-            .get_static_field_by_offset(offset)?
-            .raw_value();
-    }
-    let class = CLASSES.get(&class_name)?;
-    let (declaring_class, field_name) = class.get_field_name_by_offset(offset)?;
-    HEAP.get_object_field_value(obj_ref, &declaring_class, &field_name)
-}
-
-/// Sets the field at `offset` of a non-array object, as [`get_field_raw_value`] finds it.
-fn set_field_raw_value(obj_ref: i32, offset: i64, value: Vec<i32>) -> Result<()> {
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        return klass(obj_ref)?
-            .get_static_field_by_offset(offset)?
-            .set_raw_value(value);
-    }
-    let class = CLASSES.get(&class_name)?;
-    let (declaring_class, field_name) = class.get_field_name_by_offset(offset)?;
-    HEAP.set_object_field_value(obj_ref, &declaring_class, &field_name, value)
+    Ok(load(obj_ref, offset, size_of::<u16>())? as u16)
 }
 
 /// `jdk.internal.misc.Unsafe.getInt(Ljava/lang/Object;J)I`
 pub(crate) fn get_int(_this: i32, obj_ref: i32, offset: i64) -> Result<i32> {
     if obj_ref == 0 {
-        get_int_raw(offset)
-    } else {
-        get_int_via_object(obj_ref, offset)
+        return Ok(read_raw(offset));
     }
-}
-
-fn get_int_raw(address: i64) -> Result<i32> {
-    Ok(read_raw(address))
-}
-fn get_int_via_object(obj_ref: i32, offset: i64) -> Result<i32> {
-    if obj_ref != 0 {
-        let class_name = HEAP.get_instance_name(obj_ref)?;
-        if class_name.starts_with("[") {
-            let result = HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 4)?;
-            Ok(result[0])
-        } else {
-            Ok(get_field_raw_value(obj_ref, offset)?[0])
-        }
-    } else {
-        todo!("implement get_int for null object");
-    }
+    Ok(load(obj_ref, offset, size_of::<i32>())? as u32 as i32)
 }
 
 // todo: thread-safety - not volatile
@@ -550,17 +615,10 @@ pub(crate) fn get_double_volatile(this: i32, obj_ref: i32, offset: i64) -> Resul
 
 /// `jdk.internal.misc.Unsafe.getLong(Ljava/lang/Object;J)J`
 pub(crate) fn get_long(_this: i32, obj_ref: i32, offset: i64) -> Result<i64> {
-    if obj_ref != 0 {
-        let class_name = HEAP.get_instance_name(obj_ref)?;
-        if class_name.starts_with("[") {
-            let bytes = HEAP.get_array_value_by_raw_offset(obj_ref, offset as usize, 8)?;
-            Ok(vec_to_i64(&bytes))
-        } else {
-            Ok(vec_to_i64(&get_field_raw_value(obj_ref, offset)?))
-        }
-    } else {
-        Ok(read_raw(offset))
+    if obj_ref == 0 {
+        return Ok(read_raw(offset));
     }
+    Ok(load(obj_ref, offset, size_of::<i64>())? as i64)
 }
 
 // todo: thread-safety - not volatile
@@ -608,49 +666,13 @@ fn compare_and_x_long(
         };
     }
 
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    let (old, swapped) = if class_name.starts_with("[") {
-        HEAP.compare_and_exchange_array_by_raw_offset(
-            obj_ref,
-            offset as usize,
-            size_of::<i64>(),
-            &i64_to_vec(expected),
-            &i64_to_vec(x),
-        )?
-    } else if class_name == "java/lang/Class" && offset >= STATIC_FIELDS_START {
-        // A `Class<T>` receiver with a static offset is a CAS on T's static long field: one
-        // compare-and-exchange of the field's word, as on the int path.
-        let t_jc = klass(obj_ref)?;
-        let static_field = t_jc.get_static_field_by_offset(offset)?;
-        static_field.compare_and_exchange(&i64_to_vec(expected), &i64_to_vec(x))?
-    } else {
-        let klass = CLASSES.get(class_name.as_str())?;
-        let (class_name, field_name) = klass.get_field_name_by_offset(offset)?;
-        HEAP.compare_and_exchange_object_field(
-            obj_ref,
-            &class_name,
-            &field_name,
-            &i64_to_vec(expected),
-            &i64_to_vec(x),
-        )?
-    };
-
-    Ok((swapped, vec_to_i64(&old)))
+    let (held, swapped) = exchange(obj_ref, offset, size_of::<i64>(), expected as u64, x as u64)?;
+    Ok((swapped, held as i64))
 }
 
 /// `jdk.internal.misc.Unsafe.putReference(Ljava/lang/Object;JLjava/lang/Object;)V`
 pub(crate) fn put_reference(_this: i32, obj_ref: i32, offset: i64, ref_value: i32) -> Result<()> {
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    if class_name.starts_with("[") {
-        HEAP.set_array_value_by_raw_offset(
-            obj_ref,
-            offset as usize,
-            vec![ref_value],
-            size_of::<i32>(),
-        )
-    } else {
-        set_field_raw_value(obj_ref, offset, vec![ref_value])
-    }
+    store(obj_ref, offset, PutValue::I32(ref_value))
 }
 
 // todo: thread-safety - not volatile
@@ -757,8 +779,7 @@ fn put_value(obj_ref: i32, offset: i64, value: PutValue) -> Result<()> {
         value.write_raw(offset);
         Ok(())
     } else {
-        let raw_value = value.to_raw_vec();
-        put_value_via_object(obj_ref, offset, raw_value, value.size())
+        store(obj_ref, offset, value)
     }
 }
 
@@ -787,20 +808,6 @@ fn read_raw<T: Copy>(address: i64) -> T {
     unsafe {
         let ptr = ptr.add(0);
         ptr.read_unaligned()
-    }
-}
-
-fn put_value_via_object(
-    obj_ref: i32,
-    offset: i64,
-    raw_value: Vec<i32>,
-    value_size: usize,
-) -> Result<()> {
-    let class_name = HEAP.get_instance_name(obj_ref)?;
-    if class_name.starts_with('[') {
-        HEAP.set_array_value_by_raw_offset(obj_ref, offset as usize, raw_value, value_size)
-    } else {
-        set_field_raw_value(obj_ref, offset, raw_value)
     }
 }
 
@@ -1044,6 +1051,106 @@ pub(crate) fn set_memory0(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::heap::layout::testing::layout;
+
+    /// What [`Part::of`] says of an object and an offset, in words.
+    fn part(object: HeapValue<'_>, offset: i64) -> String {
+        match Part::of(object, offset) {
+            Some(Part::Elements(_, at)) => format!("the elements from byte {at}"),
+            Some(Part::Word(_, word)) => format!("word {word}"),
+            Some(Part::Static) => "a static field".to_string(),
+            None => "nothing".to_string(),
+        }
+    }
+
+    fn of_a_point() -> &'static crate::vm::heap::layout::Layout {
+        layout(
+            7,
+            32,
+            &[
+                ("java/lang/Object", &[]),
+                ("Point", &[("x", "I"), ("y", "J")]),
+            ],
+        )
+    }
+
+    #[test]
+    fn should_go_to_the_word_of_a_field_by_its_offset() {
+        let point = JavaInstance::new(of_a_point());
+        let object = || HeapValue::Object(&point);
+
+        // the offset of a field is eight times its word
+        assert_eq!(part(object(), 8), "word 1");
+        assert_eq!(part(object(), 16), "word 2");
+        // an offset into the word, and one aligned to four bytes, are of the same field
+        assert_eq!(part(object(), 11), "word 1");
+        assert_eq!(part(object(), 12), "word 1");
+        assert_eq!(part(object(), 23), "word 2");
+
+        // the header is no field, and no offset is below zero
+        assert_eq!(part(object(), 0), "nothing");
+        assert_eq!(part(object(), 7), "nothing");
+        assert_eq!(part(object(), -8), "nothing");
+        // an object that mirrors no class has no static fields: the offset is one of a word,
+        // which the instance then does not have
+        assert_eq!(
+            part(object(), STATIC_FIELDS_START),
+            format!("word {}", STATIC_FIELDS_START / WORD_BYTES)
+        );
+    }
+
+    #[test]
+    fn should_go_to_a_static_field_by_a_class_mirror_and_its_offset() {
+        let mirror = JavaInstance::new_mirror(of_a_point(), 41);
+        let object = || HeapValue::Object(&mirror);
+
+        assert_eq!(part(object(), STATIC_FIELDS_START), "a static field");
+        assert_eq!(part(object(), STATIC_FIELDS_START + 3), "a static field");
+        // a mirror has fields of its own too
+        assert_eq!(part(object(), 8), "word 1");
+        assert_eq!(part(object(), 0), "nothing");
+    }
+
+    #[test]
+    fn should_go_to_the_bytes_of_an_array_by_its_offset() {
+        let longs = Array::new("[J", 2);
+        let object = || HeapValue::Arr(&longs);
+
+        assert_eq!(part(object(), 0), "the elements from byte 0");
+        assert_eq!(part(object(), 5), "the elements from byte 5");
+        // an array has no static fields: a large offset is one of a byte
+        assert_eq!(
+            part(object(), STATIC_FIELDS_START),
+            format!("the elements from byte {STATIC_FIELDS_START}")
+        );
+        assert_eq!(part(object(), -1), "nothing");
+    }
+
+    #[test]
+    fn should_have_a_value_as_its_bits() {
+        // a value smaller than an int is extended as its type has it
+        assert_eq!(PutValue::I8(-1).bits(), 0xFFFF_FFFF);
+        assert_eq!(PutValue::I16(-2).bits(), 0xFFFF_FFFE);
+        assert_eq!(PutValue::U16(0xFFFE).bits(), 0xFFFE);
+        assert_eq!(PutValue::I32(-3).bits(), 0xFFFF_FFFD);
+        assert_eq!(PutValue::I64(-4).bits(), 0xFFFF_FFFF_FFFF_FFFC);
+
+        // a word holds a value of eight bytes whole, and a smaller one in its lower half
+        assert_eq!(
+            held_in_a_word(0xFFFF_FFFF_FFFF_FFFC, 8),
+            0xFFFF_FFFF_FFFF_FFFC
+        );
+        assert_eq!(held_in_a_word(0x0000_0001_FFFF_FFFD, 4), 0xFFFF_FFFD);
+        assert_eq!(held_in_a_word(0x0000_0001_FFFF_FFFD, 1), 0xFFFF_FFFD);
+
+        // the chunks of a static field, there and back
+        assert_eq!(bits_of(&[-3]), 0xFFFF_FFFD);
+        assert_eq!(bits_of(&i64_to_vec(-4)), 0xFFFF_FFFF_FFFF_FFFC);
+        assert_eq!(bits_of(&[]), 0);
+        assert_eq!(chunks_of(0xFFFF_FFFD, 4), vec![-3]);
+        assert_eq!(chunks_of(0xFFFF_FFFF_FFFF_FFFC, 8), i64_to_vec(-4));
+        assert_eq!(chunks_of(0x1_0000_0005, 4), vec![5]);
+    }
 
     #[test]
     fn should_extend_narrow_values_as_their_field_holds_them() {
