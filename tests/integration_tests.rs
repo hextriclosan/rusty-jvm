@@ -5130,6 +5130,54 @@ ref value = d
 }
 
 #[test]
+fn should_read_write_and_exchange_by_an_object_and_an_offset() {
+    // What the JDK does by an object and an offset in it (jdk.internal.misc.Unsafe), through
+    // its own classes: reads, writes and compare-and-set of an int, a long and a reference in
+    // the fields of an object, those of its class and those of the class above it, with the
+    // other fields and another object left as they were; in the static fields of a class; in
+    // the elements of arrays of ints, longs and references; and of values of each size among
+    // the bytes of an array, at any offset and in both byte orders. Arrays of bytes are
+    // compared eight bytes at a time, and four threads that add at once lose nothing. Output
+    // matches the reference JVM.
+    assert_success(
+        "samples.concurrency.atomicaccess.AtomicAccessExample",
+        r#"fields at first: 1 2 three 4 5 six
+read: 1 2 three 4 5 six
+after a write of each: -7 -9223372036854775808 3.5 2147483647 -1 null
+the other object: 1 2 three 4 5 six
+an int set if it is as expected: false true 100
+a long set if it is as expected: false true 1099511627776
+a reference set if it is as expected: false true yes
+of the subclass: true true true false
+added to: 100 -95 2199023255552 -2147483647 -2 3
+exchanged: -95 yes named
+fields at last: 0 2199023255552 last 3 -3 end
+the other object: 1 2 three 4 5 six
+static fields read: 10 20 thirty
+after a write of each: -11 1125899906842624 named
+set if as expected: false true true true false
+added to and exchanged: 12 -3 renamed
+static fields at last: 42 -10 null
+arrays: [-1, 0, -3, 0, -5] [1099511627776, 0, 3298534883328, 0, 5497558138880] [t0, null, t2, null, t4]
+set if as expected: true false true false false false true
+added to and exchanged: -5 0 0 3298534883328 t4
+arrays at last: [0, 0, 30, 0, 100] [0, 0, 9223372036854775807, 0, -5] [t0, second, t2, null, null]
+past the end: Index 5 out of bounds for length 5
+BIG_ENDIAN bytes: fe1234beefcafebabe01020304050607083fc00000c002000000000000000000
+BIG_ENDIAN read: -2 1234 beef cafebabe 102030405060708 1.5 -2.25
+BIG_ENDIAN read across: 34beefcafebabe01 babe0102 0
+LITTLE_ENDIAN bytes: fe3412efbebebafeca08070605040302010000c03f00000000000002c0000000
+LITTLE_ENDIAN read: -2 1234 beef cafebabe 102030405060708 1.5 -2.25
+LITTLE_ENDIAN read across: 8cafebabebeef12 708cafe 0
+as longs and ints: ffffffff1122334400000002000000000000000000000007
+equal, and where not: 0=true/-1 1=true/-1/0/0/0 7=true/-1/0/3/6 8=true/-1/0/4/7 9=true/-1/0/4/8 15=true/-1/0/7/14 16=true/-1/0/8/15 17=true/-1/0/8/16 64=true/-1/0/32/63 65=true/-1/0/32/64
+compared: 18 -238
+four threads, two thousand rounds each: 8000 8000 [0, 8000, 0] 8005 {k0=2000, k1=2000, k2=2000, k3=2000, of0=2000, of1=2000, of2=2000, of3=2000}
+"#,
+    );
+}
+
+#[test]
 fn should_support_atomic_arrays() {
     assert_success(
         "samples.concurrency.atomicarrays.AtomicArraysExample",

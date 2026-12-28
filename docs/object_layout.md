@@ -299,6 +299,27 @@ The word is right for an instance of a subclass too, as a subclass moves no word
 the object is of the class is for the caller to know: a build that is not optimized looks
 whether it is so, and an optimized one does not.
 
+### By its offset: `Unsafe`
+
+The JDK reads, writes and compares and sets by an object and an offset in it
+(`jdk.internal.misc.Unsafe`): the atomic classes do, and `ConcurrentHashMap`, the locks and
+the buffers. The object and the offset tell where an access goes, in one look at the object
+(`Part::of` in `system_native/unsafe_.rs`). No name is read or looked up: not the name of the
+class of the object, and not the name of the field.
+
+```mermaid
+flowchart LR
+    U["Unsafe.getInt(object, offset)"] --> K{"the object is"}
+    K -- "an array" --> A["its bytes,<br/>from the offset on"]
+    K -- "a class mirror, and the offset<br/>is that of a static field" --> S["the static field of the<br/>class that it mirrors"]
+    K -- "any other object" --> W["the word offset / 8<br/>of the instance"]
+```
+
+A value of eight bytes is all of the word of its field. A smaller one is in the lower half
+of the word, extended to an `int` as its type has it, which is how `putfield` leaves it
+there. A compare and set is one compare-and-exchange of the word, or of the bytes of an
+array ("A value of another size", §5).
+
 ### Either way
 
 - **No lock.** An access finds its object by counting off its slot in the table (§1). The
