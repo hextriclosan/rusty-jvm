@@ -523,6 +523,13 @@ impl StackFrame {
         &self.method.class_name
     }
 
+    /// The code of the method of the frame, for an instruction that reads its operands where
+    /// they are: a switch reads its table so.
+    #[inline(always)]
+    pub fn code(&self) -> &'static [u8] {
+        self.bytecode
+    }
+
     #[inline(always)]
     pub fn get_bytecode_byte(&self) -> u8 {
         self.bytecode[self.pc]
@@ -561,24 +568,8 @@ impl StackFrame {
     }
 
     #[inline(always)]
-    pub fn extract_four_bytes(&mut self) -> i32 {
-        let byte1 = self.extract_one_byte() as u32;
-        let byte2 = self.extract_one_byte() as u32;
-        let byte3 = self.extract_one_byte() as u32;
-        let byte4 = self.extract_one_byte() as u32;
-
-        ((byte1 << 24) | (byte2 << 16) | (byte3 << 8) | byte4) as i32
-    }
-
-    #[inline(always)]
     pub fn incr_pc(&mut self) {
         self.advance_pc(1)
-    }
-
-    pub fn adjust_pc_to_4(&mut self) {
-        while (self.pc + 1) % 4 != 0 {
-            self.pc += 1;
-        }
     }
 
     #[inline(always)]
