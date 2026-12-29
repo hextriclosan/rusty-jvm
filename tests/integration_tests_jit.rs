@@ -814,6 +814,36 @@ fn should_convert_numbers_in_machine_code() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_not_trace_an_instruction_that_is_machine_code() {
+    // An instruction is traced by its handler, so the trace is of the interpreter: an
+    // instruction that the compiler made machine code of is not in it. The fixture has one
+    // conversion, on a line of its own. With its method compiled before it runs and the
+    // conversions traced, the program writes its number, and the log has nothing of that
+    // conversion. Interpreted, the same program has it traced: the tests of the trace in
+    // the other suite, which turn the compiler off for that.
+    //
+    // A build without debug assertions has no trace events at all: there the program
+    // writes its number and nothing else, compiled or not.
+    let envs = HashMap::from([(
+        "RUST_LOG".to_string(),
+        "rusty_jvm::vm::execution_engine::ops_conversion_processor=trace".to_string(),
+    )]);
+    let output = utils::get_output_with_raw_args_and_envs(
+        &["-Xjit", "-Xcomp", "samples.tracing.InstructionTraceExample"],
+        envs,
+    );
+    let lines: Vec<&str> = output.lines().collect();
+
+    assert!(lines.contains(&"7"), "the program did not print its number");
+    let of_the_conversion: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.contains("I2L -> 7->7"))
+        .collect();
+    assert!(of_the_conversion.is_empty(), "{of_the_conversion:?}");
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

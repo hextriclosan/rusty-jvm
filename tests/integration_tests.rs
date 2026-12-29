@@ -5217,9 +5217,15 @@ fn the_build_traces_instructions() -> bool {
 /// What `InstructionTraceExample` writes with `log` as `RUST_LOG`, line by line. In a build that
 /// leaves the trace events out, it has to be what the program writes and nothing else: then
 /// `None`, as the test has nothing of a trace to look at.
+///
+/// The program is interpreted, whatever the run of the tests gives every VM: an instruction is
+/// traced by its handler, and one that the just-in-time compiler made machine code of has none.
 fn lines_with_the_log(log: &str) -> Option<Vec<String>> {
     let envs = HashMap::from([("RUST_LOG".to_string(), log.to_string())]);
-    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
+    let output = utils::get_output_with_raw_args_and_envs(
+        &["-Xint", "samples.tracing.InstructionTraceExample"],
+        envs,
+    );
     if the_build_traces_instructions() {
         return Some(output.lines().map(str::to_string).collect());
     }

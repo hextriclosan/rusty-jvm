@@ -425,9 +425,10 @@ pub fn get_output_with_args(entry: &str, arguments: &[&str]) -> String {
     get_output_with_raw_args(&args)
 }
 
-/// What `entry` writes to its standard output with the environment variables `envs` set.
-pub fn get_output_with_envs(entry: &str, envs: HashMap<String, String>) -> String {
-    let output = get_command(&[entry], envs)
+/// What a VM that is started with `args`, its options and then its class, writes to its
+/// standard output with the environment variables `envs` set.
+pub fn get_output_with_raw_args_and_envs(args: &[&str], envs: HashMap<String, String>) -> String {
+    let output = get_command(args, envs)
         .output()
         .expect("Failed to execute process");
 
