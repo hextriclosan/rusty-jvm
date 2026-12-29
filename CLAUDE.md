@@ -144,6 +144,9 @@ a debug build, or a release build of CI. A plain release build has no events of 
   function for one instruction, a frame), gets the four runs with the compiler on before a
   merge: `gh workflow run rust.yml --ref <branch> -f only=compiler`. That starts the checks
   of a pull request and those four jobs, and no other job of the night.
+- A change that the performance tests have to show on a runner, as one of what they measure
+  or assert, gets `gh workflow run rust.yml --ref <branch> -f only=performance`: the checks
+  of a pull request and the performance job, and no other job of the night.
 - CI uses `--locked`. If `Cargo.toml` changes, `Cargo.lock` must change with it.
 - The big-endian job builds in an image that has the Rust that was stable when the image was
   built (`.github/docker/s390x/Dockerfile`). When `rust-version` of `Cargo.toml` goes up, set

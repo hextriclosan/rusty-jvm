@@ -8,7 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 /// How many calls and loop rounds make a method hot, unless `-XX:CompileThreshold` says.
-const DEFAULT_THRESHOLD: u32 = 1_000;
+///
+/// To compile a method takes a fifth of a millisecond, which is four to five million machine
+/// instructions, and a round of a loop in machine code saves some hundreds: a method has to
+/// run some thousands of rounds more for its code to give back what it took. A program that
+/// does nothing but start takes the least with a threshold of 5,000, and then what it takes
+/// interpreted. With 1,000 it compiles 37 methods for 5 and takes 5.5% more, and with 20,000
+/// it interprets what it would gain by (`docs/jit.md` §10, step 1.9).
+const DEFAULT_THRESHOLD: u32 = 5_000;
 
 /// The largest threshold that `-XX:CompileThreshold` takes: HotSpot's.
 const MAX_THRESHOLD: i64 = 1_073_741_823;
@@ -231,8 +238,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::no_option(&[], &[], 1_000)]
-    #[case::jit_alone(&["-Xjit"], &[], 1_000)]
+    #[case::no_option(&[], &[], 5_000)]
+    #[case::jit_alone(&["-Xjit"], &[], 5_000)]
     #[case::set(&["-Xjit"], &["-XX:CompileThreshold=2"], 2)]
     #[case::set_with_the_compiler_off(&[], &["-XX:CompileThreshold=2"], 2)]
     #[case::the_last_of_two(&["-Xjit"], &["-XX:CompileThreshold=2", "-XX:CompileThreshold=70"], 70)]
@@ -241,7 +248,7 @@ mod tests {
     #[case::zero_is_one(&["-Xjit"], &["-XX:CompileThreshold=0"], 1)]
     #[case::every_method(&["-Xjit", "-Xcomp"], &[], 1)]
     #[case::every_method_whatever_the_threshold(&["-Xcomp", "-Xjit"], &["-XX:CompileThreshold=500"], 1)]
-    #[case::another_option_that_starts_alike(&["-Xjit"], &["-XX:CompileThresholdScaling=2"], 1_000)]
+    #[case::another_option_that_starts_alike(&["-Xjit"], &["-XX:CompileThresholdScaling=2"], 5_000)]
     fn should_take_the_threshold_from_its_options(
         #[case] jvm_options: &[&str],
         #[case] advanced_jvm_options: &[&str],
