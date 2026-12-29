@@ -15,8 +15,12 @@ const HOT_METHODS_OUTPUT: [&str; 4] = [
 
 /// Runs the VM with `args` and returns the lines of its `-Xlog:jit`, without the tag they start
 /// with, and the lines the program wrote itself.
+///
+/// A VM that is still running after a time that is many times what a test takes is killed, and
+/// the test fails: compiled code that never asks whether its thread has to stop would keep the
+/// VM running for good.
 fn run_with_log(args: &[&str]) -> (Vec<String>, Vec<String>) {
-    let output = utils::get_output_with_raw_args(args);
+    let output = utils::get_output_with_idle_stdin(args, utils::patience());
     let (mut logged, mut written) = (Vec::new(), Vec::new());
     for line in output.lines() {
         match line.strip_prefix("[jit] ") {
@@ -355,11 +359,9 @@ fn run_three_ways(entry: &str, expected: &[&str]) -> (Vec<String>, Vec<String>) 
 fn assert_in_machine_code_or_by_the_handler(compiled: &[(&str, Compiled)]) {
     for (method, compiled) in compiled {
         assert_eq!(compiled.by_a_function, 0, "{method}");
-        // a block has an instruction at the least, and a method one that is no machine code
-        // yet: its return
+        // a block has an instruction at the least
         let instructions = compiled.in_machine_code + compiled.by_the_handler;
         assert!(instructions >= compiled.blocks, "{method}");
-        assert!(compiled.by_the_handler >= 1, "{method}");
         assert!(
             compiled.ways_in >= 1 && compiled.ways_in <= compiled.blocks,
             "{method}"
@@ -547,6 +549,73 @@ fn should_do_the_arithmetic_of_int_and_long_in_machine_code() {
             ("quotients(IIJJ)Ljava/lang/String;", 20, 2),
             ("divide(II)I", 5, 1),
             ("sumOfSquares(I)J", 13, 6),
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_branch_in_machine_code_and_poll_at_a_branch_backward() {
+    // The compiler has machine code for the comparisons and the branches. The fixture has every
+    // branch on one `int` and on two, on two references, and after a comparison of `long`s, of
+    // `float`s and of `double`s, with NaN among them, and loops of each shape. A loop of
+    // machine code calls nothing of the VM, so a branch backward asks whether the thread has
+    // to stop. The fixture has a thread in a loop with no call, no field and no end: the main
+    // thread collects six times and reads the stack trace of that thread meanwhile, which it
+    // could not if the loop never asked. The three ways write what the reference JVM writes,
+    // and the log tells of each method how many of its instructions are in machine code: the
+    // loop with no end is machine code and nothing else.
+    const CLASS: &str = "samples.jit.BranchesAndThePollExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "two ints: 1705 2470 1690 2470 2665",
+            "two references: 1 2 1 2",
+            "two longs: 1 4 2",
+            "two floats: 25 25 32 42",
+            "two doubles: 25 0 20",
+            "loops: 4950 4950 4950 2500",
+            "collected five times with a thread in a loop that calls nothing",
+            "that thread is in: forever",
+            "and it is alive: true",
+        ],
+    );
+
+    // Of each method: its constants, its loads and stores, its arithmetic, and all of its
+    // comparisons and branches, which are machine code, and the others, as `javap -c` shows
+    // them.
+    let methods = [
+        ("ints(II)I", 81, 1),
+        ("references(Ljava/lang/Object;Ljava/lang/Object;)I", 17, 1),
+        ("longs(JJ)I", 27, 1),
+        ("floats(FF)I", 51, 1),
+        ("doubles(DD)I", 43, 1),
+        ("whileLoop(I)I", 17, 1),
+        ("doWhileLoop(I)I", 16, 1),
+        ("forLoop(I)J", 18, 2),
+        ("leftAndGoneOn(I)I", 27, 1),
+        ("forever()J", 7, 0),
+    ];
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &methods);
+    // the loop with no end has no instruction that calls the VM
+    let (_, forever) = compiled
+        .iter()
+        .find(|(name, _)| *name == "forever()J")
+        .expect("the loop with no end is compiled");
+    assert_eq!((forever.in_machine_code, forever.by_the_handler), (7, 0));
+
+    // With a threshold of 2 the loop with no end is compiled at its first round, by the thread
+    // that is in it, which goes on in the code at the head of the loop.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(
+        &compiled,
+        &[
+            ("forever()J", 7, 0),
+            ("ints(II)I", 81, 1),
+            ("whileLoop(I)I", 17, 1),
         ],
     );
 }

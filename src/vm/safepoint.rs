@@ -119,6 +119,21 @@ impl Safepoint {
         })
     }
 
+    /// Where the flag is that says that the thread was asked to stop: a byte that is zero for
+    /// as long as it was not. Compiled code reads it there at a branch backward, where
+    /// [`Self::poll`] reads it for the interpreter. It is there for as long as the thread
+    /// holds its safepoint.
+    pub(crate) fn requested_flag(&self) -> *const u8 {
+        self.requested.as_ptr()
+    }
+
+    /// Sets the flag of a safepoint that is nobody's, for a unit test of the poll of compiled
+    /// code: the code then takes its thread for one that was asked to stop.
+    #[cfg(test)]
+    pub(crate) fn ask_to_stop_for_a_test(&self) {
+        self.requested.store(STOP, Ordering::Relaxed);
+    }
+
     /// Cheap check run by the interpreter; no-op unless the thread was asked to stop. `Relaxed` is
     /// enough: the flag is only a wake-up hint, and what follows is synchronized by mutexes — a
     /// slightly delayed observation just means whoever asked waits a touch longer.
@@ -615,6 +630,19 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::mpsc;
     use std::thread;
+
+    /// Compiled code reads the flag of a safepoint where it is: a byte that is zero until the
+    /// thread is asked to stop.
+    #[test]
+    fn should_tell_where_the_flag_is_that_asks_the_thread_to_stop() {
+        let safepoint = Safepoint::new();
+        let flag = safepoint.requested_flag();
+        // SAFETY: the flag is a byte of the safepoint, which lives to the end of the test.
+        assert_eq!(unsafe { flag.read() }, 0);
+        safepoint.ask_to_stop_for_a_test();
+        // SAFETY: as above.
+        assert_ne!(unsafe { flag.read() }, 0);
+    }
 
     /// Runs `body` on a thread of its own that is part of the world, like a Java thread.
     fn mutator<T: Send + 'static>(
