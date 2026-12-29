@@ -1,15 +1,14 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::HeapValue;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::instance_checker::InstanceChecker;
-use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::stack_frame::{FrameMethod, StackFrame};
 use derive_new::new;
 use getset::CopyGetters;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 pub struct StackFramesUtil {}
 
@@ -18,6 +17,8 @@ const GET_CALLER_CLASS: &str = "getCallerClass:()Ljava/lang/Class;";
 const CALLER_SENSITIVE: &str = "Ljdk/internal/reflect/CallerSensitive;";
 const LAMBDA_FORM_COMPILED: &str = "Ljava/lang/invoke/LambdaForm$Compiled;";
 const HIDDEN: &str = "Ljdk/internal/vm/annotation/Hidden;";
+const FILL_IN_STACK_TRACE: &str = "fillInStackTrace";
+const CONSTRUCTOR: &str = "<init>";
 const METHOD: &str = "java/lang/reflect/Method";
 const METHOD_INVOKE: &str = "invoke:(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
 const METHOD_ACCESSOR_IMPL: &str = "jdk/internal/reflect/MethodAccessorImpl";
@@ -60,16 +61,35 @@ pub(crate) struct SeenByACallerWalk {
     skipped: bool,
 }
 
-#[derive(Debug, new, CopyGetters)]
+/// One frame of a stack trace: what is read off the frame when the trace is taken. The rest
+/// of what a `StackTraceElement` tells is found by it when somebody asks for the elements,
+/// which is seldom: most exceptions are caught and never asked.
+#[derive(Debug, Clone, Copy, new, CopyGetters)]
 #[getset(get_copy = "pub")]
 pub struct StackElement {
-    class_ref: i32,
-    method_ref: i64,
+    /// What every frame of the method has of it, which is there for as long as the VM runs.
+    method: &'static FrameMethod,
     line_number: u16,
     /// Start bytecode index of the instruction this frame was executing, used to build helpful
     /// `NullPointerException` messages (JEP 358). Zero for native frames.
     bci: u16,
-    is_native: bool,
+}
+
+impl StackElement {
+    /// Of `frame`, at the instruction it is at: the one that called the method of the frame
+    /// above it, or that threw.
+    fn of(frame: &StackFrame) -> Self {
+        // The pc of the call (`ex_pc`): the live `pc` of a frame that called has already moved
+        // past the call, and would give the line after it.
+        let line_number =
+            StackFramesUtil::extract_line_number(frame.line_numbers(), frame.ex_pc());
+        Self::new(frame.method(), line_number, frame.bci() as u16)
+    }
+
+    /// Whether the frame is one of a native method.
+    pub fn is_native(&self) -> bool {
+        self.method.is_native()
+    }
 }
 
 impl StackFramesUtil {
@@ -164,84 +184,79 @@ impl StackFramesUtil {
         Ok(loader_ref == 0 || HEAP.get_instance_name(loader_ref)? == PLATFORM_CLASS_LOADER)
     }
 
-    /// Whether a stack trace leaves the frames of `method`, a method of `klass`, out, as
-    /// HotSpot's `Method::is_hidden` decides: every method of a hidden class, and a method of
-    /// the JDK that has the annotation `@Hidden`. HotSpot ignores the annotation on a class of
-    /// any loader but the bootstrap and the platform one.
+    /// Whether a stack trace leaves the frames of `method` out, as HotSpot's
+    /// `Method::is_hidden` decides: every method of a hidden class, and a method of the JDK
+    /// that has the annotation `@Hidden`. HotSpot ignores the annotation on a class of any
+    /// loader but the bootstrap and the platform one.
     ///
-    /// It is found the first time a stack trace comes by the method, and kept with it.
-    fn is_out_of_stack_traces(klass: &JavaClass, method: &JavaMethod) -> Result<bool> {
-        method.is_out_of_stack_traces(|| {
-            Ok(klass.is_hidden()
-                || (method.has_annotation(HIDDEN)
-                    && Self::is_privileged(klass.this_class_name())?))
+    /// It is found by the names of the class and of the method the first time a stack trace
+    /// comes by a frame of the method, and kept with what the frames of the method have of it.
+    fn is_out_of_stack_traces(method: &FrameMethod) -> Result<bool> {
+        method.is_out_of_stack_traces(|class_name, method_name| {
+            let klass = CLASSES.get(class_name)?;
+            if klass.is_hidden() {
+                return Ok(true);
+            }
+            let method = klass.get_method(method_name)?;
+            Ok(method.has_annotation(HIDDEN) && Self::is_privileged(class_name)?)
         })
     }
 
-    /// The stack trace of the throwable of class `throwable_name` being filled in on the current
-    /// thread: its newest `max_stack_size` frames, newest first, as HotSpot's
+    /// The stack trace of the throwable `throwable_ref` being filled in on the current thread:
+    /// its newest `max_stack_size` frames, newest first, as HotSpot's
     /// `java_lang_Throwable::fill_in_stack_trace` walks them, from the top and only as far as it
-    /// takes. That skips the `fillInStackTrace` frames on top, of `Throwable` or of an override,
-    /// then the constructors of the throwable below them, its own and its superclasses', so that
-    /// the trace starts where it was thrown or had its stack trace filled in. Of the frames
-    /// below, those that [a stack trace leaves out](Self::is_out_of_stack_traces) are not in it.
+    /// takes. That skips the `fillInStackTrace` frames on top, then the constructors of the
+    /// throwable below them, its own and those of the classes above it, so that the trace
+    /// starts where it was thrown or had its stack trace filled in. Of the frames below, those
+    /// that [a stack trace leaves out](Self::is_out_of_stack_traces) are not in it.
+    ///
+    /// A frame gives what the trace keeps of it by itself: nothing is looked up by a name for
+    /// a method that a stack trace came by before.
     pub fn collect_stack_trace(
-        throwable_name: &str,
+        throwable_ref: i32,
         max_stack_size: usize,
     ) -> Result<Vec<StackElement>> {
-        // Looked up before the stack is borrowed, which must not see classes loaded.
-        let throwable_classes = Self::class_and_superclasses(throwable_name)?;
-        let is_throwables = |frame: &StackFrame, method: &str| {
-            frame.method_name().split(':').next() == Some(method)
-                && throwable_classes
-                    .iter()
-                    .any(|class| class == frame.current_class_name())
+        let is_of_the_throwable = |class_name: &str| {
+            let is_one = HEAP.inspect(throwable_ref, |object| match object {
+                HeapValue::Object(throwable) => throwable.is_instance_of(class_name),
+                HeapValue::Arr(_) => false,
+            });
+            is_one.unwrap_or(false)
         };
 
         JavaThread::with_frames(|frames| {
             let mut stack_trace = Vec::new();
-            for frame in frames
-                .skip_while(|frame| is_throwables(frame, "fillInStackTrace"))
-                .skip_while(|frame| is_throwables(frame, "<init>"))
-            {
+            let mut filling_in = true;
+            let mut constructing = true;
+            for frame in frames {
                 if stack_trace.len() >= max_stack_size {
                     break;
                 }
-                let klass = CLASSES.get(frame.current_class_name())?;
-                let method_name = frame.method_name();
-                let method = klass.get_method(method_name)?;
-                if Self::is_out_of_stack_traces(&klass, &method)? {
+                let method = frame.method();
+                // only of a class of the throwable: a method of any other class that has one
+                // of these names is in the trace
+                if filling_in {
+                    if method.is_named(FILL_IN_STACK_TRACE)
+                        && is_of_the_throwable(method.class_name())
+                    {
+                        continue;
+                    }
+                    filling_in = false;
+                }
+                if constructing {
+                    if method.is_named(CONSTRUCTOR) && is_of_the_throwable(method.class_name()) {
+                        continue;
+                    }
+                    constructing = false;
+                }
+                if Self::is_out_of_stack_traces(method)? {
                     continue;
                 }
-                let method_raw = Arc::as_ptr(&method) as i64;
-
-                let pc = frame.ex_pc();
-                let line_numbers = frame.line_numbers();
-                let instruction_line_num = Self::extract_line_number(line_numbers, pc);
-
-                let class_ref = klass.mirror_clazz_ref()?;
-                let native = method.is_native();
-
-                stack_trace.push(StackElement::new(
-                    class_ref,
-                    method_raw,
-                    instruction_line_num,
-                    frame.bci() as u16,
-                    native,
-                ));
+                stack_trace.push(StackElement::of(frame));
             }
 
             Ok::<_, Error>(stack_trace)
         })?
-    }
-
-    /// `class_name` and the names of its superclasses.
-    fn class_and_superclasses(class_name: &str) -> Result<Vec<String>> {
-        let mut classes = vec![class_name.to_string()];
-        while let Some(parent) = CLASSES.get(&classes[classes.len() - 1])?.parent() {
-            classes.push(parent.clone());
-        }
-        Ok(classes)
     }
 
     /// Collects the calling thread's full stack, newest frame first (index 0 = the currently
@@ -257,24 +272,10 @@ impl StackFramesUtil {
                 if elements.len() >= max_stack_size {
                     break;
                 }
-                let klass = CLASSES.get(frame.current_class_name())?;
-                let method = klass.get_method(frame.method_name())?;
-                if Self::is_out_of_stack_traces(&klass, &method)? {
+                if Self::is_out_of_stack_traces(frame.method())? {
                     continue;
                 }
-                let method_raw = Arc::as_ptr(&method) as i64;
-                // Use the call-site PC (`ex_pc`), like `collect_stack_trace`: for a caller frame the
-                // live `pc` has already advanced past the invoke, so it would report the line after
-                // the call rather than the call site.
-                let line = Self::extract_line_number(frame.line_numbers(), frame.ex_pc());
-                let class_ref = klass.mirror_clazz_ref()?;
-                elements.push(StackElement::new(
-                    class_ref,
-                    method_raw,
-                    line,
-                    frame.bci() as u16,
-                    method.is_native(),
-                ));
+                elements.push(StackElement::of(frame));
             }
             Ok::<_, Error>(elements)
         })?
@@ -294,6 +295,7 @@ impl StackFramesUtil {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::Arc;
 
     const CLASS_REF: i32 = 41;
 

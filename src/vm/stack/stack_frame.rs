@@ -19,6 +19,7 @@ use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tracing::trace;
 
@@ -49,7 +50,19 @@ pub(crate) struct FrameMethod {
     /// What a walk of the stack for the caller of a method goes by, of this method: found the
     /// first time such a walk comes by a frame of it.
     seen_by_a_caller_walk: OnceCell<SeenByACallerWalk>,
+    /// Whether the method is a native one, which has no code.
+    native: bool,
+    /// Whether a stack trace leaves the frames of the method out: [`NOT_ASKED`] until the
+    /// first stack trace comes by one of them, then [`SHOWN`] or [`LEFT_OUT`].
+    in_stack_traces: AtomicU8,
 }
+
+/// No stack trace came by a frame of the method yet.
+const NOT_ASKED: u8 = 0;
+/// A stack trace has the frames of the method.
+const SHOWN: u8 = 1;
+/// A stack trace leaves the frames of the method out.
+const LEFT_OUT: u8 = 2;
 
 impl FrameMethod {
     pub fn new(
@@ -73,13 +86,15 @@ impl FrameMethod {
             object_constructor: false,
             refs: None,
             seen_by_a_caller_walk: OnceCell::new(),
+            native: false,
+            in_stack_traces: AtomicU8::new(NOT_ASKED),
         }
     }
 
     /// Of a native method, which has no bytecode, line numbers or exception handlers: those are
     /// left empty. Its frames have its arguments for locals, and run no instructions.
     pub fn native(method_name: Arc<String>, class_name: Arc<String>) -> Self {
-        Self::new(
+        let mut method = Self::new(
             method_name,
             class_name,
             0,
@@ -87,7 +102,9 @@ impl FrameMethod {
             Arc::new(Vec::new()),
             Arc::new(BTreeMap::new()),
             Arc::new(ExceptionTable::new(Vec::new())),
-        )
+        );
+        method.native = true;
+        method
     }
 
     /// The same, with its frames looking the fields their instructions mean and the methods
@@ -127,6 +144,49 @@ impl FrameMethod {
         self.seen_by_a_caller_walk
             .get_or_try_init(|| found(&self.class_name, &self.method_name))
             .copied()
+    }
+
+    /// The name of the class of the method.
+    pub(crate) fn class_name(&self) -> &str {
+        &self.class_name
+    }
+
+    /// The name of the method with its descriptor: `main:([Ljava/lang/String;)V`.
+    pub(crate) fn method_name(&self) -> &str {
+        &self.method_name
+    }
+
+    /// Whether the method is the one of the name `name`, whatever its descriptor.
+    pub(crate) fn is_named(&self, name: &str) -> bool {
+        self.method_name
+            .strip_prefix(name)
+            .is_some_and(|descriptor| descriptor.starts_with(':'))
+    }
+
+    /// Whether the method is a native one.
+    pub(crate) fn is_native(&self) -> bool {
+        self.native
+    }
+
+    /// Whether a stack trace leaves the frames of this method out. `left_out` tells it, by the
+    /// names of the class and of the method, the first time a stack trace comes by a frame of
+    /// the method. It is kept for every stack trace after: the answer is of the method, and
+    /// nothing changes it. If `left_out` cannot tell, it is asked again the next time.
+    pub(crate) fn is_out_of_stack_traces(
+        &self,
+        left_out: impl FnOnce(&str, &str) -> Result<bool>,
+    ) -> Result<bool> {
+        match self.in_stack_traces.load(Ordering::Relaxed) {
+            SHOWN => Ok(false),
+            LEFT_OUT => Ok(true),
+            _ => {
+                let out = left_out(&self.class_name, &self.method_name)?;
+                // two threads that ask at once are told the same
+                self.in_stack_traces
+                    .store(if out { LEFT_OUT } else { SHOWN }, Ordering::Relaxed);
+                Ok(out)
+            }
+        }
     }
 }
 
@@ -1496,5 +1556,88 @@ mod exception_table_tests {
             Some(65_000)
         );
         assert_eq!(handler(&table, IO, 40_005, &[], &asked), Some(u16::MAX));
+    }
+}
+
+#[cfg(test)]
+mod frame_method_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn method(class_name: &str, method_name: &str) -> FrameMethod {
+        FrameMethod::new(
+            Arc::new(method_name.to_string()),
+            Arc::new(class_name.to_string()),
+            1,
+            1,
+            Arc::new(vec![0xb1]),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        )
+    }
+
+    #[test]
+    fn should_ask_once_whether_stack_traces_leave_the_method_out() {
+        let left_out = method("Shape", "area:()V");
+        let asked = Cell::new(0);
+        let told = |answer: bool| {
+            asked.set(asked.get() + 1);
+            Ok(answer)
+        };
+
+        let first = left_out.is_out_of_stack_traces(|class_name, method_name| {
+            assert_eq!((class_name, method_name), ("Shape", "area:()V"));
+            told(true)
+        });
+        assert!(first.unwrap());
+        // kept: nobody is asked again, whatever the answer would be now
+        assert!(left_out.is_out_of_stack_traces(|_, _| told(false)).unwrap());
+        let again =
+            left_out.is_out_of_stack_traces(|_, _| Err(Error::new_execution("asked again")));
+        assert!(again.unwrap());
+        assert_eq!(asked.get(), 1);
+
+        let shown = method("Shape", "area:()V");
+        assert!(!shown.is_out_of_stack_traces(|_, _| Ok(false)).unwrap());
+        assert!(!shown.is_out_of_stack_traces(|_, _| Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn should_ask_again_when_nobody_could_tell() {
+        let method = method("Shape", "area:()V");
+        let failed = method.is_out_of_stack_traces(|_, _| Err(Error::new_execution("no class")));
+        assert!(failed.is_err());
+        assert!(method.is_out_of_stack_traces(|_, _| Ok(true)).unwrap());
+    }
+
+    #[test]
+    fn should_tell_a_method_by_its_name_whatever_its_descriptor() {
+        let filling = method(
+            "java/lang/Throwable",
+            "fillInStackTrace:(I)Ljava/lang/Throwable;",
+        );
+        assert!(filling.is_named("fillInStackTrace"));
+        assert!(method("Shape", "<init>:()V").is_named("<init>"));
+        assert!(method("Shape", "<init>:(Ljava/lang/String;)V").is_named("<init>"));
+        // a name that only starts like it, or that it starts
+        assert!(!method("Shape", "fillInStackTraces:()V").is_named("fillInStackTrace"));
+        assert!(!method("Shape", "fillIn:()V").is_named("fillInStackTrace"));
+        assert!(!method("Shape", "<clinit>:()V").is_named("<init>"));
+        assert_eq!(filling.class_name(), "java/lang/Throwable");
+        assert_eq!(
+            filling.method_name(),
+            "fillInStackTrace:(I)Ljava/lang/Throwable;"
+        );
+    }
+
+    #[test]
+    fn should_tell_a_native_method_from_one_with_code() {
+        assert!(!method("Shape", "area:()V").is_native());
+        let native = FrameMethod::native(
+            Arc::new("fillInStackTrace:(I)Ljava/lang/Throwable;".to_string()),
+            Arc::new("java/lang/Throwable".to_string()),
+        );
+        assert!(native.is_native());
+        assert!(native.is_named("fillInStackTrace"));
     }
 }

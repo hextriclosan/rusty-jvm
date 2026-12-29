@@ -6,8 +6,8 @@
 //! [`get_extended_npe_message`] (the native backing `getExtendedNPEMessage()`), which reconstructs a
 //! description of *what* was null from the faulting bytecode.
 //!
-//! The throwable's backtrace records, for its top frame, the method (as a raw [`JavaMethod`]
-//! pointer) and the bytecode index of the faulting instruction (see
+//! The throwable's backtrace records, for its top frame, the method and the bytecode index of
+//! the faulting instruction (see
 //! [`build_backtrace`](crate::vm::system_native::throwable::build_backtrace)). From those we decode
 //! the failing opcode to produce the *failed action* (`Cannot invoke ...`, `Cannot read field ...`, ...)
 //! and, via a linear operand-stack simulation, the *null cause* (`... because "s" is null`).
@@ -22,11 +22,9 @@ use crate::vm::error::Result;
 use crate::vm::execution_engine::bytecode::{instruction_length, pad, read_i16, read_i32};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
-use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::vec_to_i64;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::system_native::throwable::NATIVE_METHOD;
+use crate::vm::system_native::throwable;
 use jclassmodel::constant_pool::ConstantPoolLookup;
 use std::collections::BTreeSet;
 
@@ -44,38 +42,26 @@ pub(crate) fn get_extended_npe_message(this: i32) -> Result<i32> {
     }
 }
 
-/// Reads the throwable's backtrace, resolves its top frame's method + bci, and builds the message.
+/// Reads the throwable's backtrace, finds the method and the bci of its top frame, and builds
+/// the message.
 fn build_message_from_throwable(this: i32) -> Option<String> {
-    let instance_name = HEAP.get_instance_name(this).ok()?;
-    let backtrace_ref = *HEAP
-        .get_object_field_value(this, &instance_name, "backtrace")
-        .ok()?
-        .first()?;
-    if backtrace_ref == 0 {
-        return None;
-    }
-
-    let method_array_ref = *HEAP.get_array_value(backtrace_ref, 1).ok()?.first()?;
-    let tag_array_ref = *HEAP.get_array_value(backtrace_ref, 3).ok()?.first()?;
-    let bci_array_ref = *HEAP.get_array_value(backtrace_ref, 4).ok()?.first()?;
-
-    if HEAP.get_array_len(method_array_ref).ok()? < 1 {
+    let backtrace_ref = throwable::backtrace_of(this).ok()?;
+    if backtrace_ref == 0 || throwable::depth_of(backtrace_ref).ok()? < 1 {
         return None;
     }
 
     // Frame 0 is the frame that raised the NPE (the throwable's own constructor frames are excluded
     // when the backtrace is collected).
-    if *HEAP.get_array_value(tag_array_ref, 0).ok()?.first()? == NATIVE_METHOD {
+    let frame = throwable::frame_of(backtrace_ref, 0).ok()?;
+    if frame.is_native() {
         return None;
     }
-    let method_ptr = vec_to_i64(&HEAP.get_array_value(method_array_ref, 0).ok()?);
-    let bci = *HEAP.get_array_value(bci_array_ref, 0).ok()?.first()? as usize;
+    // A backtrace has of the method what its frames have. The message is made of more: the
+    // code of the method with its constants and the names of its locals, found by its name.
+    let klass = CLASSES.get(frame.method().class_name()).ok()?;
+    let method = klass.get_method(frame.method().method_name()).ok()?;
 
-    // SAFETY: the pointer was recorded in the backtrace as `Arc::as_ptr(&JavaMethod)` while the
-    // method's class was loaded; loaded classes live for the lifetime of the VM, so it stays valid.
-    let method = unsafe { &*(method_ptr as *const JavaMethod) };
-
-    build_message(method, bci)
+    build_message(&method, usize::from(frame.bci()))
 }
 
 /// Builds the helpful message for the given faulting method/bci, or `None` when it cannot.

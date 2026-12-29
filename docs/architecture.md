@@ -822,19 +822,33 @@ See [threading.md](threading.md) for the full design.
 ## 8. Stack Traces
 
 A `Throwable` records where it was made. The record is a backtrace, which is cheap to make:
-it has the class, the method and the line of each frame. The JDK asks for
-`StackTraceElement` objects only when a program looks at the trace.
+it has of each frame only what the frame gives by itself. The JDK asks for
+`StackTraceElement` objects only when a program looks at the trace, and most exceptions are
+caught and never looked at.
 
 ```mermaid
 flowchart LR
-    T["a Throwable is made:<br/>fillInStackTrace"] --> B["the backtrace:<br/>the class, the method<br/>and the line of each frame"]
+    T["a Throwable is made:<br/>fillInStackTrace"] --> B["the backtrace: one array of longs,<br/>two for each frame"]
     G["Thread.getStackTrace"] -- "its own frames, or those<br/>of another thread<br/>at a safepoint" --> B
     B -- "getStackTrace,<br/>printStackTrace:<br/>initStackTraceElements" --> E["StackTraceElement<br/>objects"]
 ```
 
-The backtrace of a `Throwable` starts at the frame that made it: the frames of
-`fillInStackTrace` and of the constructors of the throwable are left out
-(`StackFramesUtil::collect_stack_trace`). It has the newest 32 frames at most.
+The backtrace is the object that `Throwable.backtrace` refers to. The class library hands it
+back to the VM and reads nothing of it, so it is the VM's own: one array of longs with no
+reference in it (`build_backtrace` in `system_native/throwable.rs`).
+
+| For each frame | What it is |
+|---|---|
+| the first long | where the `FrameMethod` of the frame is: what every frame of the method has of it (§5.3), which is there for as long as the VM runs |
+| the second long | the line of the instruction the frame was at, and above it the index of that instruction in the code, which the message of a `NullPointerException` is made by |
+
+So a frame is recorded by three reads and two writes, and nothing is looked up by a name.
+
+The backtrace of a `Throwable` starts at the frame that made it. The frames on top that are
+of a class of the throwable are left out: first those of `fillInStackTrace`, then those of
+the constructors (`StackFramesUtil::collect_stack_trace`). A method of another class with
+one of those names is in the trace. A backtrace has the newest 1,024 frames at most, as the
+reference JVM has.
 
 A backtrace has the frames of the code that a programmer wrote. Some frames are left out of
 it, as the reference JVM leaves them out, whether the trace is of a `Throwable` or of a
@@ -855,8 +869,8 @@ So the body of a lambda is right below the method that called the lambda:
 `ClassLoader.defineClass0` marks a class as hidden when the JDK asks for a hidden one
 (`JavaClass::is_hidden`). It also gives each class it defines the module of the class that it
 is defined for, as the two are in one package. Whether a method is left out is found the
-first time a stack trace comes by a frame of it, and is kept with the method
-(`StackFramesUtil::is_out_of_stack_traces`).
+first time a stack trace comes by a frame of it, and is kept with what the frames have of
+the method (`FrameMethod::is_out_of_stack_traces`).
 
 The JDK goes by this itself. When a method called by reflection gets a wrong argument, a
 conversion inside the JDK fails. The JDK reads the stack trace of that failure, and its
@@ -864,13 +878,13 @@ modules, to tell a refused argument from a failure of the method: it throws an
 `IllegalArgumentException` for the first.
 
 `initStackTraceElements` (`system_native/stack_trace_element.rs`) fills an element for each
-frame of the backtrace:
+frame of the backtrace. Here the names are read, and the class is found by its name:
 
 | An element has | From |
 |---|---|
-| the class and its name | the mirror of the class, kept in the backtrace |
-| the name of the method | the method, kept in the backtrace |
-| the file and the line | the `SourceFile` of the class and the line table of the method; a native method has the mark of one in place of a line |
+| the class and its name | the class of the name that the `FrameMethod` has, and its mirror |
+| the name of the method | the name that the `FrameMethod` has |
+| the file and the line | the `SourceFile` of the class, and the line kept in the backtrace; a native method has the mark of one in place of a line |
 | the name of the class loader | the `name` of the loader of the class: null for the bootstrap loader |
 | the name of the module | the `name` of the module of the class: null for an unnamed module |
 | the version of the module | the version that the JDK gave when it defined the module (`Module.defineModule0`), kept by the reference to the module (`Modules::version_of`) |
@@ -887,7 +901,6 @@ a class loader of the JDK and the version of a module of the JDK:
 
 ## 9. What is not there yet
 
-- **A stack trace has 32 frames at most.** The reference JVM keeps 1,024.
 - **`Class.isHidden()` is false for a hidden class.**
 - **A call by reflection before `java.lang.invoke` is in use shows the native in a stack
   trace:** `DirectMethodHandleAccessor$NativeAccessor.invoke0` and `invoke`. The reference
