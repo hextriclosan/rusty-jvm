@@ -448,17 +448,7 @@ fn should_run_constants_locals_and_the_stack_in_machine_code() {
     ];
     let compiled = compiled_of_the_class(&before_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
-    for (method, in_machine_code, by_the_handler) in methods {
-        let (_, of_the_method) = compiled
-            .iter()
-            .find(|(name, _)| *name == method)
-            .unwrap_or_else(|| panic!("{method} is not compiled"));
-        assert_eq!(
-            (of_the_method.in_machine_code, of_the_method.by_the_handler),
-            (in_machine_code, by_the_handler),
-            "{method}"
-        );
-    }
+    assert_made(&compiled, &methods);
     // and the constructor of the fixture, which no line above is of
     assert_eq!(
         compiled.len(),
@@ -471,6 +461,94 @@ fn should_run_constants_locals_and_the_stack_in_machine_code() {
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     assert_compiled(&compiled, &["counted()I"]);
+}
+
+/// Asserts what `compiled` has of each method of `methods`. A method is told with two numbers,
+/// as `javap -c` shows them: its instructions of the groups that the test is about, and its
+/// other instructions. The first are all in machine code. Of the others some may be as well: a
+/// step of the compiler that came later has machine code for more groups. So the method has
+/// that many instructions in machine code at the least, and that many instructions in all.
+#[cfg(feature = "jit")]
+fn assert_made(compiled: &[(&str, Compiled)], methods: &[(&str, usize, usize)]) {
+    for (method, of_the_groups, others) in methods {
+        let (_, made) = compiled
+            .iter()
+            .find(|(name, _)| name == method)
+            .unwrap_or_else(|| panic!("{method} is not compiled"));
+        assert!(
+            made.in_machine_code >= *of_the_groups,
+            "{method}: {} in machine code, and {of_the_groups} of its groups",
+            made.in_machine_code
+        );
+        assert_eq!(
+            made.in_machine_code + made.by_a_function + made.by_the_handler,
+            of_the_groups + others,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_do_the_arithmetic_of_int_and_long_in_machine_code() {
+    // The compiler has machine code for the arithmetic of `int` and `long`. The fixture has
+    // sums, differences and products that wrap, quotients and remainders of the least number
+    // by -1, shifts by more than the bits of the number, the instructions of bits, and a sum
+    // in a loop. A division by zero is thrown by the interpreter: the code leaves at the
+    // instruction with the frame as it was before, so the exception has its message, the
+    // frame its locals, and the stack trace the line of the division. The three ways write
+    // what the reference JVM writes, and the log tells of each method how many of its
+    // instructions are in machine code.
+    const CLASS: &str = "samples.jit.IntAndLongArithmeticExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "sums: -2147483648 -2147483646 9223372036854775807 9223372036854775807",
+            "products: -2147479015 -9223372036709301616",
+            "quotients: -2147483648 0 -9223372036854775808 0; -3 -1 -3 1",
+            "shifts: 2 0 0 2 0 0; -64 -4 1073741820 -64 -4 4611686018427387900",
+            "bits: 3120 16380 13260 1080880403494997760 -67555025218437361 -1148435428713435121",
+            "signs: -2147483648 -9223372036854775808; -5 6",
+            "a sum of squares in a loop: 333833500",
+            "a division by zero: / by zero, and by five: quotient 2",
+            "a remainder of a long by zero: / by zero with 10 and 0, and by three: remainder 1",
+            "where a division by zero is thrown: divide at line 82, called by whereItIsThrown at line 107",
+        ],
+    );
+
+    // Of each method: the instructions that are machine code, which are its constants, its
+    // loads and stores, and all of its arithmetic, and the others, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 20, 65),
+        ("sums(IIJJ)Ljava/lang/String;", 20, 2),
+        ("products(IJ)Ljava/lang/String;", 10, 2),
+        ("quotients(IIJJ)Ljava/lang/String;", 20, 2),
+        ("shifts(IIJI)Ljava/lang/String;", 30, 2),
+        ("bits(IIJJ)Ljava/lang/String;", 30, 2),
+        ("signs(IJ)Ljava/lang/String;", 8, 2),
+        ("sumOfSquares(I)J", 13, 6),
+        ("divide(II)I", 5, 1),
+        ("byZero(II)Ljava/lang/String;", 4, 5),
+        ("longRemainderByZero(JJ)Ljava/lang/String;", 11, 5),
+        ("whereItIsThrown()Ljava/lang/String;", 13, 13),
+    ];
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &methods);
+    assert_eq!(compiled.len(), methods.len(), "{:?}", names_of(&compiled));
+
+    // With a threshold of 2 the methods that are called twice are compiled the same. The
+    // method that divides has run interpreted before it is compiled.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(
+        &compiled,
+        &[
+            ("quotients(IIJJ)Ljava/lang/String;", 20, 2),
+            ("divide(II)I", 5, 1),
+            ("sumOfSquares(I)J", 13, 6),
+        ],
+    );
 }
 
 #[test]

@@ -225,6 +225,23 @@ pub(super) extern "C" fn step(context: *mut c_void, pc: u64, depth: u64, next_pc
         .map_or(LEFT, |number| number as i64)
 }
 
+/// Writes back where the frame is, for compiled code that leaves at an instruction it cannot
+/// do: one whose check failed, as a division by zero. The instruction is the one at `pc`, and
+/// the operand stack is `depth` slots deep before it. The frame is then as the interpreter has
+/// it before that instruction, and the interpreter does the instruction, and throws what it
+/// throws.
+///
+/// The note of a way in is taken off the frame: the loop is to interpret this instruction,
+/// and not to enter the code at it again.
+pub(super) extern "C" fn leaves_at(context: *mut c_void, pc: u64, depth: u64) {
+    // SAFETY: as in `step`.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    context.write_back(pc, depth);
+    if let Some(frame) = context.frames.last_mut() {
+        frame.take_way_in();
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Where [`step_up_to`] stops the code, for the unit test that this thread runs.

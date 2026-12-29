@@ -337,9 +337,11 @@ A frame notes by itself when it is at a way in: when it starts, when a call retu
 when it caught an exception, and, with the compiler on, when a branch of it went backward.
 The loop asks for the code of a method only there.
 
-The code does by itself the instructions that only move values between the slots of the
-frame: the constants, the loads and the stores of a local, and the instructions of the
-operand stack. It reads and writes the slots where they lie. Every other instruction it does
+The code does by itself the instructions that work on the slots of the frame alone: the
+constants, the loads and the stores of a local, the instructions of the operand stack, and
+the arithmetic of `int` and `long`. It reads and writes the slots where they lie. Where an
+instruction has a check that fails, as a division by zero, the code leaves with the frame as
+it was before the instruction, and the interpreter does the instruction and throws. Every other instruction it does
 by the same `Run::step`, so a poll, an exception and a stack trace are what they are in the
 interpreter. While the code runs its own instructions, the frame does not have its pc and
 the depth of its operand stack: the code knows both for every instruction, and hands them
