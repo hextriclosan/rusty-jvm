@@ -15,7 +15,8 @@
 //! ```
 //!
 //! An instruction of one of the groups that have a file here is machine code: it reads and
-//! writes the slots of the frame where they lie, and calls nothing. Every other instruction is
+//! writes the slots of the frame where they lie, and calls nothing. A few call a small
+//! function of the VM that is no handler, as `frem` does for its remainder. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -44,7 +45,7 @@ use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
-use super::runtime::{leaves_at, overfull_flag, poll, step, Entry, GOES_ON, LEFT, ON};
+use super::runtime::{drem, frem, leaves_at, overfull_flag, poll, step, Entry, GOES_ON, LEFT, ON};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
@@ -107,6 +108,11 @@ struct Code<'a, 'b> {
     polls: Vec<(Block, usize)>,
     /// The code of the method.
     bytecode: &'a [u8],
+    /// `runtime::frem` and `runtime::drem`, as the code calls them.
+    remainders: [(SigRef, usize); 2],
+    /// Whether the instruction that is written calls a function of the VM that is no
+    /// handler: the log counts it apart from those that call nothing.
+    calls_a_function: bool,
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -317,6 +323,38 @@ impl Code<'_, '_> {
         }
     }
 
+    /// Writes the `float` `value` to the slot `slot`.
+    fn put_float(&mut self, slot: usize, value: Value) {
+        let bits = self
+            .builder
+            .ins()
+            .bitcast(types::I32, MemFlagsData::new(), value);
+        self.put_value(slot, bits);
+    }
+
+    /// Writes the `double` `value` to the slot `slot` and the one after it.
+    fn put_double(&mut self, slot: usize, value: Value) {
+        let bits = self
+            .builder
+            .ins()
+            .bitcast(types::I64, MemFlagsData::new(), value);
+        self.put_long(slot, bits);
+    }
+
+    /// The remainder of `a` by `b`, two numbers of `float`, or of `double` if `double` is
+    /// set: a call of the function of the VM that has it, as the machine has no instruction
+    /// for it.
+    fn remainder(&mut self, double: bool, a: Value, b: Value) -> Value {
+        let (signature, address) = self.remainders[usize::from(double)];
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &[a, b]);
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -411,6 +449,18 @@ pub(in crate::vm::jit) fn translate_to_call(
         }
         poll_signature.returns.push(AbiParam::new(types::I64));
         let poll_signature = builder.import_signature(poll_signature);
+        // the remainder of two numbers of `float`, and of two of `double`
+        let remainders = [
+            (types::F32, frem as *const () as usize),
+            (types::F64, drem as *const () as usize),
+        ]
+        .map(|(of, address)| {
+            let mut signature = Signature::new(call_conv);
+            signature.params.push(AbiParam::new(of));
+            signature.params.push(AbiParam::new(of));
+            signature.returns.push(AbiParam::new(of));
+            (builder.import_signature(signature), address)
+        });
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -452,6 +502,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_blocks,
             polls: Vec::new(),
             bytecode: code,
+            remainders,
+            calls_a_function: false,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {
@@ -481,7 +533,10 @@ pub(in crate::vm::jit) fn translate_to_call(
                 let flow =
                     in_machine_code(&mut code_of_the_method, op, operands, pc, depth, otherwise);
                 if let Some(flow) = flow {
-                    made.in_machine_code += 1;
+                    match std::mem::take(&mut code_of_the_method.calls_a_function) {
+                        true => made.by_a_function += 1,
+                        false => made.in_machine_code += 1,
+                    }
                     goes_on_here = flow == Flow::On;
                     pc = next;
                     if flow == Flow::Ended && pc < block.end {
