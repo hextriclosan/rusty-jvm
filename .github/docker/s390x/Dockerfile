@@ -30,13 +30,19 @@ RUN set -eux; \
 
 # ── Rust stable (x86_64) + s390x cross-compilation target ─────────────────────
 ARG RUST_VERSION="stable"
+# The toolchain is the stable one of the day this layer is built, and the layer is kept from
+# one build of the image to the next for as long as nothing of it changes. So the image has to
+# be told when the VM needs a newer Rust: set this to the `rust-version` of Cargo.toml, and
+# the layer is built again, with the stable toolchain of that day.
+ARG RUST_AT_LEAST="1.98"
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --no-modify-path \
             --default-toolchain "${RUST_VERSION}" \
             --target s390x-unknown-linux-gnu \
             --profile minimal \
-    && /root/.cargo/bin/rustup show
+    && /root/.cargo/bin/rustup show \
+    && echo "The VM needs Rust ${RUST_AT_LEAST} or newer"
 
 ENV PATH="/root/.cargo/bin:${PATH}"
 # Tell Cargo to use the s390x cross-linker when targeting s390x
