@@ -750,6 +750,55 @@ negative_destPosPlusLengthTooBig: java.lang.ArrayIndexOutOfBoundsException: arra
 }
 
 #[test]
+fn should_call_a_handle_by_the_types_of_the_place_that_calls_it() {
+    // MethodHandle.invoke goes as invokeExact does where the call is written with the types of
+    // the handle, and by handle.asType(the types of the call) where it is not. The fixture
+    // has calls that box and unbox, that widen a primitive, that cast an object as the call
+    // goes, that drop a result or have one where the method has none, and that collect their
+    // last arguments for a method with a variable number of them; one place that calls
+    // handles of five types; calls that cannot be converted, each refused with the message
+    // of the reference JVM; invokeWithArguments, which converts in the same way; and
+    // invokeExact with other types than the handle has, which is refused with both types told.
+    assert_success(
+        "samples.methodhandles.invoke.MethodHandleInvokeExample",
+        r#"exact: 42, hello there, 5
+boxes: 8 10 Integer 12 Integer 8
+  into an Object: Integer 7, Long 8, Character c, Float 1.5, Boolean true, String text, null
+wider: 7 98 30 4.5 4.611686018427388E18 0.25
+cast: hello cast, hello cast
+  an Integer for a String: ClassCastException
+  null for an int: NullPointerException
+results: 100 14.0 null 0 third
+collected: [a-b-c] [] [one] [1, 2.5, c, null, true]
+  an array: [x|y] [single] [p|q] [r]
+  of ints: 0 1 3 5 4
+  Arrays.asList: [] [one] [1, 2, 3] true
+  of a fixed number: [m/n] false
+  three for two: cannot convert MethodHandle(String,Object[])String to (String,String,String)String
+one place: Integer 10; 20; 5.0; [10]; 1; Integer 11; 22; 5.5; [11]; 1;
+refused, two for one: cannot convert MethodHandle(int)int to (int,int)Object
+refused, none for one: cannot convert MethodHandle(int)int to ()Object
+refused, a long for an int: cannot convert MethodHandle(int)int to (long)Object
+refused, an int of a long: cannot convert MethodHandle(long,long)long to (int,int)int
+refused, a String for an int: cannot convert MethodHandle(int)int to (String)Object
+refused, a String of an int: cannot convert MethodHandle(int)int to (int)String
+refused, no handle: NullPointerException
+and then: 16 18
+with arguments: 42 [u_v_3] hello list [w:x]
+exactly, a box for an int: handle's method type (int)int but found (Integer)int
+exactly, a long of an int: handle's method type (int)int but found (int)long
+exactly, an Object of an int: handle's method type (int)int but found (int)Object
+exactly, nothing of an int: handle's method type (int)int but found (int)void
+exactly, two for one: handle's method type (int)int but found (int,int)int
+exactly, three for two: handle's method type (String,Object[])String but found (String,String,String)String
+exactly, a String[] for an Object[]: handle's method type (String,Object[])String but found (String,String[])String
+exactly, one place: 42 refused 42 refused
+exactly: 10 [a-b]
+"#,
+    );
+}
+
+#[test]
 fn should_find_a_class_of_arrays_by_its_name() {
     // Class.forName takes the name of a class of arrays as Class.getName gives it: [I, [[D,
     // [Ljava.lang.String;. A class loader loads no such class: the VM makes it, once the

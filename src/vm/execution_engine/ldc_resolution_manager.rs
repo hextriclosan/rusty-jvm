@@ -6,6 +6,7 @@ use crate::vm::helper::{clazz_ref, i64_to_vec, vec_to_i64};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
+use dashmap::DashMap;
 use jclassmodel::constant_pool::ConstantPoolLookup;
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -178,6 +179,45 @@ impl LdcResolutionManager {
     }
 }
 
+/// The `MethodType` objects that the VM keeps, one for a descriptor: of the types that a place
+/// in the code calls `MethodHandle.invoke` with. Such a place compares the type of each handle
+/// it calls with its own, so its own has to be there for as long as the place is.
+///
+/// The JDK has one `MethodType` object for a type for as long as somebody holds it, and this
+/// table holds what it has for good. So a type is the type of a call if it is the same object.
+#[derive(Debug, Default)]
+pub(crate) struct MethodTypes {
+    by_descriptor: DashMap<Box<str>, i32>,
+}
+
+impl MethodTypes {
+    /// The `MethodType` of `descriptor`: the one that is kept, or else the one that the Java
+    /// code of the JDK makes for it, which is kept from then on.
+    pub(crate) fn of(&self, descriptor: &str) -> Result<i32> {
+        self.of_or(descriptor, || build_methodtype_ref(descriptor))
+    }
+
+    /// The `MethodType` that is kept for `descriptor`, or else what `make` makes, which is
+    /// kept from then on. `make` runs with no lock of the table held: it runs Java. If two
+    /// threads make one at the same moment, the first to keep its own is kept, for both.
+    fn of_or(&self, descriptor: &str, make: impl FnOnce() -> Result<i32>) -> Result<i32> {
+        if let Some(kept) = self.kept(descriptor) {
+            return Ok(kept);
+        }
+        let made = make()?;
+        Ok(*self.by_descriptor.entry(descriptor.into()).or_insert(made))
+    }
+
+    fn kept(&self, descriptor: &str) -> Option<i32> {
+        self.by_descriptor.get(descriptor).map(|kept| *kept)
+    }
+
+    /// The objects that the table keeps: roots of the collector.
+    pub(crate) fn references(&self) -> Vec<i32> {
+        self.by_descriptor.iter().map(|kept| *kept).collect()
+    }
+}
+
 /// Builds a reference to a `java.lang.invoke.MethodType` object from a method descriptor string.
 ///
 /// # Arguments
@@ -188,7 +228,6 @@ impl LdcResolutionManager {
 ///
 /// Returns a `Result<i32>` containing the reference to the created `MethodType` object,
 /// or an error if the operation fails.
-// todo: consider separate cache for method type references
 pub fn build_methodtype_ref(descriptor: &str) -> Result<i32> {
     let string_ref = StringPoolHelper::get_string(descriptor)?;
     let method_type_ref = Executor::invoke_static_method(
@@ -293,6 +332,43 @@ fn build_lookup_for_class(current_class_name: &str) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_keep_one_method_type_for_a_descriptor() {
+        let types = MethodTypes::default();
+        assert_eq!(types.of_or("(I)I", || Ok(41)).unwrap(), 41);
+        // kept: nothing is made the next time
+        let made_again = || -> Result<i32> { panic!("made again") };
+        assert_eq!(types.of_or("(I)I", made_again).unwrap(), 41);
+        assert_eq!(types.of_or("(J)I", || Ok(42)).unwrap(), 42);
+        assert_eq!(types.of_or("(I)I", || Ok(99)).unwrap(), 41);
+
+        let mut kept = types.references();
+        kept.sort_unstable();
+        assert_eq!(kept, vec![41, 42]);
+    }
+
+    #[test]
+    fn should_keep_no_method_type_that_could_not_be_made() {
+        let types = MethodTypes::default();
+        let failed = types.of_or("(X)I", || Err(Error::new_execution("no such class")));
+        assert!(failed.is_err());
+        assert!(types.references().is_empty());
+        // and makes it the next time it is asked for
+        assert_eq!(types.of_or("(X)I", || Ok(7)).unwrap(), 7);
+    }
+
+    #[test]
+    fn should_keep_the_first_of_two_method_types_made_at_the_same_moment() {
+        let types = MethodTypes::default();
+        // another thread keeps its own while this one makes one
+        let made = types.of_or("()V", || {
+            assert_eq!(types.of_or("()V", || Ok(5)).unwrap(), 5);
+            Ok(6)
+        });
+        assert_eq!(made.unwrap(), 5);
+        assert_eq!(types.references(), vec![5]);
+    }
 
     /// The distinction the old `i32` representation lost. Both are 32 bits, but one boxes as
     /// `Integer` and the other as `Float`, so collapsing them makes correct boxing impossible.

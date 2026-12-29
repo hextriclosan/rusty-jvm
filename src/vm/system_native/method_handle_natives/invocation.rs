@@ -1,7 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers::{
     set_pending_null_pointer_exception_of_no_instruction,
-    set_pending_null_pointer_exception_with_message,
+    set_pending_null_pointer_exception_with_message, set_pending_wrong_method_type_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, push_typed};
 use crate::vm::execution_engine::executor::Executor;
@@ -19,6 +19,7 @@ use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::member_name::MemberName;
 use crate::vm::system_native::method_handle_natives::method_type::MethodType;
@@ -41,6 +42,7 @@ const MUTABLE_CALL_SITE: &str = "java/lang/invoke/MutableCallSite";
 
 /// What a call through a method handle reads of the handle each time: found once, each of them.
 static MEMBER: KnownField = KnownField::new(DIRECT_METHOD_HANDLE, "member");
+static TYPE: KnownField = KnownField::new(METHOD_HANDLE, "type");
 static FORM: KnownField = KnownField::new(METHOD_HANDLE, "form");
 static VMENTRY: KnownField = KnownField::new("java/lang/invoke/LambdaForm", "vmentry");
 
@@ -97,6 +99,98 @@ impl Kind {
             _ => Kind::Other,
         }
     }
+}
+
+/// `MethodHandle.invoke`: calls the handle `handle_ref` on `method_args`, from the place in
+/// the code that `call_site` is the constant of.
+///
+/// A call that is written with the types of the handle goes as `invokeExact` does. The JDK
+/// has one `MethodType` object for a type, so the handle is of the types of the call if its
+/// type is the object that the place has for its own: that look is all that most calls pay.
+///
+/// Any other call goes by the handle that `MethodHandle.asType` makes of this one for the
+/// types of the call, which is Java code of the JDK. That handle boxes, unboxes, widens and
+/// casts the arguments and the result, and collects the last arguments for a method with a
+/// variable number of them. For a call that cannot be converted `asType` throws a
+/// `WrongMethodTypeException`. The JDK keeps the last handle that `asType` made with the
+/// handle it made it of.
+pub(crate) fn invoke_generic(
+    handle_ref: i32,
+    call_site: &MethodRef,
+    method_args: &[i32],
+) -> Result<()> {
+    let Some(type_of_the_call) = type_of_the_call(call_site)? else {
+        return invoke_exact(handle_ref, method_args);
+    };
+    if TYPE.reference(handle_ref)? == type_of_the_call {
+        return invoke_exact(handle_ref, method_args);
+    }
+
+    // The handle that is called in the place of this one is held for the thread until the
+    // instruction is done, as everything is that Java returns to the VM.
+    let converted = Executor::invoke_non_static_method(
+        METHOD_HANDLE,
+        "asType:(Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+        handle_ref,
+        &[type_of_the_call.into()],
+    )?[0];
+    invoke_exact(converted, method_args)
+}
+
+/// `MethodHandle.invokeExact`: calls the handle `handle_ref` on `method_args`, from the place
+/// in the code that `call_site` is the constant of.
+///
+/// The place has to be written with the types of the handle. A call with other types is
+/// refused with a `WrongMethodTypeException` that tells both, as the reference JVM refuses it:
+/// its arguments are not what the method of the handle takes.
+pub(crate) fn invoke_exactly(
+    handle_ref: i32,
+    call_site: &MethodRef,
+    method_args: &[i32],
+) -> Result<()> {
+    if let Some(type_of_the_call) = type_of_the_call(call_site)? {
+        let type_of_the_handle = TYPE.reference(handle_ref)?;
+        if type_of_the_handle != type_of_the_call {
+            let of_the_handle = MethodType::new(type_of_the_handle)?;
+            let of_the_handle = format!(
+                "{}{}",
+                of_the_handle.ptype_names(),
+                of_the_handle.rtype_name()
+            );
+            return set_pending_wrong_method_type_exception(&format!(
+                "handle's method type {} but found {}",
+                display_method_type(&of_the_handle.parse()?),
+                display_method_type(call_site.types_of_the_call()?),
+            ));
+        }
+    }
+    invoke_exact(handle_ref, method_args)
+}
+
+/// The `MethodType` object of the types that a call by `call_site` is written with. The Java
+/// code of the JDK makes it the first time, from the descriptor of the constant. The VM keeps
+/// it from then on, and the constant has its reference.
+///
+/// `None` where the JDK could not make it: it finds the classes of the descriptor by their
+/// names, with the class loader of the program, which does not find every class that a place
+/// in the code can name. The call then goes on with no type to compare with, as it is.
+fn type_of_the_call(call_site: &MethodRef) -> Result<Option<i32>> {
+    if let Some(kept) = call_site.type_of_the_call() {
+        return Ok(kept);
+    }
+    let (_, descriptor) = call_site.signature().split_once(':').ok_or_else(|| {
+        Error::new_execution(&format!(
+            "no descriptor in the signature {}",
+            call_site.signature()
+        ))
+    })?;
+    let made = match with_method_area(|area| area.method_types().of(descriptor)) {
+        Ok(method_type_ref) => Some(method_type_ref),
+        Err(error) if error.throwable_ref().is_some() => None,
+        Err(error) => return Err(error),
+    };
+    call_site.keep_type_of_the_call(made);
+    Ok(made)
 }
 
 pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
