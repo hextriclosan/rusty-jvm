@@ -13,7 +13,6 @@ use crate::vm::heap::object_size;
 use crate::vm::heap::table::Kept;
 use crate::vm::heap::zeroed;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
-use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use dashmap::DashMap;
 use once_cell::race::OnceRef;
@@ -22,7 +21,7 @@ use serde::{Serialize, Serializer};
 use std::alloc;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 /// An instance of a class: its fields, a word each, behind a header.
 ///
@@ -152,12 +151,11 @@ impl JavaInstance {
         mirrored.checked_sub(1).map(|id| id as usize)
     }
 
-    pub fn klass(&self) -> Result<Arc<JavaClass>> {
-        CLASSES.get_by_id(self.klass_id())
-    }
-
     pub fn instance_name(&self) -> Result<String> {
-        self.klass().map(|klass| klass.this_class_name().clone()) // fixme!!! cloning string
+        // the class is looked at where it is in the table: only its name is taken
+        CLASSES
+            .by_id(self.klass_id())
+            .map(|klass| klass.this_class_name().clone()) // fixme!!! cloning string
     }
 
     /// What the instance takes of the heap, in bytes ([`object_size`]).

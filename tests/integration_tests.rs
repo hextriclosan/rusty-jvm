@@ -282,6 +282,26 @@ Array.newInstance(int.class, 0): an array of 0
 }
 
 #[test]
+fn should_find_each_of_many_classes_by_its_objects_and_its_mirror() {
+    // Many classes at once: 800 classes of arrays, of eight types of elements and of one to a
+    // hundred dimensions, so that the VM has more than a thousand classes. Each of them is
+    // asked for by its objects and by its mirror in three rounds: the class of an array, its
+    // component down to the element, its name, its superclass, and whether an object is one of
+    // it. The classes that were there before are what they were, and a class that is loaded
+    // after them has its methods called through handles. Output matches the reference JVM.
+    assert_success(
+        "samples.classes.many.ManyClassesExample",
+        r#"classes of arrays: 800
+right in three rounds: 2400 of 2400, 188700
+the first and the last: [I String[] 147 [Lsamples.classes.many.ManyClassesExample$Shape;
+older classes: Circle<Object Ball<Circle Point<Record Color<Enum String<Object Integer<Number int[]<Object Class<Object
+instances: true true false true true true false
+a class that came late: ManyClassesExample$1Late Object 99500
+"#,
+    );
+}
+
+#[test]
 fn should_keep_the_frames_of_a_stack_trace_as_the_reference_jvm_does() {
     // The frames of a stack trace. A throwable keeps all its frames up to the newest 1,024: a
     // recursion of 0 to 1,500 calls tells. The frames on top that fill the trace in, and the

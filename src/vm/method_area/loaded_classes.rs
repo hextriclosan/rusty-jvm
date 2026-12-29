@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::undecorate;
+use crate::vm::method_area::by_id::ById;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::method_area::module_helper::BASE_MODULE;
@@ -21,7 +22,9 @@ pub(crate) static CLASSES: LazyLock<LoadedClasses> = LazyLock::new(LoadedClasses
 #[derive(Debug, Default)]
 pub(crate) struct LoadedClasses {
     loaded_classes: DashMap<String, Arc<ClassEntry>>,
-    id_index: DashMap<usize, Arc<ClassEntry>>,
+    /// The classes at the places of their ids: an id is given out for each class in turn, and
+    /// a class is asked for by its id all the time.
+    by_id: ById<Arc<JavaClass>>,
     next_id: AtomicUsize,
     /// Held by the one thread that gives a class its place in the table, see [`Self::define`].
     defining: Mutex<()>,
@@ -48,17 +51,24 @@ impl LoadedClasses {
 
     /// Every class loaded so far. None is ever unloaded.
     pub(crate) fn all(&self) -> Vec<Arc<JavaClass>> {
-        self.id_index
-            .iter()
-            .map(|entry| Arc::clone(&entry.klass))
+        // an id is taken before its class is in the table: one that is not there yet is left
+        // out
+        (0..self.next_id.load(Ordering::SeqCst))
+            .filter_map(|id| self.by_id.get(id).cloned())
             .collect()
     }
 
     /// Gets class by its internal id
     pub fn get_by_id(&self, id: usize) -> Result<Arc<JavaClass>> {
-        self.id_index
-            .get(&id)
-            .map(|entry| Arc::clone(&entry.klass))
+        self.by_id(id).cloned()
+    }
+
+    /// The class of the id `id`, where it is in the table: for a look at it that keeps nothing
+    /// of it. It is at the place of its id, which is an index away.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn by_id(&self, id: usize) -> Result<&Arc<JavaClass>> {
+        self.by_id
+            .get(id)
             .ok_or_else(|| Error::new_execution(&format!("Class with id {id} not found")))
     }
 
@@ -146,9 +156,9 @@ impl LoadedClasses {
         id: usize,
         klass: Arc<JavaClass>,
     ) {
-        let entry = Arc::new(ClassEntry::new(klass, id));
         // by its id first: whoever finds a class by its name may ask for it by its id next
-        self.id_index.insert(id, Arc::clone(&entry));
+        self.by_id.put(id, Arc::clone(&klass));
+        let entry = Arc::new(ClassEntry::new(klass, id));
         self.loaded_classes
             .insert(fully_qualified_class_name.to_string(), entry);
     }
@@ -478,6 +488,42 @@ mod tests {
         assert!(Arc::ptr_eq(&found, &klass));
         assert_eq!(found.mirror_clazz_ref().unwrap(), 41);
         assert!(Arc::ptr_eq(&table.get_by_id(found_id).unwrap(), &klass));
+    }
+
+    #[test]
+    fn should_find_a_class_by_its_id_where_it_is_in_the_table() {
+        let table = LoadedClasses::default();
+        // more classes than the first bucket of the table has places
+        let classes: Vec<_> = (0..1500)
+            .map(|number| class_of_its_own(&format!("[Lsamples/Numbered{number};")))
+            .collect();
+        for (number, klass) in classes.iter().enumerate() {
+            let (klass_id, _, _) = table
+                .define(klass, |_| klass.inject_mirror_clazz_ref(number as i32 + 1))
+                .unwrap();
+            // the ids are given out in turn
+            assert_eq!(klass_id, number);
+        }
+
+        for (klass_id, klass) in classes.iter().enumerate() {
+            // looked at where it is: the same class each time, and the one that was put in
+            let there = table.by_id(klass_id).unwrap();
+            assert!(Arc::ptr_eq(there, klass), "class {klass_id}");
+            assert!(std::ptr::eq(there, table.by_id(klass_id).unwrap()));
+            assert!(Arc::ptr_eq(&table.get_by_id(klass_id).unwrap(), klass));
+        }
+        // no class has the next id yet, nor one far from it
+        assert!(table.by_id(1500).is_err());
+        assert!(table.get_by_id(1500).is_err());
+        assert!(table.by_id(usize::MAX).is_err());
+
+        // every class, in the order of the ids
+        let all = table.all();
+        assert_eq!(all.len(), 1500);
+        assert!(all
+            .iter()
+            .zip(&classes)
+            .all(|(found, klass)| Arc::ptr_eq(found, klass)));
     }
 
     #[test]

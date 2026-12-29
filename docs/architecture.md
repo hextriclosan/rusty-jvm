@@ -45,8 +45,17 @@ graph TD
 
 ## 2. Class-Loading Pipeline
 
-Classes are loaded on first reference (lazy loading) and cached forever in `CLASSES` - a global
-`DashMap` keyed by the JVM internal class name (e.g. `java/lang/String`).
+Classes are loaded on first reference (lazy loading) and cached forever in `CLASSES`
+(`LoadedClasses` in `vm/method_area/loaded_classes.rs`). A class is found there in two ways:
+
+| By | Where | Who asks |
+|---|---|---|
+| its name, the JVM internal one (`java/lang/String`) | a `DashMap` | an instruction that names a class for the first time, and the VM where it knows a class by its name |
+| its id, a number given out to each class in turn | a table with the class at the place of its id (`ById` in `vm/method_area/by_id.rs`) | whoever has an object or a mirror: an object has the id of its class in its layout, and a mirror the id of the class it stands for |
+
+A look by an id is an index, with no hash and no lock. The table is made of buckets, each
+twice as large as the one before. A bucket is never moved, so a class is looked at where it
+is, for as long as the VM runs.
 
 ```mermaid
 sequenceDiagram
@@ -902,6 +911,10 @@ a class loader of the JDK and the version of a module of the JDK:
 ## 9. What is not there yet
 
 - **`Class.isHidden()` is false for a hidden class.**
+- **`Array.newInstance(Class, int...)` stops the VM:** the native that makes an array of many
+  dimensions by reflection is not there. `Array.newInstance(Class, int)` is.
+- **`Class.forName` finds no class of arrays by its name:** `Class.forName("[I")` throws a
+  `ClassNotFoundException`.
 - **A call by reflection before `java.lang.invoke` is in use shows the native in a stack
   trace:** `DirectMethodHandleAccessor$NativeAccessor.invoke0` and `invoke`. The reference
   JVM has `java.lang.invoke` in use from its start, and shows
