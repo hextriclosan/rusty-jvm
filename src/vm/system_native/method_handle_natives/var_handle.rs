@@ -5,23 +5,31 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{i32toi64, i64_to_vec, klass, vec_to_i64};
+use crate::vm::heap::java_instance::{Element, HeapValue};
+use crate::vm::helper::{i32toi64, i64_to_vec, vec_to_i64};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
 use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_value::StackValueKind;
+use crate::vm::system_native::method_handle_natives::member_name::MemberName;
 use crate::vm::system_native::method_handle_natives::method_type::MethodType;
-use crate::vm::system_native::method_handle_natives::resolved_method_name::ResolvedMethodName;
 use jdescriptor::{MethodDescriptor, TypeDescriptor};
 use std::sync::Arc;
 
 const VAR_HANDLE: &str = "java/lang/invoke/VarHandle";
 const VAR_FORM: &str = "java/lang/invoke/VarForm";
-const MEMBER_NAME: &str = "java/lang/invoke/MemberName";
 const LAZY_INITIALIZING_VAR_HANDLE: &str = "java/lang/invoke/LazyInitializingVarHandle";
 const OBJECT: &str = "java/lang/Object";
+
+/// The form of a handle, which names what implements each of its access modes.
+static FORM: KnownField = KnownField::new(VAR_HANDLE, "vform");
+/// Whether a handle has exact behavior.
+static EXACT: KnownField = KnownField::new(VAR_HANDLE, "exact");
+/// The table of a form: for each access mode, the member that implements it, once resolved.
+static MEMBER_NAMES: KnownField = KnownField::new(VAR_FORM, "memberName_table");
 
 /// `VarHandle.AccessType`, by ordinal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +95,7 @@ const ACCESS_MODES: [(&str, AccessType); 31] = [
 /// An exception the access raises is left pending, and nothing is returned.
 pub(crate) fn var_handle_access(
     access_mode: &str,
-    call_site: Option<&str>,
+    call_site: Option<&MethodDescriptor>,
     args: &[i32],
 ) -> Result<Vec<i32>> {
     let (&handle_ref, coordinates_and_values) = args.split_first().ok_or_else(|| {
@@ -104,16 +112,10 @@ pub(crate) fn var_handle_access(
             ))
         })?;
 
-    let call_site_type = call_site
-        .map(|descriptor| descriptor.parse::<MethodDescriptor>())
-        .transpose()?;
-
     // The type of a call to a handle with exact behavior is checked first, before the access
     // initializes a class or finds its mode unsupported, as `checkAccessModeThenIsDirect` does.
-    if let (Some(descriptor), Some(call_site_type)) = (call_site, &call_site_type) {
-        if is_exact(handle_ref)?
-            && !has_exact_type(handle_ref, access_type, descriptor, call_site_type)?
-        {
+    if let Some(call_site) = call_site {
+        if is_exact(handle_ref)? && !has_exact_type(handle_ref, access_type, call_site)? {
             return Ok(vec![]);
         }
     }
@@ -122,7 +124,7 @@ pub(crate) fn var_handle_access(
     let implementation = implementation(handle_ref, ordinal)?;
     let taken = implementation.get_method_descriptor();
 
-    let Some(call_site) = call_site_type else {
+    let Some(call_site) = call_site else {
         // No descriptor that describes this call: the arguments go over as they are.
         let args = std::iter::once(handle_ref)
             .chain(coordinates_and_values.iter().copied())
@@ -140,10 +142,13 @@ pub(crate) fn var_handle_access(
             .all(|(passed, taken)| can_convert(passed, taken))
         && can_convert(taken.return_type(), call_site.return_type());
     if !convertible {
+        // The words are those of `MethodHandle.asType`, which the JDK converts a call by: the
+        // types of the handle for this access and those of the call, each after the handle.
+        let of_the_handle = access_mode_type(handle_ref, access_type)?;
         set_pending_wrong_method_type_exception(&format!(
             "cannot convert MethodHandle{} to {}",
-            display_method_type(taken),
-            display_method_type(&call_site)
+            display_after_the_handle(&of_the_handle),
+            display_after_the_handle(call_site)
         ))?;
         return Ok(vec![]);
     }
@@ -180,7 +185,11 @@ pub(crate) fn var_handle_access(
 /// so that the field's first access initializes its class (JLS §12.4.1), which getting the wrapped
 /// handle through its `target()` does.
 fn direct_handle(handle_ref: i32) -> Result<i32> {
-    if HEAP.get_instance_name(handle_ref)? != LAZY_INITIALIZING_VAR_HANDLE {
+    let wraps_another = HEAP.inspect(handle_ref, |object| match object {
+        HeapValue::Object(handle) => handle.is_instance_of(LAZY_INITIALIZING_VAR_HANDLE),
+        HeapValue::Arr(_) => false,
+    });
+    if wraps_another != Some(true) {
         return Ok(handle_ref);
     }
     let target = Executor::invoke_non_static_method(
@@ -203,8 +212,8 @@ fn direct_handle(handle_ref: i32) -> Result<i32> {
 /// `UnsupportedOperationException` with the mode's name for a mode the handle leaves out, as one
 /// for a `final` field leaves out every mode that writes.
 fn implementation(handle_ref: i32, ordinal: usize) -> Result<Arc<JavaMethod>> {
-    let vform_ref = HEAP.get_object_field_value(handle_ref, VAR_HANDLE, "vform")?[0];
-    let table_ref = HEAP.get_object_field_value(vform_ref, VAR_FORM, "memberName_table")?[0];
+    let vform_ref = FORM.reference(handle_ref)?;
+    let table_ref = MEMBER_NAMES.reference(vform_ref)?;
     if table_ref == 0 {
         return Err(Error::new_execution(&format!(
             "VarHandle.{}: {} is not a direct VarHandle, the only kind supported",
@@ -213,7 +222,15 @@ fn implementation(handle_ref: i32, ordinal: usize) -> Result<Arc<JavaMethod>> {
         )));
     }
 
-    let mut member_name_ref = HEAP.get_array_value(table_ref, ordinal as i32)?[0];
+    let mut member_name_ref = match HEAP.get_array_element(table_ref, ordinal as i32)? {
+        Some(Element::Narrow(member_name_ref)) => member_name_ref,
+        _ => {
+            return Err(Error::new_execution(&format!(
+                "VarHandle.{}: no place for it in the table of its form",
+                ACCESS_MODES[ordinal].0
+            )))
+        }
+    };
     if member_name_ref == 0 {
         member_name_ref = Executor::invoke_non_static_method(
             VAR_FORM,
@@ -226,25 +243,44 @@ fn implementation(handle_ref: i32, ordinal: usize) -> Result<Arc<JavaMethod>> {
         .ok_or_else(|| Error::new_execution("VarForm.getMemberName returned nothing"))?;
     }
 
-    let method_ref = HEAP.get_object_field_value(member_name_ref, MEMBER_NAME, "method")?[0];
-    let method = ResolvedMethodName::new_load_by_ref(method_ref)?;
-    klass(method.vmholder())?.get_method_by_index(method.vmtarget())
+    match MemberName::resolved_method_of(member_name_ref)? {
+        Some((_, method)) => Ok(method),
+        None => Err(Error::new_execution(&format!(
+            "VarHandle.{}: the member name of it has no method",
+            ACCESS_MODES[ordinal].0
+        ))),
+    }
 }
 
 /// Whether the handle has exact behavior (`VarHandle.withInvokeExactBehavior`).
 fn is_exact(handle_ref: i32) -> Result<bool> {
-    Ok(HEAP.get_object_field_value(handle_ref, VAR_HANDLE, "exact")?[0] != 0)
+    Ok(EXACT.int(handle_ref)? != 0)
 }
 
-/// Whether a call of `call_site`, whose descriptor is `descriptor`, has the handle's type for an
-/// access of `access_type`, `VarHandle.accessModeType`, as a call to a handle with exact behavior
-/// must. If not, `WrongMethodTypeException` is left pending.
+/// Whether a call of the types `call_site` has the handle's type for an access of
+/// `access_type`, `VarHandle.accessModeType`, as a call to a handle with exact behavior must.
+/// If not, `WrongMethodTypeException` is left pending.
 fn has_exact_type(
     handle_ref: i32,
     access_type: AccessType,
-    descriptor: &str,
     call_site: &MethodDescriptor,
 ) -> Result<bool> {
+    let handle_types = access_mode_type(handle_ref, access_type)?;
+    if handle_types == *call_site {
+        return Ok(true);
+    }
+
+    set_pending_wrong_method_type_exception(&format!(
+        "handle's method type {} but found {}",
+        display_method_type(&handle_types),
+        display_method_type(call_site)
+    ))?;
+    Ok(false)
+}
+
+/// The types of the handle for an access of `access_type`: what `VarHandle.accessModeType`
+/// gives, which is the coordinates of the variable, the values of the access and its result.
+fn access_mode_type(handle_ref: i32, access_type: AccessType) -> Result<MethodDescriptor> {
     let type_ref = Executor::invoke_non_static_method(
         VAR_HANDLE,
         "accessModeType:(I)Ljava/lang/invoke/MethodType;",
@@ -252,17 +288,18 @@ fn has_exact_type(
         &[(access_type as i32).into()],
     )?[0];
     let handle_type = MethodType::new(type_ref)?;
-    let handle_descriptor = format!("{}{}", handle_type.ptype_names(), handle_type.rtype_name());
-    if handle_descriptor == descriptor {
-        return Ok(true);
-    }
+    let descriptor = format!("{}{}", handle_type.ptype_names(), handle_type.rtype_name());
+    Ok(descriptor.parse()?)
+}
 
-    set_pending_wrong_method_type_exception(&format!(
-        "handle's method type {} but found {}",
-        display_method_type(&handle_descriptor.parse()?),
-        display_method_type(call_site)
-    ))?;
-    Ok(false)
+/// `method` as `MethodType.toString` shows the type of the method handle of an access, which
+/// takes the var handle before the arguments of the access: `(VarHandle,Probe,int)long`.
+fn display_after_the_handle(method: &MethodDescriptor) -> String {
+    let parameters = std::iter::once("VarHandle".to_string())
+        .chain(method.parameter_types().iter().map(display_type))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("({parameters}){}", display_type(method.return_type()))
 }
 
 /// `method` as `MethodType.toString` shows it, such as `(Probe,int)long`.
@@ -618,6 +655,20 @@ mod tests {
         assert_eq!(
             display_method_type(&descriptor),
             "(Probe,long[][],int)Object"
+        );
+    }
+
+    #[test]
+    fn should_show_the_types_of_an_access_after_the_handle() {
+        // as the method handle of an access has them, which takes the var handle first
+        let set: MethodDescriptor = "(Lp/Outer$Cell;I)V".parse().unwrap();
+        assert_eq!(display_after_the_handle(&set), "(VarHandle,Cell,int)void");
+        let get: MethodDescriptor = "()Ljava/lang/String;".parse().unwrap();
+        assert_eq!(display_after_the_handle(&get), "(VarHandle)String");
+        let of_an_array: MethodDescriptor = "([JIJJ)Z".parse().unwrap();
+        assert_eq!(
+            display_after_the_handle(&of_an_array),
+            "(VarHandle,long[],int,long,long)boolean"
         );
     }
 

@@ -11,6 +11,7 @@
 * A stack trace has no frames of the classes that the JDK makes for lambdas and method handles: the body of a lambda is right below the method that called it. `Method.invoke` and `Constructor.newInstance` throw an `IllegalArgumentException` for an argument of a wrong type, also after the program used a lambda; they threw an `InvocationTargetException`
 * `AtomicInteger`, `AtomicLong` and the field updaters take about two fifths less time for an operation, and a comparison of arrays of bytes about a tenth less
 * A load of a constant (a string, a class, or a number that is too large for the instruction itself) takes a third of the time it took. With it a comparison of arrays of bytes takes another eighth less time, and an access of a `ByteBuffer` 7% less
+* An access through a `VarHandle`, and so an operation of `AtomicReference` or `AtomicBoolean`, takes about two fifths less time. A call that cannot be converted to the types of the handle throws a `WrongMethodTypeException` with the words of the JDK: `cannot convert MethodHandle(VarHandle,Cell,int)void to (VarHandle,Cell,String)void`
 
 
 # 0.7.0
