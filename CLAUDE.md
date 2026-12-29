@@ -47,6 +47,9 @@ cargo fmt --all                                # the tree is clean: keep it clea
 
 # one integration test with a collection at every safepoint poll
 RUSTY_JVM_TEST_VM_OPTIONS=-XX:+GCStressAtSafepoints cargo nextest run --release <test_name>
+
+# one integration test with every method compiled before its first call
+RUSTY_JVM_TEST_VM_OPTIONS="-Xjit -Xcomp" cargo nextest run --release <test_name>
 ```
 
 rustfmt on a stable toolchain warns about two options of `rustfmt.toml`. Ignore the warnings.
@@ -125,7 +128,8 @@ cd target/java_classes_for_tests
   Ubuntu it also builds the VM without the feature `jit`, and runs the tests of the compiler
   on that build.
 - The other jobs run each night, and when someone starts the workflow by hand: JDK 26 and 27,
-  s390x in an emulator, GC stress, performance, and coverage on an unoptimized build.
+  s390x in an emulator, GC stress, the suite with the just-in-time compiler on (four runs:
+  `docs/jit.md` §11), performance, and coverage on an unoptimized build.
 - Do not start the whole workflow by habit: it takes hours of runners. For most changes the
   checks of the pull request and the run of the night are enough. A change of the heap, of
   the roots of the collector or of the interpreter loop gets its fixtures run with
@@ -134,6 +138,10 @@ cd target/java_classes_for_tests
   checks of the pull request cannot show the risk of the change: a change of the build or of
   the workflow itself, or code that depends on byte order. Start it once for a pull request.
   Tell the user why you started it, and to wait for that run before a merge.
+- A change of the just-in-time compiler, or of what it shares with the interpreter (the
+  function for one instruction, a frame), gets the four runs with the compiler on before a
+  merge: `gh workflow run rust.yml --ref <branch> -f only=compiler`. That starts the checks
+  of a pull request and those four jobs, and no other job of the night.
 - CI uses `--locked`. If `Cargo.toml` changes, `Cargo.lock` must change with it.
 - The big-endian job builds in an image that has the Rust that was stable when the image was
   built (`.github/docker/s390x/Dockerfile`). When `rust-version` of `Cargo.toml` goes up, set
@@ -212,7 +220,7 @@ and `HEAP`. The state of a thread is a `thread_local!` `JavaThread`.
 | Collector | `gc/`, `safepoint.rs` | A precise mark and sweep that does not move objects. Threads stop at safepoint polls, and each thread gives its own roots. |
 | Natives | `system_native/`, `jni/` | Built-in natives and library natives go through one `libffi` path. `jni/` is the function table of `JNIEnv`. A small C file reads `va_list`. |
 | Threads | `threads.rs`, `monitor.rs` | One OS thread for each Java thread. Monitors are in a table by reference. |
-| Compiler | `jit/` | The just-in-time compiler, which is in work and which `-Xjit` turns on: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` names Cranelift. |
+| Compiler | `jit/` | The just-in-time compiler, which is in work and which `-Xjit` turns on: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` and `jit/translate/` name Cranelift. |
 
 The sub-crates `jclassfile`, `jclassmodel`, `jdescriptor`, `jimage-rs` and `jniname` are in
 this workspace. The VM uses their published versions from crates.io, not these sources. A

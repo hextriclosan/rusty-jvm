@@ -282,6 +282,21 @@ impl Blocks {
         &self.ways_in
     }
 
+    /// Whether the loop can enter the code at the instruction at `pc`.
+    pub(crate) fn is_a_way_in(&self, pc: usize) -> bool {
+        self.ways_in.binary_search(&pc).is_ok()
+    }
+
+    /// The number of the block that starts at `pc`, among the blocks in the order of the
+    /// code. `None` if no block starts there, or the method does not get to it.
+    pub(crate) fn number_of_block_at(&self, pc: usize) -> Option<usize> {
+        let number = self
+            .blocks
+            .binary_search_by_key(&pc, |block| block.start)
+            .ok()?;
+        self.blocks[number].depth.map(|_| number)
+    }
+
     /// How many slots the operand stack has when the method is about to run the instruction
     /// at `pc`. `None` if no instruction starts there, or the method does not get to it.
     ///
@@ -464,6 +479,38 @@ mod tests {
 
     fn blocks_of(code: &[u8]) -> Blocks {
         blocks(code, &[])
+    }
+
+    #[test]
+    fn should_tell_the_number_of_a_block_and_whether_it_starts_at_a_way_in() {
+        //  0 iload_0             ← the head of the loop
+        //  1 ifle 10
+        //  4 iinc 0 -1
+        //  7 goto 0
+        // 10 return
+        // 11 return              no way leads here
+        let code = [
+            ILOAD_0, IFLE, 0, 9, IINC, 0, 0xff, GOTO, 0xff, 0xf9, RETURN, RETURN,
+        ];
+        let blocks = blocks_of(&code);
+        assert_eq!(starts(&blocks), [0, 4, 10, 11]);
+        // a block has its number by where it starts, in the order of the code
+        assert_eq!(blocks.number_of_block_at(0), Some(0));
+        assert_eq!(blocks.number_of_block_at(4), Some(1));
+        assert_eq!(blocks.number_of_block_at(10), Some(2));
+        // none starts in the middle of a block, in an instruction or past the end
+        for pc in [1, 2, 5, 7, 12, 100] {
+            assert_eq!(blocks.number_of_block_at(pc), None, "{pc}");
+        }
+        // and a block that the method does not get to has no code to go to
+        assert_eq!(blocks.number_of_block_at(11), None);
+
+        // the start of the method and the head of its loop are one instruction here
+        assert_eq!(blocks.ways_in(), [0]);
+        assert!(blocks.is_a_way_in(0));
+        for pc in [1, 4, 7, 10, 11, 12] {
+            assert!(!blocks.is_a_way_in(pc), "{pc}");
+        }
     }
 
     #[test]

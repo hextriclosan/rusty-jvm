@@ -1,18 +1,26 @@
-//! The code generator and the memory of the code it makes: one of the two files that name
-//! Cranelift (`docs/jit.md` §5, §6). The other is `translate/`, which is not there yet.
+//! The code generator and the memory of the code it makes: with `translate/` the one place
+//! that names Cranelift (`docs/jit.md` §5, §6).
 //!
-//! Nothing of a program is compiled yet. What is here is what every later step stands on: the
-//! generator for the machine the VM runs on, memory that machine code can be written to and
-//! run from, and the proof that the two work, which the VM takes when the compiler is turned
-//! on ([`Generator::tries_itself`]).
+//! What is here is what the translation of a method stands on: the generator for the machine
+//! the VM runs on, memory that machine code can be written to and run from, and the proof
+//! that the two work, which the VM takes when the compiler is turned on
+//! ([`Generator::tries_itself`]).
 
-use cranelift_codegen::ir::{types, AbiParam, InstBuilder};
+use super::runtime::Entry;
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
+use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+
+/// What keeps the crates of the code generator to their warnings in the log of the VM, as
+/// `tracing` takes it. At the level `info`, which the log has without `RUST_LOG`, they write
+/// out every function they generate.
+pub(super) const QUIET_IN_THE_LOG: &str = "cranelift_jit=warn,cranelift_codegen=warn,\
+     cranelift_frontend=warn,cranelift_module=warn,cranelift_native=warn,regalloc2=warn";
 
 /// A function of machine code that adds two numbers: what the generator makes to try itself.
 pub(super) type Sum = extern "C" fn(i64, i64) -> i64;
@@ -28,6 +36,14 @@ pub(super) struct Generator {
     machine: String,
     /// How many functions were made, for the name of the next.
     made: AtomicU32,
+}
+
+/// A function that was generated.
+pub(super) struct Generated {
+    /// Where its machine code begins. The memory of the code can be run, and is never freed.
+    pub(super) code: *const u8,
+    /// How many bytes of machine code it is.
+    pub(super) bytes: usize,
 }
 
 /// The Cranelift module, which a thread has only behind the lock of its [`Generator`].
@@ -68,10 +84,23 @@ impl Generator {
         &self.machine
     }
 
-    /// Generates a function that adds two numbers, and returns it as machine code that can be
-    /// called. Fails with the words of Cranelift if the code could not be generated, or the
-    /// memory for it could not be had or made to run.
-    pub(super) fn sum(&self) -> Result<Sum, String> {
+    /// Generates a function that takes `parameters` values of 64 bits and returns `results` of
+    /// them, in the calling convention of C on this machine. `body` writes its instructions:
+    /// it gets the builder at the first block of the function, the parameters of the function,
+    /// and the calling convention, for the functions of the VM that the code calls.
+    ///
+    /// Every value that goes in or out of generated code is of 64 bits. A machine has rules of
+    /// its own for who widens a narrower one, the caller or the function that is called, and
+    /// with 64 bits there is nothing to widen.
+    ///
+    /// Fails with the words of `body`, or with those of Cranelift if the code could not be
+    /// generated, or the memory for it could not be had or made to run.
+    pub(super) fn generate(
+        &self,
+        parameters: usize,
+        results: usize,
+        body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], CallConv) -> Result<(), String>,
+    ) -> Result<Generated, String> {
         let mut module = self
             .module
             .lock()
@@ -81,42 +110,72 @@ impl Generator {
         let mut context = module.make_context();
         let target = module.target_config();
         let signature = &mut context.func.signature;
-        signature.params.push(AbiParam::new(types::I64));
-        signature.params.push(AbiParam::new(types::I64));
-        signature.returns.push(AbiParam::new(types::I64));
+        signature
+            .params
+            .extend(std::iter::repeat_n(AbiParam::new(types::I64), parameters));
+        signature
+            .returns
+            .extend(std::iter::repeat_n(AbiParam::new(types::I64), results));
 
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-        let block = builder.create_block();
-        builder.append_block_params_for_function_params(block);
-        builder.switch_to_block(block);
-        builder.seal_block(block);
-        let (first, second) = (
-            builder.block_params(block)[0],
-            builder.block_params(block)[1],
-        );
-        let sum = builder.ins().iadd(first, second);
-        builder.ins().return_(&[sum]);
+        let first = builder.create_block();
+        builder.append_block_params_for_function_params(first);
+        builder.switch_to_block(first);
+        let given = builder.block_params(first).to_vec();
+        body(&mut builder, &given, target.default_call_conv)?;
+        builder.seal_all_blocks();
         builder.finalize(target);
 
-        let name = format!("sum{}", self.made.fetch_add(1, Ordering::Relaxed));
+        let name = format!("generated{}", self.made.fetch_add(1, Ordering::Relaxed));
         let id = module
             .declare_function(&name, Linkage::Local, &context.func.signature)
             .map_err(|error| error.to_string())?;
         module
             .define_function(id, &mut context)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("{error:?}"))?;
+        let bytes = context
+            .compiled_code()
+            .map_or(0, |code| code.code_info().total_size as usize);
         module.clear_context(&mut context);
         module
             .finalize_definitions()
             .map_err(|error| error.to_string())?;
-        let code = module.get_finalized_function(id);
+        Ok(Generated {
+            code: module.get_finalized_function(id),
+            bytes,
+        })
+    }
 
-        // SAFETY: `code` is where the machine code of the function begins that was defined
-        // above with two parameters of 64 bits and a result of 64 bits, in the calling
-        // convention of C on this machine, which is that of the signature Cranelift makes by
-        // default. Its memory was made to run by `finalize_definitions`, and is never freed.
-        Ok(unsafe { std::mem::transmute::<*const u8, Sum>(code) })
+    /// Generates a function that adds two numbers, and returns it as machine code that can be
+    /// called.
+    pub(super) fn sum(&self) -> Result<Sum, String> {
+        let generated = self.generate(2, 1, |builder, given, _| {
+            let sum = builder.ins().iadd(given[0], given[1]);
+            builder.ins().return_(&[sum]);
+            Ok(())
+        })?;
+        // SAFETY: `generated.code` is where the machine code of a function begins that was
+        // generated with two parameters of 64 bits and a result of 64 bits, in the calling
+        // convention of C on this machine. Its memory was made to run, and is never freed.
+        Ok(unsafe { std::mem::transmute::<*const u8, Sum>(generated.code) })
+    }
+
+    /// Generates the code of a method: a function of what the VM hands to the calls of the
+    /// code, and of the number of the block to start at, which returns nothing. `body` writes
+    /// its instructions, as for [`Self::generate`]. Returns the code as a function that can
+    /// be called, and how many bytes of machine code it is.
+    pub(super) fn method(
+        &self,
+        body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], CallConv) -> Result<(), String>,
+    ) -> Result<(Entry, usize), String> {
+        let generated = self.generate(2, 0, body)?;
+        // SAFETY: `generated.code` is where the machine code of a function begins that was
+        // generated with two parameters of 64 bits and no result, in the calling convention
+        // of C on this machine: a pointer is 64 bits on every machine the generator has. Its
+        // memory was made to run, and is never freed.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(generated.code) };
+        Ok((entry, generated.bytes))
     }
 
     /// Makes sure that this machine runs what the generator makes: generates a function, runs

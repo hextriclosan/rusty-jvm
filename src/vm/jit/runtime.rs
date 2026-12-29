@@ -1,0 +1,192 @@
+//! What compiled code calls of the VM, and how the interpreter loop gets into compiled code:
+//! the one file that generated code gets to the rest of the VM by (`docs/jit.md` §5).
+//!
+//! Compiled code works on the frames that the interpreter works on, and whenever the VM can
+//! look at a frame, the frame is right. So the loop can enter the code of a method wherever
+//! the frame alone tells everything, and the code can leave after any instruction: the loop
+//! goes on from the frames, as it does after every instruction it interprets.
+
+use super::blocks::Blocks;
+use crate::vm::error::{Error, Result};
+use crate::vm::execution_engine::engine::Run;
+use crate::vm::stack::stack_frame::StackFrames;
+use std::any::Any;
+use std::ffi::c_void;
+use std::panic::AssertUnwindSafe;
+use tracing::span::EnteredSpan;
+
+/// The machine code of a method. It gets what its calls of the VM are handed back, which only
+/// the VM reads, and the number of the block to start at. It returns when it leaves.
+pub(super) type Entry = unsafe extern "C" fn(*mut c_void, u64);
+
+/// What `step` gives the code when the frame is at the instruction after the one it did.
+pub(super) const ON: i64 = -2;
+
+/// What `step` gives the code when it has to leave: the frame is no longer the one on top, or
+/// it is where the code has no block.
+pub(super) const LEFT: i64 = -1;
+
+/// The code of a method that was compiled, with what the code was made by.
+pub(crate) struct Compiled {
+    pub(super) entry: Entry,
+    blocks: Blocks,
+}
+
+impl Compiled {
+    /// Of the machine code `entry`, which `translate` made of the method whose code is cut
+    /// into `blocks`.
+    ///
+    /// The loop enters `entry` with the number of one of `blocks`, and counts on the code to
+    /// call nothing of the VM but [`step`], with what it was handed first. Nothing but what
+    /// `translate` made of these blocks is to be given here: the door has the one call.
+    pub(super) fn new(entry: Entry, blocks: Blocks) -> Self {
+        Self { entry, blocks }
+    }
+
+    /// The number of the block that the loop enters the code at for a frame that is at `pc`,
+    /// if `pc` is a way in.
+    pub(super) fn way_in_at(&self, pc: usize) -> Option<u64> {
+        if !self.blocks.is_a_way_in(pc) {
+            return None;
+        }
+        self.blocks
+            .number_of_block_at(pc)
+            .map(|number| number as u64)
+    }
+}
+
+/// What a run has for the code it enters, and what the code hands back to [`step`]. Generated
+/// code does not read it.
+struct Context<'r, 'a> {
+    run: &'r mut Run<'a>,
+    frames: &'r mut StackFrames,
+    last_value: &'r mut Vec<i32>,
+    span: &'r mut Option<EnteredSpan>,
+    /// The error that ended the run, if an instruction ended it: the code then leaves, and
+    /// whoever entered it takes the error out.
+    failed: Option<Error>,
+    /// What an instruction panicked with, if one did: the code then leaves, and whoever
+    /// entered it goes on with the panic.
+    panicked: Option<Box<dyn Any + Send>>,
+}
+
+/// The loop of a run with the compiler on: until `frames` has no frame left, it enters the
+/// code of the method of the newest frame where that frame is at a way in and the method has
+/// code, and does one instruction by the interpreter otherwise.
+///
+/// A frame says by itself when it is at a way in (`StackFrame::take_way_in`), so the loop
+/// looks for code only there, and not before every instruction.
+pub(crate) fn run(
+    run: &mut Run<'_>,
+    frames: &mut StackFrames,
+    last_value: &mut Vec<i32>,
+    span: &mut Option<EnteredSpan>,
+) -> Result<()> {
+    while let Some(frame) = frames.last_mut() {
+        if frame.take_way_in() {
+            let entered = frame
+                .method()
+                .jit()
+                .compiled()
+                .and_then(|compiled| Some((compiled.entry, compiled.way_in_at(frame.pc())?)));
+            if let Some((entry, block)) = entered {
+                enter(entry, block, run, frames, last_value, span)?;
+                continue;
+            }
+        }
+        run.step_out_of_line(frames, last_value, span)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread entered compiled code: for the tests of the loop, which
+    /// nothing else tells whether it entered the code of a method or interpreted it.
+    pub(super) static ENTERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs the code `entry` from its block `block`, for the newest frame of `frames`, until it
+/// leaves. An error is returned if an instruction of the code ended the run with one.
+pub(super) fn enter(
+    entry: Entry,
+    block: u64,
+    run: &mut Run<'_>,
+    frames: &mut StackFrames,
+    last_value: &mut Vec<i32>,
+    span: &mut Option<EnteredSpan>,
+) -> Result<()> {
+    #[cfg(test)]
+    ENTERED.with(|entered| entered.set(entered.get() + 1));
+    let mut context = Context {
+        run,
+        frames,
+        last_value,
+        span,
+        failed: None,
+        panicked: None,
+    };
+    // SAFETY: `entry` is the code that `translate` made of a method (`Compiled::new`), and
+    // `block` the number of one of its blocks. The code hands the pointer to `step` and does
+    // nothing else with it, and `step` is done with it when it returns: the context is not
+    // touched here while the code runs, and lives until the code has returned.
+    unsafe { entry((&raw mut context).cast(), block) };
+    if let Some(panic) = context.panicked {
+        // the panic goes on from here as if no generated code had been in its way
+        std::panic::resume_unwind(panic);
+    }
+    context.failed.map_or(Ok(()), Err)
+}
+
+/// Does one instruction for compiled code: the one that the newest frame is at, by the function
+/// of the interpreter for one instruction, with its poll, what it notes in the frame and what
+/// it does with an error. `next_pc` is where the instruction after it is in the code.
+///
+/// Returns where the code goes on: [`ON`] if the frame is still the one on top and at
+/// `next_pc`, the number of the block that starts where the frame is if it is elsewhere in
+/// its method, and [`LEFT`] if the code has to leave. It leaves when another frame is on top,
+/// as after a call, a return and an exception that another frame handles, and when the run
+/// has ended with an error.
+///
+/// It never unwinds into the code that called it, which has nothing that tells how to unwind
+/// it: an error is kept in the context, and so is a panic, for [`enter`] to go on with.
+pub(super) extern "C" fn step(context: *mut c_void, next_pc: u64) -> i64 {
+    // SAFETY: generated code hands back the pointer that `enter` gave it, to a context that
+    // lives until the code returns and that nothing else touches meanwhile.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    let frames_before = context.frames.len();
+    // What the step leaves half done when it panics is looked at by nobody: the code leaves,
+    // and `enter` goes on with the panic.
+    let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        context
+            .run
+            .step_out_of_line(context.frames, context.last_value, context.span)
+    }));
+    match done {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            context.failed = Some(error);
+            return LEFT;
+        }
+        Err(panic) => {
+            context.panicked = Some(panic);
+            return LEFT;
+        }
+    }
+    if context.frames.len() != frames_before {
+        return LEFT;
+    }
+    let Some(frame) = context.frames.last() else {
+        return LEFT;
+    };
+    let pc = frame.pc();
+    if pc as u64 == next_pc {
+        return ON;
+    }
+    frame
+        .method()
+        .jit()
+        .compiled()
+        .and_then(|compiled| compiled.blocks.number_of_block_at(pc))
+        .map_or(LEFT, |number| number as i64)
+}

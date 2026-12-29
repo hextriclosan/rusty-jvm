@@ -18,7 +18,7 @@ graph TD
     HEAP["heap<br/>(object & array storage)"]
     EE["execution_engine<br/>(bytecode interpreter)"]
     STACK["stack<br/>(operand stack / frames)"]
-    JIT["jit<br/>(the just-in-time compiler, in work:<br/>counts calls and loop rounds,<br/>cuts a hot method into blocks)"]
+    JIT["jit<br/>(the just-in-time compiler, in work:<br/>counts calls and loop rounds,<br/>compiles a hot method)"]
     JNI["jni<br/>(JNI ABI bridge)"]
     SN["system_native<br/>(native method impls)"]
     PROPS["properties<br/>(system props / classpath)"]
@@ -310,14 +310,29 @@ door of its folder (`vm/jit/mod.rs`): a frame that starts is a call of its metho
 (`StackFrames::new_frame`), and a branch that goes backward is a round of a loop
 (`StackFrame::advance_pc`). With `-Xjit` each adds one to the count that the method keeps,
 and a method whose count gets to the threshold is hot. Without `-Xjit` each is the test of
-one flag. Nothing is compiled yet: [jit.md](jit.md) has the design and the plan.
+one flag. [jit.md](jit.md) has the design and the plan.
 
-A method that gets hot has its code cut into blocks (`vm/jit/blocks.rs`): the runs of
-instructions that are entered at their first one only, the instructions where the loop can
-enter compiled code, and the depth of the operand stack at every instruction. The walk over
-the instructions that this goes by, and that the map of the reference locals goes by
-([garbage_collection.md](garbage_collection.md)), is in one place: `Instructions` and
-`go_on_from` in `vm/execution_engine/bytecode.rs`.
+A method that gets hot is compiled. Its code is cut into blocks (`vm/jit/blocks.rs`): the
+runs of instructions that are entered at their first one only, the instructions where the
+loop can enter compiled code, and the depth of the operand stack at every instruction. The
+walk over the instructions that this goes by, and that the map of the reference locals goes
+by ([garbage_collection.md](garbage_collection.md)), is in one place: `Instructions` and
+`go_on_from` in `vm/execution_engine/bytecode.rs`. Then the blocks become one function of
+machine code (`vm/jit/translate/`), which the method keeps.
+
+A run with the compiler on has a loop of its own (`runtime::run` in `vm/jit/runtime.rs`,
+which `Engine::interpret_and_enter_code` starts). It works on the same frames:
+
+| Where the newest frame is | What the loop does |
+|---|---|
+| at a way in, and its method has code | enters the code, which runs until another frame is on top |
+| anywhere else | does one instruction by `Run::step`, as the loop of the interpreter does |
+
+A frame notes by itself when it is at a way in: when it starts, when a call returned to it,
+when it caught an exception, and, with the compiler on, when a branch of it went backward.
+The loop asks for the code of a method only there. The code that the first compiler makes
+does each instruction by the same `Run::step`, so a poll, an exception and a stack trace
+are what they are in the interpreter.
 
 ```mermaid
 flowchart TD
@@ -566,12 +581,14 @@ a return pops it. A frame has little of its own:
 | `pc`, `bci`, `ex_pc` | where it is in the instructions of the method |
 | its monitors | the one of a `synchronized` method, and those of its `monitorenter`s |
 | `slots` | its locals, and after them its operand stack, in one piece of memory |
+| a note | that it is at a way in to the compiled code of its method (§4), for the loop of a run with the just-in-time compiler on |
 
 What the frames of a method have in common is in the `FrameMethod` of the method: its name
 and the name of its class, its bytecode, line numbers and exception table, how many locals and
 slots of operand stack a frame of it takes, which of the locals hold a reference at each
-instruction ([garbage_collection.md](garbage_collection.md)), and the `Refs` of its class
-(§5.1). It is made when the method is first called and is never dropped, as no class is ever
+instruction ([garbage_collection.md](garbage_collection.md)), the `Refs` of its class
+(§5.1), and what the just-in-time compiler keeps for the method: its count, and its code once
+it has any. It is made when the method is first called and is never dropped, as no class is ever
 unloaded. So a frame refers to it, and neither copies anything of it nor counts itself among
 those that hold it.
 

@@ -14,14 +14,17 @@
 use std::fmt::{Debug, Display, Formatter};
 
 /// One 32-bit frame slot, tagged with whether its bits are a heap reference.
+///
+/// Its layout is fixed, for code that the just-in-time compiler generates to read and write a
+/// slot where it lies (`docs/jit.md` §4.6): a word of 32 bits for the tag, 0 for a value and 1
+/// for a reference, and after it a word of 32 bits for the value.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C, u32)]
 pub(crate) enum Slot {
     /// Non-reference bits: an `int`, a `float`'s bit pattern, or half of a `long`/`double`.
-    Value(i32),
+    Value(i32) = 0,
     /// A heap reference (`0` for `null`), and so a root for a collector.
-    // Constructed by the reference-typed opcodes converted in a later step.
-    #[allow(dead_code)]
-    Ref(i32),
+    Ref(i32) = 1,
 }
 
 impl Slot {
@@ -58,6 +61,26 @@ impl Display for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_have_the_layout_that_generated_code_goes_by() {
+        // the tag in the first word and the value in the second, whatever the slot holds
+        assert_eq!(size_of::<Slot>(), 8);
+        assert_eq!(align_of::<Slot>(), 4);
+        let words = |slot: Slot| -> [u32; 2] {
+            // SAFETY: a slot is two words of 32 bits, both of them written, by its layout.
+            unsafe { std::mem::transmute::<Slot, [u32; 2]>(slot) }
+        };
+        assert_eq!(words(Slot::Value(7)), [0, 7]);
+        assert_eq!(words(Slot::Ref(7)), [1, 7]);
+        assert_eq!(words(Slot::Value(-1)), [0, u32::MAX]);
+        assert_eq!(words(Slot::Ref(i32::MIN)), [1, 1 << 31]);
+        // and a slot of locals and operand stack is as its words are, one after the other
+        let slots = [Slot::Ref(3), Slot::Value(4)];
+        // SAFETY: as above, for two slots.
+        let words = unsafe { std::mem::transmute::<[Slot; 2], [u32; 4]>(slots) };
+        assert_eq!(words, [1, 3, 0, 4]);
+    }
 
     #[test]
     fn should_tag_reference_slots_only() {
