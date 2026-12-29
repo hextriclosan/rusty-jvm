@@ -5,7 +5,7 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::Element;
+use crate::vm::heap::java_instance::{ArrayType, Element};
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::lookup;
@@ -55,6 +55,12 @@ pub(crate) fn nano_time() -> Result<i64> {
 }
 
 /// `java.lang.System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V`
+///
+/// The types of the two arrays tell what can be copied, with no name read: the type of an
+/// array is one place for all the arrays of the type, so two arrays are of one type when they
+/// have the same one. Names are read only for the message of an exception.
+///
+/// What is checked, and in which order, is what HotSpot checks, with its messages.
 pub(crate) fn arraycopy(
     src_ref: i32,
     src_pos: i32,
@@ -67,73 +73,58 @@ pub(crate) fn arraycopy(
         return Ok(());
     }
 
-    let src_name = HEAP.get_instance_name(src_ref)?;
-    let dest_name = HEAP.get_instance_name(dest_ref)?;
-    if !src_name.starts_with('[') || !dest_name.starts_with('[') {
-        let msg = if !src_name.starts_with('[') {
-            format!(
-                "arraycopy: source type {} is not an array",
-                to_external(&src_name)
-            )
-        } else {
-            format!(
-                "arraycopy: destination type {} is not an array",
-                to_external(&dest_name)
-            )
-        };
-        set_pending_array_store_exception(&msg)?;
-        return Ok(());
-    }
+    let (Some((of_src, src_len)), Some((of_dest, dest_len))) = (
+        HEAP.array_type_and_len(src_ref),
+        HEAP.array_type_and_len(dest_ref),
+    ) else {
+        return throw_for_no_array(src_ref, dest_ref);
+    };
 
-    let mut primitive = false;
-    let mut fast_path = false;
-    if is_primitive_array(&src_name) {
-        if !is_primitive_array(&dest_name) {
-            let src_type_name = get_primitive_element_type_name(&src_name)?;
+    let primitive = !of_src.holds_references();
+    // Whether the elements need no look each: those of an array of primitives, and references
+    // to an array of a type that takes every one of them.
+    let by_the_lot = if primitive {
+        if of_dest.holds_references() {
+            let src_type_name = primitive_element_type_name(of_src)?;
             set_pending_array_store_exception(&format!(
                 "arraycopy: type mismatch: can not copy {src_type_name}[] into object array[]"
             ))?;
             return Ok(());
-        } else if src_name != dest_name {
-            let src_type_name = get_primitive_element_type_name(&src_name)?;
-            let dest_type_name = get_primitive_element_type_name(&dest_name)?;
+        }
+        if !std::ptr::eq(of_src, of_dest) {
+            let src_type_name = primitive_element_type_name(of_src)?;
+            let dest_type_name = primitive_element_type_name(of_dest)?;
             set_pending_array_store_exception(&format!(
                 "arraycopy: type mismatch: can not copy {src_type_name}[] into {dest_type_name}[]"
             ))?;
             return Ok(());
         }
-        primitive = true;
+        true
     } else {
-        // src is object array
-        if is_primitive_array(&dest_name) {
-            let dest_type_name = get_primitive_element_type_name(&dest_name)?;
+        if !of_dest.holds_references() {
+            let dest_type_name = primitive_element_type_name(of_dest)?;
             set_pending_array_store_exception(&format!(
                 "arraycopy: type mismatch: can not copy object array[] into {dest_type_name}[]"
             ))?;
             return Ok(());
-        } else {
-            // check if src and dest types are compatible,
-            // if it's so we can use fast path without per-element checks
-            fast_path = InstanceChecker::checkcast(&src_name, &dest_name)?;
         }
-    }
+        takes_every_element(of_dest, of_src)?
+    };
 
-    let src_len = HEAP.get_array_len(src_ref)?;
-    let dest_len = HEAP.get_array_len(dest_ref)?;
+    // the array as a message names it
+    let named = |of: &'static ArrayType| -> Result<&'static str> {
+        if primitive {
+            primitive_element_type_name(of)
+        } else {
+            Ok("object array")
+        }
+    };
     if src_pos < 0 || dest_pos < 0 || length < 0 {
         let msg = if src_pos < 0 {
-            let src_array = if primitive {
-                get_primitive_element_type_name(&src_name)?
-            } else {
-                "object array"
-            };
+            let src_array = named(of_src)?;
             format!("arraycopy: source index {src_pos} out of bounds for {src_array}[{src_len}]")
         } else if dest_pos < 0 {
-            let dest_array = if primitive {
-                get_primitive_element_type_name(&dest_name)?
-            } else {
-                "object array"
-            };
+            let dest_array = named(of_dest)?;
             format!("arraycopy: destination index {dest_pos} out of bounds for {dest_array}[{dest_len}]")
         } else {
             format!("arraycopy: length {length} is negative")
@@ -146,27 +137,17 @@ pub(crate) fn arraycopy(
         || dest_pos as u32 + length as u32 > dest_len as u32
     {
         let msg = if src_pos as u32 + length as u32 > src_len as u32 {
-            let src_array = if primitive {
-                get_primitive_element_type_name(&src_name)?
-            } else {
-                "object array"
-            };
             format!(
                 "arraycopy: last source index {} out of bounds for {}[{}]",
                 src_pos as u32 + length as u32,
-                src_array,
+                named(of_src)?,
                 src_len
             )
         } else {
-            let dest_array = if primitive {
-                get_primitive_element_type_name(&dest_name)?
-            } else {
-                "object array"
-            };
             format!(
                 "arraycopy: last destination index {} out of bounds for {}[{}]",
                 dest_pos as u32 + length as u32,
-                dest_array,
+                named(of_dest)?,
                 dest_len
             )
         };
@@ -179,9 +160,7 @@ pub(crate) fn arraycopy(
         return Ok(());
     }
 
-    // Elements that need no look each are copied by the lot: those of an array of primitives,
-    // and references to an array of a type that takes every one of them.
-    if primitive || fast_path {
+    if by_the_lot {
         return HEAP.copy_array_elements(
             src_ref,
             src_pos as usize,
@@ -191,56 +170,107 @@ pub(crate) fn arraycopy(
         );
     }
 
-    // The others go one by one, each as far as the first that the type of the destination
-    // does not take: those before it are copied.
-    let overlapping = src_ref == dest_ref && dest_pos > src_pos && dest_pos < src_pos + length;
-    let of_dest = HEAP.array_type(dest_ref)?;
-
-    let (mut i, end, step): (i32, i32, i32) = if overlapping {
-        (length - 1, -1, -1)
-    } else {
-        (0, length, 1)
-    };
-    while i != end {
-        let Some(Element::Narrow(value_to_set)) = HEAP.get_array_element(src_ref, src_pos + i)?
-        else {
-            return Err(Error::new_execution(&format!(
-                "arraycopy: no reference at index {} of the source array",
-                src_pos + i
-            )));
-        };
-
-        if !InstanceChecker::can_store_in_array(value_to_set, of_dest)? {
-            set_pending_array_store_exception(&format!(
-                "arraycopy: element type mismatch: can not cast one of the elements of {}[] to the type of the destination array, {}",
-                to_external(undecorate(&src_name[1..])),
-                to_external(undecorate(of_dest.element_type_name())),
-            ))?;
-            return Ok(());
+    // The others go one by one, as far as the first that the type of the destination does not
+    // take: those before it are copied. The two are not one array, which would be of one type.
+    let (src_pos, dest_pos, length) = (src_pos as usize, dest_pos as usize, length as usize);
+    let mut copied = 0;
+    while copied < length {
+        // for as long as the type of the destination has the answer at hand
+        copied += HEAP.copy_array_references(
+            src_ref,
+            src_pos + copied,
+            dest_ref,
+            dest_pos + copied,
+            length - copied,
+        )?;
+        if copied == length {
+            break;
         }
 
-        HEAP.set_array_element(dest_ref, dest_pos + i, value_to_set as u32 as u64)?;
-
-        i += step;
+        // The next one is of a class that the type has no answer for yet, or one that it does
+        // not take: the names of the classes tell, and the answer is kept.
+        let next = (src_pos + copied) as i32;
+        let Some(Element::Narrow(value_to_set)) = HEAP.get_array_element(src_ref, next)? else {
+            return Err(Error::new_execution(&format!(
+                "arraycopy: no reference at index {next} of the source array"
+            )));
+        };
+        if !InstanceChecker::can_store_in_array(value_to_set, of_dest)? {
+            let src_type_name = to_external(undecorate(of_src.element_type_name()));
+            let dest_type_name = to_external(undecorate(of_dest.element_type_name()));
+            // HotSpot's two messages: the element is the wrong one among those that the source
+            // can have, or the two types have nothing that could be copied but null
+            let msg = if InstanceChecker::checkcast(of_dest.name(), of_src.name())? {
+                format!(
+                    "arraycopy: element type mismatch: can not cast one of the elements of {src_type_name}[] to the type of the destination array, {dest_type_name}"
+                )
+            } else {
+                format!(
+                    "arraycopy: type mismatch: can not copy {src_type_name}[] into {dest_type_name}[]"
+                )
+            };
+            set_pending_array_store_exception(&msg)?;
+            return Ok(());
+        }
+        HEAP.set_array_element(
+            dest_ref,
+            (dest_pos + copied) as i32,
+            value_to_set as u32 as u64,
+        )?;
+        copied += 1;
     }
 
     Ok(())
 }
+
+/// Throws the `ArrayStoreException` of a copy from `src_ref` to `dest_ref`, one of which is no
+/// array: the first of the two that is none is named.
+fn throw_for_no_array(src_ref: i32, dest_ref: i32) -> Result<()> {
+    let src_name = HEAP.get_instance_name(src_ref)?;
+    let msg = if !src_name.starts_with('[') {
+        format!(
+            "arraycopy: source type {} is not an array",
+            to_external(&src_name)
+        )
+    } else {
+        format!(
+            "arraycopy: destination type {} is not an array",
+            to_external(&HEAP.get_instance_name(dest_ref)?)
+        )
+    };
+    set_pending_array_store_exception(&msg)
+}
+
+/// Whether an array of the type `of_dest` takes every element that an array of the type
+/// `of_src` can have, both of them types of arrays of references: the elements are then
+/// copied by the lot, with no look at each.
+///
+/// Two arrays of one type, and an array of `Object` with any other, need nothing looked up.
+/// For two other types the names of their classes tell the first time, and the answer is
+/// kept with the type of the destination ([`ArrayType::takes_all_of`]).
+fn takes_every_element(of_dest: &'static ArrayType, of_src: &'static ArrayType) -> Result<bool> {
+    if std::ptr::eq(of_src, of_dest) || of_dest.takes_any_object() {
+        return Ok(true);
+    }
+    if let Some(takes) = of_dest.takes_all_of(of_src) {
+        return Ok(takes);
+    }
+    let takes = InstanceChecker::checkcast(of_src.name(), of_dest.name())?;
+    of_dest.keep_takes_all_of(of_src, takes);
+    Ok(takes)
+}
+
 fn to_external(internal_name: &str) -> String {
     internal_name.replace('/', ".")
 }
-fn is_primitive_array(array_name: &str) -> bool {
-    matches!(
-        array_name,
-        "[B" | "[C" | "[D" | "[F" | "[I" | "[J" | "[S" | "[Z"
-    )
-}
-fn get_primitive_element_type_name(array_name: &str) -> Result<&str> {
-    array_name
-        .get(1..)
-        .and_then(|element| PRIMITIVE_TYPE_BY_CODE.get(element))
+
+/// The type of the elements of an array of the type `of`, a type of arrays of primitives, as
+/// Java names it: `int` for `[I`.
+fn primitive_element_type_name(of: &ArrayType) -> Result<&'static str> {
+    PRIMITIVE_TYPE_BY_CODE
+        .get(of.element_type_name())
         .ok_or_else(|| {
-            Error::new_execution(&format!("Unknown primitive array type: {}", array_name))
+            Error::new_execution(&format!("Unknown primitive array type: {}", of.name()))
         })
         .copied()
 }
@@ -303,5 +333,45 @@ mod tests {
         );
         // rounded down, as HotSpot does (1 µs, as Windows' SystemTime counts in 100 ns steps)
         assert_eq!(epoch_millis(UNIX_EPOCH - Duration::from_micros(1)), -1);
+    }
+
+    #[test]
+    fn should_copy_by_the_lot_between_arrays_of_one_type_and_into_an_array_of_objects() {
+        // types of their own for this test, of classes that are not there: a look at a name
+        // would fail
+        let shapes = ArrayType::of("[Ltest/copy/Shape;");
+        let circles = ArrayType::of("[Ltest/copy/Circle;");
+        let objects = ArrayType::of("[Ljava/lang/Object;");
+        assert!(takes_every_element(shapes, shapes).unwrap());
+        assert!(takes_every_element(objects, shapes).unwrap());
+        assert!(takes_every_element(objects, ArrayType::of("[[I")).unwrap());
+        assert!(takes_every_element(objects, objects).unwrap());
+
+        // two other types: by what was kept for the type of the destination
+        shapes.keep_takes_all_of(circles, true);
+        circles.keep_takes_all_of(shapes, false);
+        assert!(takes_every_element(shapes, circles).unwrap());
+        assert!(!takes_every_element(circles, shapes).unwrap());
+        // an array of objects gives nothing to an array of another type by the lot
+        circles.keep_takes_all_of(objects, false);
+        assert!(!takes_every_element(circles, objects).unwrap());
+    }
+
+    #[test]
+    fn should_name_the_elements_of_an_array_of_primitives_as_java_does() {
+        for (type_name, name) in [
+            ("[Z", "boolean"),
+            ("[B", "byte"),
+            ("[S", "short"),
+            ("[C", "char"),
+            ("[I", "int"),
+            ("[F", "float"),
+            ("[J", "long"),
+            ("[D", "double"),
+        ] {
+            let of = ArrayType::of(type_name);
+            assert_eq!(primitive_element_type_name(of).unwrap(), name);
+        }
+        assert!(primitive_element_type_name(ArrayType::of("[Ltest/copy/Shape;")).is_err());
     }
 }

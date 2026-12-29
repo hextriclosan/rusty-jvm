@@ -379,8 +379,8 @@ impl Heap {
     }
 
     /// Copies `length` elements of the array `src`, from the one at `src_pos` on, to the array
-    /// `dest`, from the one at `dest_pos` on, by the lot. They are all read before any is
-    /// written, so an array is copied onto itself as if by way of another.
+    /// `dest`, from the one at `dest_pos` on, by the lot: one after the other, with no memory
+    /// taken for them in between. An array is copied onto itself as if by way of another.
     ///
     /// Whoever asks has seen that the arrays have such elements, and that each of them may go
     /// into `dest`: nothing is checked of what is copied.
@@ -392,13 +392,64 @@ impl Heap {
         dest_pos: usize,
         length: usize,
     ) -> Result<()> {
-        let bytes = self.with_array(src, |array| {
-            let size = array.element_bytes();
-            array.read(src_pos * size, length * size)
-        })?;
-        self.with_array(dest, |array| {
-            array.write(dest_pos * array.element_bytes(), &bytes)
+        match (self.objects.get(src), self.objects.get(dest)) {
+            (Some(Arr(from)), Some(Arr(to))) => {
+                to.copy_elements_from(dest_pos, from, src_pos, length)
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Error::new_execution(&format!(
+                "error copying {length} elements from {src_pos} of the array {src} to \
+                 {dest_pos} of the array {dest}"
+            ))
         })
+    }
+
+    /// Copies references of the array `src`, from the one at `src_pos` on, to the array `dest`,
+    /// from the one at `dest_pos` on, one after the other and `length` of them at the most,
+    /// for as long as the type of `dest` is known to take each: a null, any object for an
+    /// array of `Object`, and an object of a class that the type has kept the answer for
+    /// ([`ArrayType::takes`]). Returns how many it copied.
+    ///
+    /// It stops before the first object that the type does not take, and before the first of
+    /// a class it has no answer for yet: whoever asks finds that answer out and calls again.
+    /// It is for two arrays that are not one.
+    pub(crate) fn copy_array_references(
+        &self,
+        src: i32,
+        src_pos: usize,
+        dest: i32,
+        dest_pos: usize,
+        length: usize,
+    ) -> Result<usize> {
+        match (self.objects.get(src), self.objects.get(dest)) {
+            (Some(Arr(from)), Some(Arr(to))) => {
+                let of = to.array_type();
+                to.copy_references_from(dest_pos, from, src_pos, length, |reference| {
+                    reference == 0
+                        || of.takes_any_object()
+                        || self.class_key(reference).and_then(|class| of.takes(class))
+                            == Some(true)
+                })
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Error::new_execution(&format!(
+                "error copying {length} references from {src_pos} of the array {src} to \
+                 {dest_pos} of the array {dest}"
+            ))
+        })
+    }
+
+    /// The type of the array `arrayref` and how many elements it has, in one look at it.
+    /// `None` if no array is there: there is no object, or the object is an instance.
+    pub(crate) fn array_type_and_len(&self, arrayref: i32) -> Option<(&'static ArrayType, i32)> {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) => Some((array.array_type(), array.get_length())),
+            _ => None,
+        }
     }
 
     /// How many bytes the elements of an array take together.
@@ -817,6 +868,118 @@ mod tests {
             assert!(heap.copy_array_elements(from, 0, to, 5, 4).is_err());
             assert_eq!(elements(to), vec![0, 0, 0, 2, 3, 4, 5, 0], "{type_name}");
         }
+    }
+
+    #[test]
+    fn should_copy_no_elements_of_what_is_no_array() {
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        let array = heap.create_array_with_values("[I", &[1, 2, 3]);
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+
+        // an instance, null, and no object at all, on either side
+        for no_array in [instance, 0, array + 100] {
+            assert!(heap.copy_array_elements(no_array, 0, array, 0, 1).is_err());
+            assert!(heap.copy_array_elements(array, 0, no_array, 0, 1).is_err());
+            assert!(heap
+                .copy_array_elements(no_array, 0, no_array, 0, 0)
+                .is_err());
+        }
+        // and none between arrays whose elements are of two sizes
+        let longs = heap.create_array("[J", 3);
+        assert!(heap.copy_array_elements(array, 0, longs, 0, 1).is_err());
+        assert!(heap.copy_array_elements(longs, 0, array, 0, 1).is_err());
+        assert_eq!(heap.get_array_value(array, 0).unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn should_copy_references_for_as_long_as_the_type_of_the_array_has_the_answer() {
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        // classes of their own for this test: the answers are those of the whole process
+        let circle = heap.create_instance(JavaInstance::new(layout(0x7101, 16, &[])));
+        let other_circle = heap.create_instance(JavaInstance::new(layout(0x7101, 16, &[])));
+        let square = heap.create_instance(JavaInstance::new(layout(0x7102, 16, &[])));
+        let text = heap.create_instance(JavaInstance::new(layout(0x7103, 16, &[])));
+        let elements = |array: i32| -> Vec<i32> {
+            (0..heap.get_array_len(array).unwrap())
+                .map(|index| heap.get_array_value(array, index).unwrap()[0])
+                .collect()
+        };
+        let from = heap.create_array_with_values(
+            "[Ljava/lang/Object;",
+            &[circle, 0, other_circle, square, circle, text],
+        );
+
+        // an array of objects takes every one of them, with nothing kept
+        let objects = heap.create_array("[Ljava/lang/Object;", 6);
+        assert_eq!(
+            heap.copy_array_references(from, 0, objects, 0, 6).unwrap(),
+            6
+        );
+        assert_eq!(elements(objects), elements(from));
+
+        // another type takes nulls, and nothing it has no answer for
+        let of_circles = ArrayType::of("[Ltest/kept/Circle;");
+        let circles = heap.create_array("[Ltest/kept/Circle;", 6);
+        assert_eq!(
+            heap.copy_array_references(from, 0, circles, 0, 6).unwrap(),
+            0
+        );
+        assert_eq!(
+            heap.copy_array_references(from, 1, circles, 1, 5).unwrap(),
+            1
+        );
+        assert_eq!(elements(circles), vec![0; 6]);
+
+        // with the answer for a class it goes on to the first object of another class
+        of_circles.keep_takes(heap.class_key(circle).unwrap(), true);
+        assert_eq!(
+            heap.copy_array_references(from, 0, circles, 0, 6).unwrap(),
+            3
+        );
+        assert_eq!(elements(circles), vec![circle, 0, other_circle, 0, 0, 0]);
+        // and stops at an object of a class that it does not take, however often it is asked
+        of_circles.keep_takes(heap.class_key(square).unwrap(), false);
+        assert_eq!(
+            heap.copy_array_references(from, 3, circles, 3, 3).unwrap(),
+            0
+        );
+        assert_eq!(
+            heap.copy_array_references(from, 4, circles, 4, 2).unwrap(),
+            1
+        );
+        assert_eq!(
+            elements(circles),
+            vec![circle, 0, other_circle, 0, circle, 0]
+        );
+
+        // nothing of what is no array, or no array of references
+        let ints = heap.create_array("[I", 6);
+        for no_array in [circle, 0, from + 100, ints] {
+            assert!(heap
+                .copy_array_references(no_array, 0, objects, 0, 1)
+                .is_err());
+            assert!(heap.copy_array_references(from, 0, no_array, 0, 1).is_err());
+        }
+        assert!(heap.copy_array_references(from, 4, objects, 0, 3).is_err());
+    }
+
+    #[test]
+    fn should_tell_the_type_and_the_length_of_an_array_in_one_look() {
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        for (type_name, length) in [("[B", 0), ("[C", 5), ("[J", 3), ("[Ljava/lang/String;", 7)] {
+            let array = heap.create_array(type_name, length);
+            let (of, len) = heap.array_type_and_len(array).unwrap();
+            assert!(std::ptr::eq(of, ArrayType::of(type_name)), "{type_name}");
+            assert_eq!(len, length, "{type_name}");
+        }
+        // an instance, null, and no object at all
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        assert!(heap.array_type_and_len(instance).is_none());
+        assert!(heap.array_type_and_len(0).is_none());
+        assert!(heap.array_type_and_len(instance + 100).is_none());
     }
 
     #[test]
