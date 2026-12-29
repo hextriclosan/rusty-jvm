@@ -13,6 +13,7 @@
 * A load of a constant (a string, a class, or a number that is too large for the instruction itself) takes a third of the time it took. With it a comparison of arrays of bytes takes another eighth less time, and an access of a `ByteBuffer` 7% less
 * An access through a `VarHandle`, and so an operation of `AtomicReference` or `AtomicBoolean`, takes about two fifths less time. A call that cannot be converted to the types of the handle throws a `WrongMethodTypeException` with the words of the JDK: `cannot convert MethodHandle(VarHandle,Cell,int)void to (VarHandle,Cell,String)void`
 * A `switch` whose case is more than 32,767 bytes of code away from it, in a large method: the VM stopped. A `switch` is also faster: a loop with one in it takes about half the time, and a loop with a switch of forty keys far from each other a third
+* A store of an object into an array takes about half the time it took, and a store into an array of an interface a twelfth. A copy of an array that has to ask about each element, as `list.toArray(new String[0])` does, takes less than half the time
 
 
 # 0.7.0

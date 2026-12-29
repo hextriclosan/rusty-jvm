@@ -20,11 +20,10 @@
 //! good.
 
 use crate::vm::error::{Error, Result};
+use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::java_instance::{ArrayType, ClassKey};
 use crate::vm::heap::layout::Layout;
 use once_cell::race::{OnceBox, OnceRef};
-use parking_lot::RwLock;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// What the constants of one class that name a class were found to mean. There is one of these
@@ -81,11 +80,6 @@ impl ClassRefs {
     }
 }
 
-/// How many classes of objects a constant keeps the answer of a cast for at hand. Nearly every
-/// instruction is run on objects of one class or of two; the classes after these are kept too,
-/// a lock and a hash away.
-const FIRST_CLASSES: usize = 2;
-
 /// A constant that names a class, read out of the pool, and what was found for it so far.
 #[derive(Debug)]
 pub(crate) struct ClassRef {
@@ -99,12 +93,8 @@ pub(crate) struct ClassRef {
     /// The class as a type of arrays, which it is where `multianewarray` names it.
     as_array: OnceRef<'static, ArrayType>,
     /// Whether an object is one of the class, as `checkcast` and `instanceof` ask, by the class
-    /// of the object: for the first classes of objects they were run on, in the order they
-    /// came.
-    of_first_classes: [OnceLock<(ClassKey, bool)>; FIRST_CLASSES],
-    /// The same for the classes that came after. Made for the first of them: few constants are
-    /// asked by of objects of so many classes.
-    of_later_classes: OnceBox<RwLock<HashMap<ClassKey, bool>>>,
+    /// of the object.
+    of_objects: ByClass,
 }
 
 impl ClassRef {
@@ -115,8 +105,7 @@ impl ClassRef {
             of_new: OnceLock::new(),
             of_arrays: OnceRef::new(),
             as_array: OnceRef::new(),
-            of_first_classes: Default::default(),
-            of_later_classes: OnceBox::new(),
+            of_objects: ByClass::new(),
         }
     }
 
@@ -153,30 +142,13 @@ impl ClassRef {
     /// Whether an object of the class `of_object` is one of the class this constant names, if
     /// that was kept.
     pub(crate) fn is_instance(&self, of_object: ClassKey) -> Option<bool> {
-        for kept in &self.of_first_classes {
-            // they fill from the first on, and the later classes come after the last
-            let (of, is) = kept.get()?;
-            if *of == of_object {
-                return Some(*is);
-            }
-        }
-        self.of_later_classes.get()?.read().get(&of_object).copied()
+        self.of_objects.get(of_object)
     }
 
     /// Keeps whether an object of the class `of_object` is one of the class this constant
     /// names.
     pub(crate) fn keep_is_instance(&self, of_object: ClassKey, is: bool) {
-        for kept in &self.of_first_classes {
-            let (of, _) = kept.get_or_init(|| (of_object, is));
-            if *of == of_object {
-                return;
-            }
-        }
-        self.of_later_classes
-            .get_or_init(Box::default)
-            .write()
-            .entry(of_object)
-            .or_insert(is);
+        self.of_objects.keep(of_object, is);
     }
 }
 
@@ -317,7 +289,7 @@ mod tests {
     fn should_keep_the_answer_for_more_classes_of_objects_than_it_has_at_hand() {
         let kept = class_ref();
         // more classes than are kept at hand, and an array among them
-        let classes: Vec<ClassKey> = (0..2 * FIRST_CLASSES + 1)
+        let classes: Vec<ClassKey> = (0..5)
             .map(ClassKey::Instance)
             .chain([ClassKey::Array(0x1000)])
             .collect();

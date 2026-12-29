@@ -201,6 +201,7 @@ classDiagram
         -element_bytes: usize
         -references: bool
         -of_elements: ArrayType, if they are arrays
+        -taken: class of an object → whether it is taken as an element
     }
 
     Heap "1" *-- "N" Block
@@ -293,7 +294,9 @@ types of arrays of primitives are there beforehand.
 
 A cast is answered by the `ClassKey` of the object (§5.1): the first two classes of objects
 an instruction is run on have their answer in the constant itself, and the later ones in a
-map of its own.
+map of its own (`ByClass` in `vm/heap/by_class.rs`). `aastore` has no constant to keep an
+answer with: what an array takes as an element is kept in the same way with the `ArrayType`
+of the array ([object_layout.md](object_layout.md) §5).
 
 ### 4.2 The constant an instruction loads, found once
 

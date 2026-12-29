@@ -1,11 +1,11 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::{
-    check_array_access, check_array_store, throw_array_index_out_of_bounds,
-    throw_null_pointer_exception,
+    throw_array_index_out_of_bounds, throw_array_store_exception, throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
@@ -122,10 +122,18 @@ fn handle_object_array_store(stack_frames: &mut StackFrames) -> Result<()> {
         let arrayref: i32 = stack_frame.pop();
         (arrayref, index, value)
     };
-    if !check_array_access(arrayref, index, stack_frames)? {
+    if arrayref == 0 {
+        throw_null_pointer_exception(stack_frames)?;
         return Ok(());
     }
-    if !check_array_store(arrayref, value.value(), stack_frames)? {
+    // one look at the array tells whether it has the element, and gives its type
+    let Some(of_array) = HEAP.array_type_for_element(arrayref, index)? else {
+        let length = HEAP.get_array_len(arrayref)?;
+        throw_array_index_out_of_bounds(index, length, stack_frames)?;
+        return Ok(());
+    };
+    if !InstanceChecker::can_store_in_array(value.value(), of_array)? {
+        throw_array_store_exception(value.value(), stack_frames)?;
         return Ok(());
     }
     // the index is one of the array: nothing gets between the check and the store that could

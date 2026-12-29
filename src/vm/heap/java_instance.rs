@@ -7,6 +7,7 @@
 //! `docs/object_layout.md`.
 
 use crate::vm::error::{Error, Result};
+use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::layout::{chunks, to_word, Field, Layout};
 use crate::vm::heap::object_size;
 use crate::vm::heap::table::Kept;
@@ -473,20 +474,23 @@ pub(crate) struct ArrayType {
     unsigned: bool,
     /// The type of the elements, where they are arrays themselves, once it was asked for.
     of_elements: OnceRef<'static, ArrayType>,
+    /// Whether the elements are of the class `Object`: an array of this type takes every
+    /// object there is.
+    of_any_object: bool,
+    /// Whether an array of this type takes an object as an element, by the class of the
+    /// object: what `aastore` and a copy of an array check before they store a reference.
+    taken: ByClass,
 }
 
 // The types of arrays of primitives, which are known beforehand.
-static BYTES: ArrayType = ArrayType::of_primitives("[B", 1);
-static BOOLEANS: ArrayType = ArrayType::of_primitives("[Z", 1);
-static SHORTS: ArrayType = ArrayType::of_primitives("[S", 2);
-static CHARS: ArrayType = ArrayType {
-    unsigned: true,
-    ..ArrayType::of_primitives("[C", 2)
-};
-static INTS: ArrayType = ArrayType::of_primitives("[I", 4);
-static FLOATS: ArrayType = ArrayType::of_primitives("[F", 4);
-static LONGS: ArrayType = ArrayType::of_primitives("[J", 8);
-static DOUBLES: ArrayType = ArrayType::of_primitives("[D", 8);
+static BYTES: ArrayType = ArrayType::of_primitives("[B", 1, false);
+static BOOLEANS: ArrayType = ArrayType::of_primitives("[Z", 1, false);
+static SHORTS: ArrayType = ArrayType::of_primitives("[S", 2, false);
+static CHARS: ArrayType = ArrayType::of_primitives("[C", 2, true);
+static INTS: ArrayType = ArrayType::of_primitives("[I", 4, false);
+static FLOATS: ArrayType = ArrayType::of_primitives("[F", 4, false);
+static LONGS: ArrayType = ArrayType::of_primitives("[J", 8, false);
+static DOUBLES: ArrayType = ArrayType::of_primitives("[D", 8, false);
 
 /// How many bytes an element of an array of the type `type_name` takes.
 fn element_bytes(type_name: &str) -> usize {
@@ -499,15 +503,18 @@ fn element_bytes(type_name: &str) -> usize {
 }
 
 impl ArrayType {
-    /// A type of arrays of primitives, whose elements take `element_bytes` each.
-    const fn of_primitives(name: &'static str, element_bytes: usize) -> Self {
+    /// A type of arrays of primitives, whose elements take `element_bytes` each and have no
+    /// sign if they are `unsigned`.
+    const fn of_primitives(name: &'static str, element_bytes: usize, unsigned: bool) -> Self {
         Self {
             kind: ObjectKind::Array,
             name,
             element_bytes,
             references: false,
-            unsigned: false,
+            unsigned,
             of_elements: OnceRef::new(),
+            of_any_object: false,
+            taken: ByClass::new(),
         }
     }
 
@@ -520,6 +527,8 @@ impl ArrayType {
             references: matches!(name.as_bytes().get(1), Some(b'L' | b'[')),
             unsigned: false,
             of_elements: OnceRef::new(),
+            of_any_object: name == "[Ljava/lang/Object;",
+            taken: ByClass::new(),
         }
     }
 
@@ -590,6 +599,32 @@ impl ArrayType {
     /// The name of the type as a descriptor.
     pub(crate) fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// The type of the elements as the name of the type has it, after its first `[`:
+    /// `Ljava/lang/String;` for `[Ljava/lang/String;`, and `[I` for `[[I`.
+    pub(crate) fn element_type_name(&self) -> &'static str {
+        &self.name[1..]
+    }
+
+    /// Whether an array of this type takes every object there is as an element: its elements
+    /// are of the class `Object`. Nothing of an object has to be looked at then.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn takes_any_object(&self) -> bool {
+        self.of_any_object
+    }
+
+    /// Whether an array of this type takes an object of the class `of_object` as an element,
+    /// if that was kept.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn takes(&self, of_object: ClassKey) -> Option<bool> {
+        self.taken.get(of_object)
+    }
+
+    /// Keeps whether an array of this type takes an object of the class `of_object` as an
+    /// element.
+    pub(crate) fn keep_takes(&self, of_object: ClassKey, takes: bool) {
+        self.taken.keep(of_object, takes);
     }
 
     /// What an array of this type with `length` elements takes of the heap ([`object_size`]).
@@ -805,6 +840,14 @@ impl Array {
         Some(self.value(self.load(offset, size, ELEMENT)?, size))
     }
 
+    /// Whether the array has an element at `index`.
+    pub(crate) fn has_element(&self, index: i32) -> bool {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_mul(self.of.element_bytes))
+            .is_some_and(|offset| offset < self.bytes)
+    }
+
     /// Sets the element at `index` to the lowest of the bytes of `word`, as many as an element
     /// takes, for an instruction that stores one: `None` if the array has no such element.
     pub(crate) fn set_element(&self, index: i32, word: u64) -> Option<()> {
@@ -1009,6 +1052,11 @@ impl Array {
 
     pub fn type_name(&self) -> &str {
         self.of.name
+    }
+
+    /// What this array has in common with every array of its type.
+    pub(crate) fn array_type(&self) -> &'static ArrayType {
+        self.of
     }
 
     /// What tells the type of this array from every other class.
@@ -1701,6 +1749,81 @@ mod tests {
             ArrayType::of("[Ljava/lang/String;"),
             ArrayType::of("[Ljava/lang/Object;")
         ));
+    }
+
+    #[test]
+    fn should_keep_what_a_type_of_arrays_takes_by_the_class_of_the_object() {
+        // a type of its own for this test: the types are those of the whole process
+        let shapes = ArrayType::of("[Ltest/taken/Shape;");
+        let circle = ClassKey::Instance(0x7001);
+        let text = ClassKey::Instance(0x7002);
+        assert!(!shapes.takes_any_object());
+        assert_eq!(shapes.takes(circle), None);
+
+        shapes.keep_takes(circle, true);
+        shapes.keep_takes(text, false);
+        assert_eq!(shapes.takes(circle), Some(true));
+        assert_eq!(shapes.takes(text), Some(false));
+        // the answer is that of the type: the same from wherever the type is taken
+        assert_eq!(
+            Array::new("[Ltest/taken/Shape;", 1)
+                .array_type()
+                .takes(circle),
+            Some(true)
+        );
+        // and of this type alone
+        assert_eq!(ArrayType::of("[Ltest/taken/Square;").takes(circle), None);
+        // an array as an element is of a class of its own
+        let of_arrays = ArrayType::of("[[Ltest/taken/Shape;");
+        let array_of_shapes = Array::new("[Ltest/taken/Shape;", 1).class_key();
+        assert_eq!(of_arrays.takes(array_of_shapes), None);
+        of_arrays.keep_takes(array_of_shapes, true);
+        assert_eq!(of_arrays.takes(array_of_shapes), Some(true));
+        assert_eq!(of_arrays.takes(circle), None);
+    }
+
+    #[test]
+    fn should_tell_a_type_of_arrays_that_takes_every_object() {
+        assert!(ArrayType::of("[Ljava/lang/Object;").takes_any_object());
+        // an array of arrays of objects takes arrays only, and an array of anything else
+        // only what is of its class
+        for type_name in [
+            "[[Ljava/lang/Object;",
+            "[Ljava/lang/String;",
+            "[Ljava/lang/Objects;",
+            "[I",
+            "[[I",
+        ] {
+            assert!(!ArrayType::of(type_name).takes_any_object(), "{type_name}");
+        }
+    }
+
+    #[test]
+    fn should_tell_the_type_of_the_elements_by_its_name() {
+        for (type_name, of_elements) in [
+            ("[Ljava/lang/String;", "Ljava/lang/String;"),
+            ("[[Ljava/lang/String;", "[Ljava/lang/String;"),
+            ("[[I", "[I"),
+            ("[J", "J"),
+        ] {
+            assert_eq!(ArrayType::of(type_name).element_type_name(), of_elements);
+        }
+    }
+
+    #[test]
+    fn should_tell_whether_an_array_has_an_element() {
+        for (type_name, length) in [("[Ljava/lang/String;", 3), ("[J", 3), ("[B", 3), ("[C", 3)] {
+            let array = Array::new(type_name, length);
+            for index in 0..length {
+                assert!(array.has_element(index), "{type_name} at {index}");
+            }
+            for index in [length, length + 1, -1, i32::MIN, i32::MAX] {
+                assert!(!array.has_element(index), "{type_name} at {index}");
+            }
+        }
+        // an array of no elements has none
+        assert!(!Array::new("[Ljava/lang/Object;", 0).has_element(0));
+        assert!(!Array::new("[B", 0).has_element(0));
     }
 
     #[test]

@@ -1,21 +1,35 @@
-use crate::vm::error::Result;
+use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::ArrayType;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::loaded_classes::CLASSES;
 
 pub(crate) struct InstanceChecker {}
 
 impl InstanceChecker {
-    /// Whether the object `value_ref` can be stored in an array whose element type is
-    /// `element_type` (e.g. `Ljava/lang/String;`, `java/lang/String` or `[I`). Null always can.
-    pub fn can_store_in_array(value_ref: i32, element_type: &str) -> Result<bool> {
-        // Anything fits in an Object[], so skip looking up the value's class
-        if value_ref == 0 || undecorate(element_type) == "java/lang/Object" {
+    /// Whether the object `value_ref` can be an element of an array of the type `of_array`, as
+    /// `aastore` asks before it stores a reference (JVMS §6.5). Null always can.
+    ///
+    /// The class of the object tells. What it tells is found by the names of the two classes
+    /// once, and kept with the type of the array ([`ArrayType::takes`]): a later store of an
+    /// object of that class into an array of that type compares no name.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn can_store_in_array(value_ref: i32, of_array: &ArrayType) -> Result<bool> {
+        // anything fits in an Object[], so the class of the value is not looked at
+        if value_ref == 0 || of_array.takes_any_object() {
             return Ok(true);
         }
 
+        let of_value = HEAP.class_key(value_ref).ok_or_else(|| {
+            Error::new_execution(&format!("no object with reference {value_ref}"))
+        })?;
+        if let Some(takes) = of_array.takes(of_value) {
+            return Ok(takes);
+        }
         let value_class = HEAP.get_instance_name(value_ref)?;
-        Self::checkcast(&value_class, element_type)
+        let takes = Self::checkcast(&value_class, of_array.element_type_name())?;
+        of_array.keep_takes(of_value, takes);
+        Ok(takes)
     }
 
     pub fn checkcast(class_cast_from: &str, class_cast_to: &str) -> Result<bool> {
