@@ -1,6 +1,8 @@
 use crate::vm::assertions::java_assertions;
 use crate::vm::error::{Error, Result};
-use crate::vm::exception::pending_helpers::set_pending_class_not_found_exception;
+use crate::vm::exception::pending_helpers::{
+    set_pending_class_not_found_exception, set_pending_null_pointer_exception,
+};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
@@ -97,6 +99,12 @@ pub(crate) fn for_name0_with_caller(
 /// reference JVM: a name with a slash as it is, and any other that is no name of a class
 /// ([`Named::of`]) as it is with slashes for its dots.
 pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Result<i32> {
+    // JDK 25 gives the native what it was given, also no name at all. From JDK 26 on the Java
+    // code of `Class.forName` looks at the name first, and throws this exception itself.
+    if name_ref == 0 {
+        set_pending_null_pointer_exception()?;
+        return Ok(0);
+    }
     let name = get_utf8_string_by_ref(name_ref)?;
     if name.contains('/') {
         set_pending_class_not_found_exception(&name)?;
