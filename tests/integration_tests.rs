@@ -4052,6 +4052,55 @@ still running
     );
 }
 
+#[test]
+fn should_run_java_code_inside_the_run_of_other_java_code() {
+    // The VM runs Java code by itself inside the run of other Java code: a class initializer,
+    // a method called by reflection, the method of an access through a var handle. Each such
+    // run has its frames on a segment that a run before it left with the thread. The fixture
+    // has eight initializers inside one another; calls by reflection twenty runs deep, then
+    // none, then three, then twenty again; runs that end with an exception, with the next runs
+    // as if they had not been; runs that fail with two monitors, which another thread then
+    // takes; a run 500 frames deep among runs of two; accesses through var handles; and four
+    // threads with runs of their own. It does the calls by reflection twice: before the
+    // program has a lambda, when each is a run of its own, and after.
+    assert_success(
+        "samples.runtime.runsinsideruns.RunsInsideRunsExample",
+        r#"initializers on the stack of the last one: 8
+counted back up: 15
+counted again: 27
+by reflection, by the native
+  down 20: 20021
+  down 0: 1
+  down 3: 3004
+  down 20: 20021
+  300 calls: 3000000046650
+  an array back: 0 1 4 9 16 25
+a call that fails: three frames down, fail failThreeDown failThreeDown failThreeDown failThreeDown failures main
+  and then down 4: 4005
+an initializer that fails: the initializer of Broken
+  and then another class: 8
+another thread took the monitors after three runs that failed with them: 4
+deep and shallow: 2 500 3 40 70 1 500 2
+a lambda, and strings joined: 42
+by reflection, by method handles
+  down 20: 20021
+  down 0: 1
+  down 3: 3004
+  down 20: 20021
+  300 calls: 3000000046650
+  an array back: 0 1 4 9 16 25
+a call that fails: three frames down, fail failThreeDown failThreeDown failThreeDown failThreeDown failures main
+  and then down 4: 4005
+an initializer that failed before: Could not initialize class samples.runtime.runsinsideruns.RunsInsideRunsExample$Broken
+  and then another class: 9
+var handles: 1000 swaps, value 499, false, 1500
+  a value of the wrong type: WrongMethodTypeException
+  and then: 1500
+four threads: 99299 199399 299499 399599
+"#,
+    );
+}
+
 #[rstest]
 #[case::method_handle_reflection(&[])]
 // Each reflective call a native, which runs the method on an interpreter loop of its own, nested

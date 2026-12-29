@@ -5,7 +5,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
-use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame};
+use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod};
 use crate::vm::system_native::dispatcher::native_call::NativeCall;
 use derive_new::new;
 use getset::{CopyGetters, Getters};
@@ -109,10 +109,6 @@ impl JavaMethod {
             polymorphic_signature,
             native_call: OnceBox::new(),
         }
-    }
-
-    pub fn new_stack_frame(&self) -> Result<StackFrame> {
-        Ok(StackFrame::new(self.frame_method_of_code()?))
     }
 
     /// [`Self::frame_method`] of a method that has code, for a frame that runs it.
