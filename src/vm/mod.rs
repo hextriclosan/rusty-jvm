@@ -6,6 +6,7 @@ mod execution_engine;
 mod gc;
 mod heap;
 mod helper;
+mod jit;
 mod jni;
 mod launcher;
 mod method_area;
@@ -75,6 +76,7 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
     thread_stack::init_stack_size(arguments.jvm_options())?;
     heap_size::init_heap_sizes(arguments.jvm_options())?;
     gc::init(arguments.jvm_options(), arguments.advanced_jvm_options());
+    jit::init(arguments.jvm_options(), arguments.advanced_jvm_options())?;
     gc::finalization::init(arguments.java_launcher_options())?;
 
     // Java's main thread runs on an OS thread of its own, as HotSpot's launcher has it, so that

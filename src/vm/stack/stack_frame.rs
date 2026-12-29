@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::java_instance::ClassKey;
+use crate::vm::jit;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::constant_refs::ConstantRefs;
@@ -55,6 +56,8 @@ pub(crate) struct FrameMethod {
     /// Whether a stack trace leaves the frames of the method out: [`NOT_ASKED`] until the
     /// first stack trace comes by one of them, then [`SHOWN`] or [`LEFT_OUT`].
     in_stack_traces: AtomicU8,
+    /// What the just-in-time compiler keeps for the method.
+    jit: jit::OfMethod,
 }
 
 /// No stack trace came by a frame of the method yet.
@@ -88,6 +91,7 @@ impl FrameMethod {
             seen_by_a_caller_walk: OnceCell::new(),
             native: false,
             in_stack_traces: AtomicU8::new(NOT_ASKED),
+            jit: jit::OfMethod::new(),
         }
     }
 
@@ -104,6 +108,7 @@ impl FrameMethod {
             Arc::new(ExceptionTable::new(Vec::new())),
         );
         method.native = true;
+        method.jit = jit::OfMethod::never();
         method
     }
 
@@ -144,6 +149,11 @@ impl FrameMethod {
         self.seen_by_a_caller_walk
             .get_or_try_init(|| found(&self.class_name, &self.method_name))
             .copied()
+    }
+
+    /// What the just-in-time compiler keeps for the method.
+    pub(crate) fn jit(&self) -> &jit::OfMethod {
+        &self.jit
     }
 
     /// The name of the class of the method.
@@ -378,6 +388,7 @@ impl StackFrames {
             return Err(Error::stack_overflow());
         }
         self.stack_used = stack_used;
+        jit::count_call(frame.method);
         self.frames.push(frame);
         Ok(())
     }
@@ -671,21 +682,26 @@ impl StackFrame {
         self.advance_pc(1)
     }
 
+    /// Moves the pc by `offset`. A move backward is a round of a loop, which the just-in-time
+    /// compiler counts.
     #[inline(always)]
     pub fn advance_pc(&mut self, offset: i16) {
         if offset >= 0 {
             self.pc += offset as usize;
         } else {
-            self.pc -= (-offset) as usize;
+            self.pc -= offset.unsigned_abs() as usize;
+            jit::count_loop_round(self.method);
         }
     }
 
+    /// [`Self::advance_pc`] for an offset of 32 bits, which `goto_w` and the switches have.
     #[inline(always)]
     pub fn advance_pc_wide(&mut self, offset: i32) {
         if offset >= 0 {
             self.pc += offset as usize;
         } else {
-            self.pc -= (-offset) as usize;
+            self.pc -= offset.unsigned_abs() as usize;
+            jit::count_loop_round(self.method);
         }
     }
 
@@ -1639,5 +1655,35 @@ mod frame_method_tests {
         );
         assert!(native.is_native());
         assert!(native.is_named("fillInStackTrace"));
+    }
+
+    #[test]
+    fn should_move_the_pc_by_the_offset_of_a_branch() {
+        let mut frame = StackFrame::for_test(0, 0);
+        frame.set_pc(40_000);
+        frame.advance_pc(i16::MAX);
+        assert_eq!(frame.pc(), 72_767);
+        // the farthest a branch of 16 bits goes back: its offset has no positive of 16 bits
+        frame.advance_pc(i16::MIN);
+        assert_eq!(frame.pc(), 39_999);
+        frame.advance_pc(-1);
+        frame.advance_pc(0);
+        assert_eq!(frame.pc(), 39_998);
+
+        frame.advance_pc_wide(25_000);
+        assert_eq!(frame.pc(), 64_998);
+        frame.advance_pc_wide(-64_998);
+        assert_eq!(frame.pc(), 0);
+    }
+
+    #[test]
+    fn should_keep_a_count_for_a_method_with_code_and_none_for_a_native_one() {
+        // the just-in-time compiler never counts a native method up to a threshold
+        assert_eq!(method("Shape", "area:()V").jit().counted(), 0);
+        let native = FrameMethod::native(
+            Arc::new("fillInStackTrace:(I)Ljava/lang/Throwable;".to_string()),
+            Arc::new("java/lang/Throwable".to_string()),
+        );
+        assert_eq!(native.jit().counted(), u32::MAX);
     }
 }

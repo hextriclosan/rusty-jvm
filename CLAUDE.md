@@ -123,9 +123,14 @@ cd target/java_classes_for_tests
   with JDK 25. It uses a release build that keeps debug assertions and overflow checks.
 - The other jobs run each night, and when someone starts the workflow by hand: JDK 26 and 27,
   s390x in an emulator, GC stress, performance, and coverage on an unoptimized build.
-- Start the whole workflow with `gh workflow run rust.yml --ref <branch>` when a change
-  touches byte order, the heap, the roots of the collector or the interpreter loop. Tell the
-  user to wait for that run before a merge.
+- Do not start the whole workflow by habit: it takes hours of runners. For most changes the
+  checks of the pull request and the run of the night are enough. A change of the heap, of
+  the roots of the collector or of the interpreter loop gets its fixtures run with
+  `-XX:+GCStressAtSafepoints` on your machine.
+- Start the whole workflow with `gh workflow run rust.yml --ref <branch>` only when the
+  checks of the pull request cannot show the risk of the change: a change of the build or of
+  the workflow itself, or code that depends on byte order. Start it once for a pull request.
+  Tell the user why you started it, and to wait for that run before a merge.
 - CI uses `--locked`. If `Cargo.toml` changes, `Cargo.lock` must change with it.
 
 ### Documents
