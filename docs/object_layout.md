@@ -418,6 +418,15 @@ graph LR
 - **The types** of arrays of primitives are eight and known beforehand. Any other is noted
   the first time an array of it is made, and kept as long as the VM runs.
 - **The length is not kept**: it is the number of bytes by the size of an element.
+- **An array of arrays** is an array of references to arrays, each a block of its own.
+  `multianewarray` and `Array.newInstance(Class, int...)` make the outermost array and those
+  below it, level by level, for as many levels as they have lengths for
+  (`Heap::create_array_of_arrays`). A length of zero leaves the arrays below it unmade.
+- **By reflection** the type of an array is known only as the program runs:
+  `Array.newInstance` names it by the component type and by how many lengths it is given
+  (`system_native/reflect_array.rs`). The dimensions go on top of those of a component type
+  that is a type of arrays itself. An array has 255 dimensions at the most, and none of
+  `void`.
 
 ### The elements
 

@@ -4,8 +4,8 @@ use crate::vm::method_area::lookup::lookup_method;
 use crate::vm::system_native as sn;
 #[allow(unused_imports)]
 use jni_sys::{
-    jarray, jboolean, jbyte, jbyteArray, jchar, jclass, jdouble, jfloat, jint, jlong, jobject,
-    jobjectArray, jshort, jstring, JNIEnv,
+    jarray, jboolean, jbyte, jbyteArray, jchar, jclass, jdouble, jfloat, jint, jintArray, jlong,
+    jobject, jobjectArray, jshort, jstring, JNIEnv,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -172,6 +172,7 @@ jni_types! {
 
     // arrays
     byte_array                : ref   | i32  | jbyteArray   | "[B";
+    int_array                 : ref   | i32  | jintArray    | "[I";
     class_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/Class;";
     object_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Object;";
     stack_trace_element_array : ref   | i32  | jobjectArray | "[Ljava/lang/StackTraceElement;";
@@ -464,6 +465,7 @@ builtin_natives! {
     "java/lang/ref/Reference": static fn waitForReferencePendingList() -> void => sn::reference::wait_for_reference_pending_list;
 
     "java/lang/reflect/Array": static fn newArray(component_type: class, length: int) -> object => sn::reflect_array::new_array;
+    "java/lang/reflect/Array": static fn multiNewArray(component_type: class, dimensions: int_array) -> object => sn::reflect_array::multi_new_array;
     "java/lang/reflect/Array": static fn getLength(array: object) -> int => sn::reflect_array::get_length;
 
     "java/io/FileCleanable": static fn cleanupClose0(fd: int, handle: long) -> void => sn::file_descriptor::cleanup_close0;

@@ -301,6 +301,34 @@ impl Heap {
         self.place(Array::of_type(of, len))
     }
 
+    /// Makes an array of the type `of` with `dimensions[0]` elements, and the arrays its
+    /// elements refer to down to as many levels as there are `dimensions`, each as long as
+    /// the length of its level says: what `multianewarray` makes, and
+    /// `Array.newInstance(Class, int...)`. Whoever asks has made room for all of them, and has
+    /// seen that no length is negative.
+    pub(crate) fn create_array_of_arrays(
+        &self,
+        of: &'static ArrayType,
+        dimensions: &[i32],
+    ) -> Result<i32> {
+        let (&length, below) = dimensions
+            .split_first()
+            .ok_or_else(|| Error::new_execution("An array of no dimensions"))?;
+        let arrayref = self.create_array_of(of, length);
+
+        if !below.is_empty() && length > 0 {
+            let of_elements = of.of_elements().ok_or_else(|| {
+                Error::new_execution(&format!("The elements of {} are no arrays", of.name()))
+            })?;
+            for index in 0..length {
+                let element = self.create_array_of_arrays(of_elements, below)?;
+                self.set_array_element(arrayref, index, element as u32 as u64)?;
+            }
+        }
+
+        Ok(arrayref)
+    }
+
     pub(crate) fn create_array_with_values(&self, type_name: &str, array: &[i32]) -> i32 {
         self.place(Array::new_with_values(type_name, array))
     }
@@ -963,6 +991,75 @@ mod tests {
             assert!(heap.copy_array_references(from, 0, no_array, 0, 1).is_err());
         }
         assert!(heap.copy_array_references(from, 4, objects, 0, 3).is_err());
+    }
+
+    #[test]
+    fn should_make_an_array_and_the_arrays_below_it() {
+        let heap = Heap::default();
+        let elements = |array: i32| -> Vec<i32> {
+            (0..heap.get_array_len(array).unwrap())
+                .map(|index| heap.get_array_value(array, index).unwrap()[0])
+                .collect()
+        };
+        let type_of = |array: i32| heap.array_type(array).unwrap().name();
+
+        // two rows of three ints, each row an array of its own
+        let grid = heap
+            .create_array_of_arrays(ArrayType::of("[[I"), &[2, 3])
+            .unwrap();
+        assert_eq!(type_of(grid), "[[I");
+        let rows = elements(grid);
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0], rows[1]);
+        for row in rows {
+            assert_eq!(type_of(row), "[I");
+            assert_eq!(elements(row), vec![0, 0, 0]);
+        }
+
+        // fewer lengths than the type has dimensions: the innermost arrays are not made
+        let open = heap
+            .create_array_of_arrays(ArrayType::of("[[[Ljava/lang/String;"), &[2, 2])
+            .unwrap();
+        for row in elements(open) {
+            assert_eq!(type_of(row), "[[Ljava/lang/String;");
+            assert_eq!(elements(row), vec![0, 0]);
+        }
+
+        // a length of zero leaves the arrays below it unmade
+        let before = heap.used();
+        let none = heap
+            .create_array_of_arrays(ArrayType::of("[[[J"), &[0, 5, 5])
+            .unwrap();
+        assert_eq!(elements(none), Vec::<i32>::new());
+        let empty_rows = heap
+            .create_array_of_arrays(ArrayType::of("[[[J"), &[2, 0, 5])
+            .unwrap();
+        for row in elements(empty_rows) {
+            assert_eq!(type_of(row), "[[J");
+            assert_eq!(heap.get_array_len(row).unwrap(), 0);
+        }
+        // four arrays in all, none of them with an element of eight bytes
+        assert_eq!(heap.used() - before, 16 + 24 + 16 + 16);
+
+        // one length: the array alone
+        let one = heap
+            .create_array_of_arrays(ArrayType::of("[B"), &[4])
+            .unwrap();
+        assert_eq!(elements(one), vec![0; 4]);
+    }
+
+    #[test]
+    fn should_make_no_arrays_below_an_array_whose_elements_are_no_arrays() {
+        let heap = Heap::default();
+        assert!(heap
+            .create_array_of_arrays(ArrayType::of("[I"), &[2, 2])
+            .is_err());
+        assert!(heap
+            .create_array_of_arrays(ArrayType::of("[[Ljava/lang/Object;"), &[1, 1, 1])
+            .is_err());
+        assert!(heap
+            .create_array_of_arrays(ArrayType::of("[I"), &[])
+            .is_err());
     }
 
     #[test]

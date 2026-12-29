@@ -750,6 +750,72 @@ negative_destPosPlusLengthTooBig: java.lang.ArrayIndexOutOfBoundsException: arra
 }
 
 #[test]
+fn should_make_an_array_of_many_dimensions_by_reflection() {
+    // Array.newInstance(Class, int...) makes an array of arrays whose type is known only as
+    // the program runs. The fixture makes them of each primitive type, of classes, of an
+    // interface and of an enum; on top of a component type that is a type of arrays itself,
+    // where the innermost arrays are not made; with lengths of zero, which leave the arrays
+    // below them unmade; with one dimension, which is the type that the one-length
+    // Array.newInstance makes; and with the 255 dimensions that an array can have. Then it
+    // gives both of them what they refuse, as the reference JVM does and in its order: no
+    // component type, no dimensions, void, a dimension below zero, and too many dimensions.
+    assert_success(
+        "samples.reflection.arrays.manydimensions.ArrayOfManyDimensionsByReflectionExample",
+        r#"int, 2 by 3: [[0, 0, 0], [0, 0, 7]] [[I
+rows of their own: true
+long, 2 by 1 by 2: [[[0, 0]], [[0, -9223372036854775808]]] [[[J
+boolean: [[false, false]] [[Z
+byte: [[0], [0]] [[B
+short: [[0]] [[S
+char: 2
+float: [[0.0, 0.0], [0.0, 0.0]] [[F
+double: [[0.0, 0.0, 0.0]] [[D
+String, 2 by 2: [[null, set], [null, null]] [[Ljava.lang.String;
+Object, 1 by 2 by 1: 1 2 1 true
+an interface: [[null], [null]] [[Lsamples.reflection.arrays.manydimensions.ArrayOfManyDimensionsByReflectionExample$Shape;
+an enum: [[GREEN, null]] [[Lsamples.reflection.arrays.manydimensions.ArrayOfManyDimensionsByReflectionExample$Color;
+Integer: [[], [], []] [[Ljava.lang.Integer;
+an Integer[] among the String[]: [Ljava.lang.Integer;
+int[], 2 by 2: [[null, null], [null, null]] [[[I
+  with a row: [[null, null], [[5], null]] [[[I
+String[][], 1 by 1: [[null]] [[[[Ljava.lang.String;
+double[], 3: [null, null, null] [[D
+0 by 7: [] [[D
+2 by 0 by 5: [[], []] [[[Ljava.lang.String;
+2 by 2 by 0: [[[], []], [[], []]] [[[I
+0: [] [Lsamples.reflection.arrays.manydimensions.ArrayOfManyDimensionsByReflectionExample$Shape;
+one dimension, of the two: true
+one dimension: [0, 0, 0, 0] [J
+one dimension of arrays, of the two: true
+of the type that the program has: true
+255 dimensions: 256 [[[[[I
+  levels of arrays of arrays: 254 1
+254 on top of int[]: 256
+no component type: NullPointerException null
+no dimensions: NullPointerException null
+neither: NullPointerException null
+no dimension: IllegalArgumentException null
+void: IllegalArgumentException null
+void, with a dimension below zero: NegativeArraySizeException -2
+a dimension below zero: NegativeArraySizeException -3
+the first dimension below zero: NegativeArraySizeException -1
+below zero after a zero: NegativeArraySizeException -5
+the least int: NegativeArraySizeException -2147483648
+256 dimensions: IllegalArgumentException null
+256 dimensions, one below zero: IllegalArgumentException null
+255 on top of int[]: IllegalArgumentException null
+255 on top of int[], one below zero: NegativeArraySizeException -9
+1 on top of 255: IllegalArgumentException null
+one length, void: IllegalArgumentException null
+one length below zero, void: NegativeArraySizeException -1
+one length, no component type: NullPointerException null
+one length below zero, no component type: NullPointerException null
+one length, on top of 255: IllegalArgumentException null
+"#,
+    );
+}
+
+#[test]
 fn should_copy_arrays_by_the_types_of_the_two_arrays() {
     // System.arraycopy goes by the types of its two arrays, with no name read: arrays of one
     // type, and an array of Object with any other, are copied by the lot, each element at
