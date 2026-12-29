@@ -243,15 +243,32 @@ See [garbage_collection.md](garbage_collection.md) for the full design.
 
 ## 4. Bytecode Execution Loop
 
-The interpreter is a single `while` loop over a `StackFrames` stack.
-Each iteration reads one bytecode, delegates to an opcode-family processor, then loops.
-Method calls push a new frame; returns pop it.
+The interpreter is a single `while` loop over a `StackFrames` stack (`Engine::interpret`).
+Each turn of it is one step of a run: one instruction of the newest frame, by the handler of
+its opcode family. Method calls push a new frame; returns pop it.
+
+A step is a function of its own, `Run::step` (`vm/execution_engine/engine.rs`), with what is
+done before an instruction and after it. The loop calls it, and whoever else has an
+instruction to do calls the same function, and so does the same:
+
+| When | What a step does |
+|---|---|
+| before the instruction | forgets what VM code held in flight for the last instruction |
+| | counts the instruction, and at every 4,096th polls: the thread stops here if it was asked to, and the collector runs if it is due |
+| | notes in the frame the pc of the instruction, which an exception is located by, and forgets the call site that the frame saved for its last call |
+| the instruction | runs the handler, which is part of the function for all families but two |
+| after it | an error that is a Java exception is thrown at the instruction, and the frames of the run get their turn to handle it (§4.4); any other error ends the run |
+
+A `Run` owns nothing that has to be given back: it is a count, a flag and a reference, and
+the loop has them in registers. The value that the last frame returns, and the span of an
+instruction that somebody traces, belong to whoever starts the run and are handed to each
+step.
 
 ```mermaid
 flowchart TD
     START([Engine::execute]) --> PUSH[Push initial StackFrame]
     PUSH --> LOOP{stack_frames empty?}
-    LOOP -- no --> READ[Read bytecode at PC]
+    LOOP -- "no: Run::step" --> READ["Poll if the count is up,<br/>read bytecode at PC"]
     READ --> DISPATCH{opcode range}
     DISPATCH -- 0-20 constants --> CONST[ops_constant_processor]
     DISPATCH -- 21-53 loads --> LOAD[ops_load_processor]
