@@ -86,6 +86,12 @@ impl Heap {
         self.used().saturating_add(size) <= self.capacity()
     }
 
+    /// Where the flag of [`Self::is_overfull`] is: a byte that is zero for as long as the
+    /// heap is not overfull. Compiled code reads it there at a branch backward.
+    pub(crate) fn overfull_flag(&self) -> *const u8 {
+        self.overfull.as_ptr().cast()
+    }
+
     /// Whether an allocation has taken the heap past its capacity since it was last collected.
     pub(crate) fn is_overfull(&self) -> bool {
         self.overfull.load(Ordering::Relaxed)
@@ -701,6 +707,20 @@ mod tests {
     fn sweep(heap: &Heap, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
         // SAFETY: no other thread has the heap.
         unsafe { heap.sweep(is_live) }
+    }
+
+    /// Compiled code reads the flag of an overfull heap where it is: a byte that is zero for
+    /// as long as the heap is not overfull.
+    #[test]
+    fn should_tell_where_the_flag_of_an_overfull_heap_is() {
+        let heap = Heap::default();
+        let flag = heap.overfull_flag();
+        // SAFETY: the flag is a byte of the heap, which lives to the end of the test.
+        assert_eq!(unsafe { flag.read() }, 0);
+        heap.overfull.store(true, Ordering::Relaxed);
+        assert!(heap.is_overfull());
+        // SAFETY: as above.
+        assert_eq!(unsafe { flag.read() }, 1);
     }
 
     #[test]

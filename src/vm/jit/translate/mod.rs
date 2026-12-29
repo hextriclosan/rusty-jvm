@@ -31,7 +31,9 @@
 //! nothing of the instruction done, and the interpreter does the instruction and throws. So
 //! a frame that the code left is always as the interpreter has it.
 
+mod comparisons;
 mod constants;
+mod control;
 mod loads;
 mod math;
 mod stack;
@@ -41,9 +43,10 @@ use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
-use super::runtime::{leaves_at, step, Entry, LEFT, ON};
+use super::runtime::{leaves_at, overfull_flag, poll, step, Entry, GOES_ON, LEFT, ON};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
+use crate::vm::gc;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -86,6 +89,27 @@ struct Code<'a, 'b> {
     leave: Block,
     /// `runtime::leaves_at`, as the code calls it: its signature and where it is.
     leaves_at: (SigRef, usize),
+    /// `runtime::poll`, as the code calls it.
+    poll: (SigRef, usize),
+    /// Where the flag is that asks the thread to stop: a byte.
+    stop_flag: Value,
+    /// Whether the collector runs at every poll (`-XX:+GCStressAtSafepoints`): the code then
+    /// calls the VM at each of its polls, with no look at a flag.
+    stress: bool,
+    /// The blocks of the method.
+    blocks: &'a Blocks,
+    /// Where the code of each block of the method is. A block that the method does not get
+    /// to has none.
+    of_blocks: Vec<Option<Block>>,
+}
+
+/// Where the code is after the machine code of an instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    /// It goes on with what is written next.
+    On,
+    /// It went elsewhere, to the code of a block: nothing can be written after it here.
+    Ended,
 }
 
 impl Code<'_, '_> {
@@ -189,6 +213,90 @@ impl Code<'_, '_> {
         self.builder.switch_to_block(holds);
     }
 
+    /// Reads the `float` of the slot `slot`.
+    fn float_of(&mut self, slot: usize) -> Value {
+        let bits = self.value_of(slot);
+        self.builder
+            .ins()
+            .bitcast(types::F32, MemFlagsData::new(), bits)
+    }
+
+    /// Reads the `double` that the slot `slot` and the one after it hold.
+    fn double_of(&mut self, slot: usize) -> Value {
+        let bits = self.long_of(slot);
+        self.builder
+            .ins()
+            .bitcast(types::F64, MemFlagsData::new(), bits)
+    }
+
+    /// Where the code of the block is that starts at the instruction at `pc`, if the method
+    /// gets to one there.
+    fn block_at(&self, pc: usize) -> Option<Block> {
+        let number = self.blocks.number_of_block_at(pc)?;
+        self.of_blocks[number]
+    }
+
+    /// Whether a branch of the instruction at `from` to the instruction at `target` has
+    /// machine code: the method has a block that starts there.
+    fn can_branch_to(&self, target: usize) -> bool {
+        self.block_at(target).is_some() && self.blocks.depth_at(target).is_some()
+    }
+
+    /// Writes a branch of the instruction at `from` to the instruction at `target`, which
+    /// [`Self::can_branch_to`] said yes to. With `taken`, the branch is taken if that is not
+    /// zero, and the code goes on at `otherwise` if it is. With no `taken` it is always taken.
+    ///
+    /// A branch that does not go forward polls first (`docs/jit.md` §4.5): a loop of machine
+    /// code that never asks could not be stopped, and a collection would wait for it for
+    /// good. The code looks at two flags, that of the thread and that of the heap, and calls
+    /// the VM only when one is set.
+    fn branch_to(&mut self, taken: Option<(Value, Block)>, target: usize, from: usize) {
+        let to = self.block_at(target).expect("a block starts at the target");
+        let backward = target <= from;
+        let first = match backward {
+            true => self.builder.create_block(),
+            false => to,
+        };
+        match taken {
+            Some((taken, otherwise)) => self.builder.ins().brif(taken, first, &[], otherwise, &[]),
+            None => self.builder.ins().jump(first, &[]),
+        };
+        if !backward {
+            return;
+        }
+
+        self.builder.switch_to_block(first);
+        let polling = match self.stress {
+            true => first,
+            false => {
+                let flags = Self::flags();
+                let asked = self.builder.ins().load(types::I8, flags, self.stop_flag, 0);
+                let overfull_flag = overfull_flag() as usize;
+                let overfull_flag = self.builder.ins().iconst(types::I64, overfull_flag as i64);
+                let overfull = self.builder.ins().load(types::I8, flags, overfull_flag, 0);
+                let either = self.builder.ins().bor(asked, overfull);
+                let polling = self.builder.create_block();
+                self.builder.set_cold_block(polling);
+                self.builder.ins().brif(either, polling, &[], to, &[]);
+                self.builder.switch_to_block(polling);
+                polling
+            }
+        };
+        debug_assert_eq!(self.builder.current_block(), Some(polling));
+        let depth = self.blocks.depth_at(target).expect("a depth at the target");
+        let (signature, address) = self.poll;
+        let poll = self.builder.ins().iconst(types::I64, address as i64);
+        let at = self.builder.ins().iconst(types::I64, target as i64);
+        let deep = self.builder.ins().iconst(types::I64, depth as i64);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, poll, &[self.context, at, deep]);
+        let polled = self.builder.inst_results(call)[0];
+        let goes_on = self.builder.ins().icmp_imm_s(IntCC::Equal, polled, GOES_ON);
+        self.builder.ins().brif(goes_on, to, &[], self.leave, &[]);
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -209,19 +317,34 @@ impl Code<'_, '_> {
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`,
 /// which the method runs with an operand stack of `depth` slots, if the instruction is one
-/// that has machine code. Returns whether it is.
+/// that has machine code. `otherwise` is the code of the block after the instruction, where a
+/// branch that is not taken goes on. Returns where the code is after it, or `None` if the
+/// instruction has no machine code.
 fn in_machine_code(
     code: &mut Code<'_, '_>,
     op: u8,
     operands: &[u8],
     pc: usize,
     depth: usize,
-) -> bool {
-    constants::translate(code, op, operands, depth)
+    otherwise: Option<Block>,
+) -> Option<Flow> {
+    let goes_on = constants::translate(code, op, operands, depth)
         || loads::translate(code, op, operands, depth)
         || stores::translate(code, op, operands, depth)
         || stack::translate(code, op, depth)
-        || math::translate(code, op, pc, depth)
+        || math::translate(code, op, pc, depth);
+    if goes_on {
+        return Some(Flow::On);
+    }
+    comparisons::translate(code, op, operands, pc, depth, otherwise)
+        .or_else(|| control::translate(code, op, operands, pc))
+}
+
+/// Where a branch of the instruction at `pc` goes, whose operand is two bytes: so far from
+/// the instruction, forward or backward.
+fn target_of(operands: &[u8], pc: usize) -> usize {
+    let offset = i16::from_be_bytes([operands[0], operands[1]]);
+    pc.wrapping_add_signed(isize::from(offset))
 }
 
 /// Generates the machine code of a method with the code `code`, cut into `blocks`, for a
@@ -249,7 +372,7 @@ pub(in crate::vm::jit) fn translate_to_call(
     let step = step as *const () as usize;
     let mut made = Made::default();
     let (entry, bytes) = generator.method(|builder, given, call_conv| {
-        let (context, first_slot, way_in) = (given[0], given[1], given[2]);
+        let (context, first_slot, stop_flag, way_in) = (given[0], given[1], given[2], given[3]);
         let mut step_signature = Signature::new(call_conv);
         for _ in 0..4 {
             step_signature.params.push(AbiParam::new(types::I64));
@@ -261,6 +384,12 @@ pub(in crate::vm::jit) fn translate_to_call(
             leaves_at_signature.params.push(AbiParam::new(types::I64));
         }
         let leaves_at_signature = builder.import_signature(leaves_at_signature);
+        let mut poll_signature = Signature::new(call_conv);
+        for _ in 0..3 {
+            poll_signature.params.push(AbiParam::new(types::I64));
+        }
+        poll_signature.returns.push(AbiParam::new(types::I64));
+        let poll_signature = builder.import_signature(poll_signature);
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -295,13 +424,22 @@ pub(in crate::vm::jit) fn translate_to_call(
             context,
             leave,
             leaves_at: (leaves_at_signature, leaves_at as *const () as usize),
+            poll: (poll_signature, poll as *const () as usize),
+            stop_flag,
+            stress: gc::stress(),
+            blocks,
+            of_blocks,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
-            let Some(of_block) = of_blocks[number] else {
+            let Some(of_block) = code_of_the_method.of_blocks[number] else {
                 continue;
             };
             // the block after this one, if the method gets to it
-            let next_block = of_blocks.get(number + 1).copied().flatten();
+            let next_block = code_of_the_method
+                .of_blocks
+                .get(number + 1)
+                .copied()
+                .flatten();
             code_of_the_method.builder.switch_to_block(of_block);
             // whether the code written last goes on to what is written next
             let mut goes_on_here = true;
@@ -315,9 +453,17 @@ pub(in crate::vm::jit) fn translate_to_call(
                     .depth_at(pc)
                     .ok_or_else(|| format!("no depth of the operand stack at {pc}"))?;
                 let operands = &code[pc + 1..next];
-                if in_machine_code(&mut code_of_the_method, op, operands, pc, depth) {
+                // a branch that is not taken goes on at the block after its own
+                let otherwise = next_block.filter(|_| next == block.end);
+                let flow =
+                    in_machine_code(&mut code_of_the_method, op, operands, pc, depth, otherwise);
+                if let Some(flow) = flow {
                     made.in_machine_code += 1;
+                    goes_on_here = flow == Flow::On;
                     pc = next;
+                    if flow == Flow::Ended && pc < block.end {
+                        return Err(format!("the branch at {} is not the last of its block", pc));
+                    }
                     continue;
                 }
 

@@ -9,7 +9,7 @@
 use super::blocks::{Blocks, Constants};
 use super::frame::Slots;
 use super::log::Made;
-use super::runtime::{enter, step_up_to, Compiled, ENTERED, STOPS_AT};
+use super::runtime::{enter, step_up_to, Compiled, ENTERED, POLLED, STOPS_AT};
 use crate::vm::execution_engine::bytecode::Instructions;
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::execution_engine::opcode::*;
@@ -17,6 +17,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::heap::layout::testing::layout;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame, StackFrames};
 use jclassmodel::exception_table::ExceptionTableRecord;
@@ -100,15 +101,13 @@ pub(super) fn made_of(bytecode: &[u8]) -> Made {
 /// operand stack, each slot with its tag.
 pub(super) type Frame = (usize, Vec<Slot>, Vec<Slot>);
 
-/// A method of straight code, compiled for a test that runs its instructions both ways, on
-/// as many frames as the test has values to try.
+/// A method compiled for a test that runs its instructions both ways, on as many frames as
+/// the test has values to try.
 ///
 /// The code is the instructions that the test is about, and a last one that is not run, a
-/// return.
+/// return, which every way through the code gets to.
 pub(super) struct BothWays {
     method: &'static FrameMethod,
-    /// How many instructions the method has before the last one.
-    instructions: usize,
     /// Where the last instruction is.
     last: usize,
     /// What the compiler made of the method.
@@ -129,12 +128,7 @@ impl BothWays {
                 .unwrap();
         let made = translated.made;
         method.jit().keep(Compiled::new(translated.entry, blocks));
-        Self {
-            method,
-            instructions: instructions.starts().len() - 1,
-            last,
-            made,
-        }
+        Self { method, last, made }
     }
 
     /// Runs the instructions but the last both ways, and returns the frame after them.
@@ -144,8 +138,14 @@ impl BothWays {
     /// before the last instruction with the frame written back. The two frames have to be
     /// the same: the pc, the values, and their tags.
     pub(super) fn run(&self, set_up: impl Fn(&mut StackFrame)) -> Frame {
+        // the interpreter goes one instruction at a time, until the frame is at the last one
         let mut by_the_interpreter = StackFrames::new(vec![self.frame(&set_up)]);
-        interpreted(&mut by_the_interpreter, self.instructions).unwrap();
+        let mut steps = 0;
+        while by_the_interpreter.last().unwrap().pc() != self.last {
+            interpreted(&mut by_the_interpreter, 1).unwrap();
+            steps += 1;
+            assert!(steps < 1_000_000, "the method of the test does not end");
+        }
         let by_the_code = self.run_the_code(&set_up);
 
         let [by_the_interpreter] =
@@ -159,13 +159,38 @@ impl BothWays {
     /// returns the frame as the code left it: before the last instruction, or sooner if the
     /// code left by itself, as for a check that failed.
     pub(super) fn run_the_code(&self, set_up: impl Fn(&mut StackFrame)) -> Frame {
+        self.run_the_code_with(set_up, &JavaThread::safepoint()).0
+    }
+
+    /// [`Self::run_the_code`] on a thread that is asked to stop, as far as the code can tell:
+    /// the flag that the code looks at where it polls is set, and is that of a safepoint
+    /// which is nobody's. Returns the frame as the code left it, and how many times the code
+    /// called the VM for a poll.
+    pub(super) fn run_the_code_asked_to_stop(
+        &self,
+        set_up: impl Fn(&mut StackFrame),
+    ) -> (Frame, usize) {
+        let safepoint = Safepoint::new();
+        safepoint.ask_to_stop_for_a_test();
+        self.run_the_code_with(set_up, &safepoint)
+    }
+
+    /// Runs the code with `safepoint` as the one whose flag it looks at. Returns the frame as
+    /// the code left it, and how many times the code called the VM for a poll.
+    pub(super) fn run_the_code_with(
+        &self,
+        set_up: impl Fn(&mut StackFrame),
+        safepoint: &Safepoint,
+    ) -> (Frame, usize) {
         let mut frames = StackFrames::new(vec![self.frame(&set_up)]);
+        let polled_before = POLLED.with(|polled| polled.get());
         STOPS_AT.with(|stops_at| stops_at.set(Some(self.last as u64)));
-        let ended = entered_once(&mut frames);
+        let ended = entered_once_with(&mut frames, safepoint);
         STOPS_AT.with(|stops_at| stops_at.set(None));
         ended.unwrap();
+        let polled = POLLED.with(|polled| polled.get()) - polled_before;
         let [frame] = <[Frame; 1]>::try_from(state(&frames)).expect("the one frame of the test");
-        frame
+        (frame, polled)
     }
 
     fn frame(&self, set_up: impl Fn(&mut StackFrame)) -> StackFrame {
@@ -245,6 +270,11 @@ fn with_the_compiler(frames: &mut StackFrames) -> (Ended, usize) {
 /// Enters the code of the newest frame of `frames` once, at the instruction the frame is
 /// at, and gives back when the code has left.
 fn entered_once(frames: &mut StackFrames) -> Ended {
+    entered_once_with(frames, &JavaThread::safepoint())
+}
+
+/// [`entered_once`] with `safepoint` as the one whose flag the code looks at where it polls.
+fn entered_once_with(frames: &mut StackFrames, safepoint: &Safepoint) -> Ended {
     let frame = frames.last().unwrap();
     let compiled = frame.method().jit().compiled().unwrap();
     let block = compiled
@@ -256,6 +286,7 @@ fn entered_once(frames: &mut StackFrames) -> Ended {
     enter(
         compiled.entry,
         block,
+        safepoint,
         &mut run,
         frames,
         &mut last_value,

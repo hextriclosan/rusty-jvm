@@ -256,7 +256,9 @@ whole heap to keep still, a garbage collection first of all, requires that of
 stopped from outside. The interpreter [`poll`](vm/safepoint.rs)s a per-thread flag
 periodically (every ~4096 bytecodes — a local counter test each iteration, so the
 hot loop pays only a register increment; the poll is measurably free), and a
-thread that finds the flag raised stops itself. Only data a thread collected of
+thread that finds the flag raised stops itself. Compiled code, which the interpreter
+does not count, reads the same flag at every branch that does not go forward, and
+calls the VM to poll when it is raised ([jit.md](jit.md) §4.5). Only data a thread collected of
 itself ever crosses threads — never a live pointer into another thread's frames.
 
 **The two states of a thread.** Every thread that runs Java is known to the

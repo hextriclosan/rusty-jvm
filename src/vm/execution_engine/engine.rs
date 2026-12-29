@@ -303,6 +303,24 @@ impl<'a> Run<'a> {
         self.poll_counter % SAFEPOINT_POLL_INTERVAL == 0
     }
 
+    /// The poll of a branch backward of compiled code, whose frame is at the instruction that
+    /// the branch goes to. Compiled code calls for it when it found that the thread was asked
+    /// to stop or that the heap is overfull: then `counted` is not set, and the thread polls
+    /// here. With a collection at every poll (`-XX:+GCStressAtSafepoints`) compiled code calls
+    /// at each of its branches backward, and `counted` is set: the branch is counted as an
+    /// instruction is, and the thread polls where the count says so. A loop of machine code
+    /// then has a collection as often as a loop of the interpreter has.
+    pub(crate) fn poll_of_compiled_code(
+        &mut self,
+        stack_frames: &mut StackFrames,
+        counted: bool,
+    ) -> Result<()> {
+        if counted && !self.poll_is_due() {
+            return Ok(());
+        }
+        Self::poll(stack_frames)
+    }
+
     /// The poll between two instructions: stops the thread here if it was asked to stop, and
     /// collects if that is due. It is done seldom, so it finds the safepoint of the thread by
     /// itself each time.

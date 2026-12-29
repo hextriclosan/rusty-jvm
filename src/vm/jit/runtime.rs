@@ -9,6 +9,10 @@
 use super::blocks::Blocks;
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::engine::Run;
+use crate::vm::gc;
+use crate::vm::heap::heap::HEAP;
+use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrames;
 use std::any::Any;
@@ -17,9 +21,12 @@ use std::panic::AssertUnwindSafe;
 use tracing::span::EnteredSpan;
 
 /// The machine code of a method. It gets what its calls of the VM are handed back, which only
-/// the VM reads, where the slots of the frame are, and the number of the block to start at.
-/// It returns when it leaves.
-pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, u64);
+/// the VM reads, where the slots of the frame are, where the flag is that asks the thread to
+/// stop, and the number of the block to start at. It returns when it leaves.
+pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, *const u8, u64);
+
+/// What [`poll`] gives the code when the code goes on after it.
+pub(super) const GOES_ON: i64 = 0;
 
 /// What `step` gives the code when the frame is at the instruction after the one it did.
 pub(super) const ON: i64 = -2;
@@ -102,6 +109,8 @@ pub(crate) fn run(
     last_value: &mut Vec<i32>,
     span: &mut Option<EnteredSpan>,
 ) -> Result<()> {
+    // the code reads the flag of the safepoint of this thread at its branches backward
+    let safepoint = JavaThread::safepoint();
     while let Some(frame) = frames.last_mut() {
         if frame.take_way_in() {
             let entered = frame.method().jit().compiled().and_then(|compiled| {
@@ -109,7 +118,7 @@ pub(crate) fn run(
                 Some((compiled.entry, block))
             });
             if let Some((entry, block)) = entered {
-                enter(entry, block, run, frames, last_value, span)?;
+                enter(entry, block, &safepoint, run, frames, last_value, span)?;
                 continue;
             }
         }
@@ -127,9 +136,13 @@ thread_local! {
 
 /// Runs the code `entry` from its block `block`, for the newest frame of `frames`, until it
 /// leaves. An error is returned if an instruction of the code ended the run with one.
+///
+/// `safepoint` is the one whose flag the code looks at where it polls: that of the thread
+/// that runs the code, for a program.
 pub(super) fn enter(
     entry: Entry,
     block: u64,
+    safepoint: &Safepoint,
     run: &mut Run<'_>,
     frames: &mut StackFrames,
     last_value: &mut Vec<i32>,
@@ -156,8 +169,16 @@ pub(super) fn enter(
     // until the code has returned. `slots` is where the slots of that frame are, as many as
     // the method has locals and room on its operand stack. They stay there while the frame
     // lives, and the code leaves as soon as another frame is on top. Between two calls of
-    // `step` nothing but the code reads or writes them.
-    unsafe { entry((&raw mut context).cast(), slots, block) };
+    // `step` nothing but the code reads or writes them. The flag of the safepoint is a byte
+    // that the code only reads, and `safepoint` is held for as long as the code runs.
+    unsafe {
+        entry(
+            (&raw mut context).cast(),
+            slots,
+            safepoint.requested_flag(),
+            block,
+        )
+    };
     if let Some(panic) = context.panicked {
         // the panic goes on from here as if no generated code had been in its way
         std::panic::resume_unwind(panic);
@@ -240,6 +261,53 @@ pub(super) extern "C" fn leaves_at(context: *mut c_void, pc: u64, depth: u64) {
     if let Some(frame) = context.frames.last_mut() {
         frame.take_way_in();
     }
+}
+
+/// Where the flag of an overfull heap is, which compiled code reads where it polls: a byte
+/// that is zero for as long as the heap is not overfull. It is there for as long as the VM
+/// runs.
+pub(super) fn overfull_flag() -> *const u8 {
+    HEAP.overfull_flag()
+}
+
+/// The poll of a branch backward of compiled code, which goes to the instruction at `pc`,
+/// where the operand stack is `depth` slots deep. The code calls for it when it finds that
+/// the thread was asked to stop, or that the heap is overfull. With a collection at every
+/// poll (`-XX:+GCStressAtSafepoints`) it calls at each branch backward, and the branch is
+/// counted as an instruction of the interpreter is.
+///
+/// The frame is written back first: it is then as the interpreter has it before the
+/// instruction at `pc`, for whoever looks at it while the thread is stopped. Returns
+/// [`GOES_ON`], or [`LEFT`] if the poll ended the run with an error.
+pub(super) extern "C" fn poll(context: *mut c_void, pc: u64, depth: u64) -> i64 {
+    // SAFETY: as in `step`.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    if !context.write_back(pc, depth) {
+        return LEFT;
+    }
+    #[cfg(test)]
+    POLLED.with(|polled| polled.set(polled.get() + 1));
+    let counted = gc::stress();
+    let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        context.run.poll_of_compiled_code(context.frames, counted)
+    }));
+    match done {
+        Ok(Ok(())) => GOES_ON,
+        Ok(Err(error)) => {
+            context.failed = Some(error);
+            LEFT
+        }
+        Err(panic) => {
+            context.panicked = Some(panic);
+            LEFT
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times compiled code called [`poll`] on this thread: for the tests of the poll.
+    pub(super) static POLLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
