@@ -79,7 +79,13 @@ fn handle_push<T: StackValue + Display + Copy>(
 /// What a constant loads is found the first time, and kept for every later run of any
 /// instruction of the class that loads it ([`ConstantRefs`]).
 ///
+/// It is kept out of the interpreter loop. It is a kilobyte of code, and with it in the loop
+/// every instruction of a program costs two machine instructions more: a round of an empty
+/// loop takes 432 where it takes 420. Whether the compiler puts it there by itself changes
+/// with what else the crate has.
+///
 /// [`ConstantRefs`]: crate::vm::method_area::constant_refs::ConstantRefs
+#[inline(never)]
 fn load_constant(stack_frame: &mut StackFrame, code: u8) -> Result<()> {
     let cpoolindex = match code {
         LDC => stack_frame.extract_one_byte() as u16,

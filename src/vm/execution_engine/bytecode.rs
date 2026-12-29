@@ -121,6 +121,108 @@ pub(crate) fn read_i32(code: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_be_bytes(bytes.try_into().ok()?))
 }
 
+/// Marks a byte of the code that is inside an instruction, in the place of the number of the
+/// instruction that starts there.
+const NO_INSTRUCTION: u32 = u32::MAX;
+
+/// Where the instructions of a method start.
+#[derive(Debug)]
+pub(crate) struct Instructions {
+    /// In the order of the code.
+    starts: Vec<usize>,
+    /// For every byte of the code, which of `starts` it is, or [`NO_INSTRUCTION`] for one
+    /// inside an instruction.
+    indexes: Vec<u32>,
+}
+
+impl Instructions {
+    /// Those of `code`. `None` if the last of them is cut short.
+    pub(crate) fn of(code: &[u8]) -> Option<Self> {
+        let mut instructions = Instructions {
+            starts: Vec::new(),
+            indexes: vec![NO_INSTRUCTION; code.len()],
+        };
+        let mut pc = 0;
+        while pc < code.len() {
+            instructions.indexes[pc] = u32::try_from(instructions.starts.len()).ok()?;
+            instructions.starts.push(pc);
+            pc += instruction_length(code, pc)?;
+        }
+        Some(instructions)
+    }
+
+    /// Where each instruction starts, in the order of the code.
+    pub(crate) fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
+    /// Which instruction starts at `pc`, `None` if none does.
+    pub(crate) fn index_of(&self, pc: usize) -> Option<usize> {
+        let index = *self.indexes.get(pc)?;
+        (index != NO_INSTRUCTION).then_some(index as usize)
+    }
+}
+
+/// How a method gets from one instruction to another by itself, with nothing thrown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// To the instruction after it in the code.
+    On,
+    /// By a branch or a switch, to wherever in the code that goes.
+    Branch,
+}
+
+/// Calls `to` with where each instruction starts that the method can go on to by itself after
+/// the one at `pc`, and with how it gets there: the instruction after it, and those it
+/// branches to. A return and `athrow` go on to none. An exception that is thrown at the
+/// instruction is not a way of this kind: whoever follows the code takes the handlers around
+/// the instruction for it.
+///
+/// `None` for an instruction that cannot be followed: one that is cut short or branches to
+/// before the code, or one of a subroutine, `jsr` and `ret`, which no compiler has emitted
+/// since Java 6. `None` as well, at once, when `to` gives it back.
+pub(crate) fn go_on_from(
+    code: &[u8],
+    pc: usize,
+    mut to: impl FnMut(usize, Way) -> Option<()>,
+) -> Option<()> {
+    let op = *code.get(pc)?;
+    let next = pc + instruction_length(code, pc)?;
+    let target = |offset: i32| usize::try_from(pc as i64 + i64::from(offset)).ok();
+    match op {
+        JSR | JSR_W | RET => return None,
+        WIDE if code.get(pc + 1) == Some(&RET) => return None,
+        IFEQ..=IF_ACMPNE | IFNULL | IFNONNULL => {
+            to(target(i32::from(read_i16(code, pc + 1)?))?, Way::Branch)?;
+            to(next, Way::On)?;
+        }
+        GOTO => to(target(i32::from(read_i16(code, pc + 1)?))?, Way::Branch)?,
+        GOTO_W => to(target(read_i32(code, pc + 1)?)?, Way::Branch)?,
+        TABLESWITCH => {
+            let operands = pc + 1 + pad(pc + 1);
+            to(target(read_i32(code, operands)?)?, Way::Branch)?;
+            let low = read_i32(code, operands + 4)?;
+            let high = read_i32(code, operands + 8)?;
+            for case in 0..=i64::from(high) - i64::from(low) {
+                let offset = read_i32(code, operands + 12 + case as usize * 4)?;
+                to(target(offset)?, Way::Branch)?;
+            }
+        }
+        LOOKUPSWITCH => {
+            let operands = pc + 1 + pad(pc + 1);
+            to(target(read_i32(code, operands)?)?, Way::Branch)?;
+            let pairs = read_i32(code, operands + 4)?.max(0) as usize;
+            for pair in 0..pairs {
+                let offset = read_i32(code, operands + 8 + pair * 8 + 4)?;
+                to(target(offset)?, Way::Branch)?;
+            }
+        }
+        IRETURN..=RETURN | ATHROW => {}
+        _ => to(next, Way::On)?,
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

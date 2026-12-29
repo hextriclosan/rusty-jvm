@@ -18,7 +18,7 @@ graph TD
     HEAP["heap<br/>(object & array storage)"]
     EE["execution_engine<br/>(bytecode interpreter)"]
     STACK["stack<br/>(operand stack / frames)"]
-    JIT["jit<br/>(the door of the just-in-time compiler:<br/>counts calls and loop rounds)"]
+    JIT["jit<br/>(the just-in-time compiler, in work:<br/>counts calls and loop rounds,<br/>cuts a hot method into blocks)"]
     JNI["jni<br/>(JNI ABI bridge)"]
     SN["system_native<br/>(native method impls)"]
     PROPS["properties<br/>(system props / classpath)"]
@@ -311,6 +311,13 @@ door of its folder (`vm/jit/mod.rs`): a frame that starts is a call of its metho
 (`StackFrame::advance_pc`). With `-Xjit` each adds one to the count that the method keeps,
 and a method whose count gets to the threshold is hot. Without `-Xjit` each is the test of
 one flag. Nothing is compiled yet: [jit.md](jit.md) has the design and the plan.
+
+A method that gets hot has its code cut into blocks (`vm/jit/blocks.rs`): the runs of
+instructions that are entered at their first one only, the instructions where the loop can
+enter compiled code, and the depth of the operand stack at every instruction. The walk over
+the instructions that this goes by, and that the map of the reference locals goes by
+([garbage_collection.md](garbage_collection.md)), is in one place: `Instructions` and
+`go_on_from` in `vm/execution_engine/bytecode.rs`.
 
 ```mermaid
 flowchart TD

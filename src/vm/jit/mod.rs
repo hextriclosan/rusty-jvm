@@ -8,6 +8,7 @@
 //! The compiler is a feature of the crate, `jit`, which is on by default. This is the one file
 //! that asks whether it is on: a build without it has the same door, and nothing behind it.
 
+mod blocks;
 #[cfg(feature = "jit")]
 mod code;
 mod log;
@@ -16,7 +17,11 @@ mod policy;
 pub(crate) use policy::OfMethod;
 
 use crate::vm::error::Result;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::stack_frame::FrameMethod;
+use blocks::{Blocks, Constants};
+use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup};
+use jdescriptor::{MethodDescriptor, TypeDescriptor};
 
 /// Reads the options of the compiler as the VM starts: `-Xjit`, `-Xint`, `-Xcomp` and
 /// `-Xlog:jit` among `jvm_options`, those after `-X`, and `-XX:CompileThreshold` among
@@ -67,6 +72,87 @@ fn start() -> std::result::Result<&'static str, String> {
 #[cfg(not(feature = "jit"))]
 fn start() -> std::result::Result<&'static str, String> {
     Err("this build has no just-in-time compiler".to_string())
+}
+
+/// Compiles `method`, which got hot. For now that is the first step alone: its code is cut
+/// into blocks, with the ways in and the depth of the operand stack at every instruction, and
+/// `-Xlog:jit` tells what was found. A method that cannot be followed is told with the reason.
+fn compile(method: &FrameMethod) {
+    match blocks_of(method) {
+        Ok(blocks) => log::blocks(method, &blocks),
+        Err(reason) => log::not_compiled(method, &reason),
+    }
+}
+
+/// The blocks of `method`, or the reason that it is not compiled.
+fn blocks_of(method: &FrameMethod) -> std::result::Result<Blocks, String> {
+    let class = CLASSES
+        .get(method.class_name())
+        .map_err(|error| error.to_string())?;
+    let handlers: Vec<usize> = method
+        .exception_table()
+        .records()
+        .iter()
+        .map(|record| record.handler_pc() as usize)
+        .collect();
+    Blocks::of(
+        method.code(),
+        &handlers,
+        method.operand_stack_slots(),
+        &ConstantsOf(class.constant_pool()),
+    )
+    .map_err(|refused| refused.to_string())
+}
+
+/// What the blocks need of the constants of a class, read off its constant pool.
+struct ConstantsOf<'a>(&'a ConstantPool);
+
+impl ConstantsOf<'_> {
+    /// How many slots the arguments of a method of the descriptor `descriptor` take, and how
+    /// many its result.
+    fn slots_of_a_call(descriptor: &str) -> Option<(usize, usize)> {
+        let descriptor: MethodDescriptor = descriptor.parse().ok()?;
+        let arguments = descriptor
+            .parameter_types()
+            .iter()
+            .map(slots_of)
+            .sum::<Option<usize>>()?;
+        let result = match descriptor.return_type() {
+            TypeDescriptor::Void => 0,
+            returned => slots_of(returned)?,
+        };
+        Some((arguments, result))
+    }
+}
+
+impl Constants for ConstantsOf<'_> {
+    fn field_slots(&self, index: u16) -> Option<usize> {
+        let (_, _, descriptor) = self.0.get_full_field_info(index)?;
+        slots_of(&descriptor.parse().ok()?)
+    }
+
+    fn call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        let (_, _, descriptor) = self
+            .0
+            .get_full_method_info(index)
+            .or_else(|| self.0.get_full_interfacemethodref_info(index))?;
+        Self::slots_of_a_call(&descriptor)
+    }
+
+    fn dynamic_call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        let (_, _, descriptor) = self.0.get_invoke_dynamic(index)?;
+        Self::slots_of_a_call(&descriptor)
+    }
+}
+
+/// How many slots a value of the type `of` takes: two for a `long` and a `double`, one for
+/// any other, and `None` for `void`, which no value is of.
+fn slots_of(of: &TypeDescriptor) -> Option<usize> {
+    match of {
+        TypeDescriptor::Void => None,
+        TypeDescriptor::Long | TypeDescriptor::Double => Some(2),
+        _ => Some(1),
+    }
 }
 
 /// Counts a call of `method`: a frame of it starts. Without `-Xjit` it counts nothing, and

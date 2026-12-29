@@ -17,7 +17,7 @@
 //! two agree on what a method still holds. It is not liveness: a variable that is set on every
 //! way and never read again holds its object, as it does there.
 
-use crate::vm::execution_engine::bytecode::{instruction_length, pad, read_i16, read_i32};
+use crate::vm::execution_engine::bytecode::{go_on_from, Instructions};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::stack::stack_frame::ExceptionTable;
 use std::sync::OnceLock;
@@ -134,7 +134,7 @@ impl Map {
         }
         let instructions = Instructions::of(code)?;
         let words = locals.div_ceil(64);
-        let mut ways = Ways::new(instructions.starts.len(), words);
+        let mut ways = Ways::new(instructions.starts().len(), words);
 
         let mut at_first = vec![0; words];
         for (local, _) in arguments.iter().enumerate().filter(|(_, is)| **is) {
@@ -144,7 +144,7 @@ impl Map {
 
         let mut held = vec![0; words];
         while let Some(index) = ways.next() {
-            let pc = instructions.starts[index];
+            let pc = instructions.starts()[index];
             let op = code[pc];
             held.copy_from_slice(ways.held_at(index));
 
@@ -168,42 +168,12 @@ impl Map {
                 None => {}
             }
 
-            let next = pc + instruction_length(code, pc)?;
-            let to = |offset: i32| {
-                let target = usize::try_from(pc as i64 + i64::from(offset)).ok()?;
-                instructions.index_of(target)
-            };
-            match op {
-                JSR | JSR_W | RET => return None,
-                WIDE if code.get(pc + 1) == Some(&RET) => return None,
-                IFEQ..=IF_ACMPNE | IFNULL | IFNONNULL => {
-                    ways.lead(to(i32::from(read_i16(code, pc + 1)?))?, &held);
-                    ways.lead(instructions.index_of(next)?, &held);
-                }
-                GOTO => ways.lead(to(i32::from(read_i16(code, pc + 1)?))?, &held),
-                GOTO_W => ways.lead(to(read_i32(code, pc + 1)?)?, &held),
-                TABLESWITCH => {
-                    let operands = pc + 1 + pad(pc + 1);
-                    ways.lead(to(read_i32(code, operands)?)?, &held);
-                    let low = read_i32(code, operands + 4)?;
-                    let high = read_i32(code, operands + 8)?;
-                    for case in 0..=i64::from(high) - i64::from(low) {
-                        let offset = read_i32(code, operands + 12 + case as usize * 4)?;
-                        ways.lead(to(offset)?, &held);
-                    }
-                }
-                LOOKUPSWITCH => {
-                    let operands = pc + 1 + pad(pc + 1);
-                    ways.lead(to(read_i32(code, operands)?)?, &held);
-                    let pairs = read_i32(code, operands + 4)?.max(0) as usize;
-                    for pair in 0..pairs {
-                        let offset = read_i32(code, operands + 8 + pair * 8 + 4)?;
-                        ways.lead(to(offset)?, &held);
-                    }
-                }
-                IRETURN..=RETURN | ATHROW => {}
-                _ => ways.lead(instructions.index_of(next)?, &held),
-            }
+            // The ways on from here by the code itself. A subroutine, and code that is cut
+            // short or leads nowhere, is not followed: there is no telling for the method.
+            go_on_from(code, pc, |target, _| {
+                ways.lead(instructions.index_of(target)?, &held);
+                Some(())
+            })?;
         }
 
         let mut map = Map {
@@ -211,7 +181,7 @@ impl Map {
             changes: Vec::new(),
             bits: Vec::new(),
         };
-        for (index, start) in instructions.starts.iter().enumerate() {
+        for (index, start) in instructions.starts().iter().enumerate() {
             let last = map.changes.last().map(|(_, offset)| *offset);
             let offset = if !ways.reached[index] {
                 UNKNOWN
@@ -238,38 +208,6 @@ impl Map {
             map.changes.push((u32::try_from(code.len()).ok()?, UNKNOWN));
         }
         Some(map)
-    }
-}
-
-/// Where the instructions of a method start.
-struct Instructions {
-    /// In the order of the code.
-    starts: Vec<usize>,
-    /// For every byte of the code, which of `starts` it is, or [`UNKNOWN`] for one inside an
-    /// instruction.
-    indexes: Vec<u32>,
-}
-
-impl Instructions {
-    /// `None` if the last of them is cut short.
-    fn of(code: &[u8]) -> Option<Self> {
-        let mut instructions = Instructions {
-            starts: Vec::new(),
-            indexes: vec![UNKNOWN; code.len()],
-        };
-        let mut pc = 0;
-        while pc < code.len() {
-            instructions.indexes[pc] = u32::try_from(instructions.starts.len()).ok()?;
-            instructions.starts.push(pc);
-            pc += instruction_length(code, pc)?;
-        }
-        Some(instructions)
-    }
-
-    /// Which instruction starts at `pc`, `None` if none does.
-    fn index_of(&self, pc: usize) -> Option<usize> {
-        let index = *self.indexes.get(pc)?;
-        (index != UNKNOWN).then_some(index as usize)
     }
 }
 
