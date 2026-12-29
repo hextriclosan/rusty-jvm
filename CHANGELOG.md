@@ -17,6 +17,7 @@
 * An exception that is caught more than 32,767 bytes of code from the start of its method, in a large method: the VM stopped. A throw of an exception that is there already also takes a third of the time it took
 * A stack trace has up to 1,024 frames, as on the reference JVM: it had the newest 32. To make an exception also takes less than half the time it took
 * A call through a method handle takes 8% less time
+* A method handle of a method or of a field of an object, called on `null`, throws a `NullPointerException`: the VM stopped. A handle of more kinds can be called: `MethodHandles.identity`, `constant` and the handles made of them stopped the VM. A call through a method handle also takes another 30% less time, and joining strings with `+` 4% less
 
 
 # 0.7.0

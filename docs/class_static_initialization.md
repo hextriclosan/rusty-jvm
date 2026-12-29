@@ -28,6 +28,11 @@ calls on the same thread (which can happen when a `<clinit>` body itself
 triggers another use of the same class) are detected and allowed to proceed
 without deadlock.
 
+A class that is `Initialized` stays so. It says so by itself, in a flag next to
+the state (`JavaClass::is_initialized`), which the thread that initialized it
+sets with the state in hand. So whoever asks for a class to be initialized that
+is initialized already is told by one load, and takes no lock.
+
 ---
 
 ## Initialization Flow
@@ -35,6 +40,7 @@ without deadlock.
 ```mermaid
 flowchart TD
     ENTRY["StaticInit::initialize(class_name)\nor StaticInit::initialize_java_class(java_class)"]
+    FLAG{"the class says it\nis initialized?"}
     LOCK["Acquire ReentrantMutex lock\non class InitState"]
     CHECK{InnerState?}
     DONE_ALREADY([return Ok - already done])
@@ -45,10 +51,12 @@ flowchart TD
     INIT_PARENT["StaticInit::initialize_java_class(parent)\n(recursive - full flow)"]
     HAS_CLINIT{"&lt;clinit&gt;:()V\nexists?"}
     EXEC["Engine::execute(<clinit> StackFrame)"]
-    SET_DONE["Set InnerState → Initialized"]
+    SET_DONE["Set InnerState → Initialized,\nand the flag of the class"]
     RETURN([return Ok])
 
-    ENTRY --> LOCK
+    ENTRY --> FLAG
+    FLAG -- yes --> DONE_ALREADY
+    FLAG -- "no, or not yet" --> LOCK
     LOCK --> CHECK
     CHECK -- Initialized --> DONE_ALREADY
     CHECK -- Initializing --> DONE_RECURSIVE
@@ -84,8 +92,8 @@ flowchart TD
   before the subclass's own `<clinit>` runs, honoring [JVMS §5.5][jvms-5.5] step 7.
 
 * **No `<clinit>` → no overhead** - if a class has no static initializer the
-  state is still advanced to `Initialized` so further checks are O(1) mutex
-  acquires followed by an immediate return.
+  state is still advanced to `Initialized`, and its flag set, so a further
+  check is one load of the flag.
 
 * **A static call that needs no look** - `invokestatic` keeps the method it
   calls once the class is `Initialized`, a state a class never leaves

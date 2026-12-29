@@ -97,6 +97,9 @@ pub(crate) struct JavaClass {
     mirror_clazz_ref: OnceLock<i32>,
     /// Whether the JDK defined the class as a hidden one. See [`JavaClass::is_hidden`].
     hidden: AtomicBool,
+    /// Whether the class is initialized, which it then is for good. See
+    /// [`JavaClass::is_initialized`].
+    initialized: AtomicBool,
 }
 
 /// What the instructions of one class were found to mean: the fields they read and write, the
@@ -390,7 +393,22 @@ impl JavaClass {
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
             hidden: AtomicBool::new(false),
+            initialized: AtomicBool::new(false),
         }
+    }
+
+    /// Notes that the class is initialized: its initializer ran, and threw nothing. It is for
+    /// the one that initialized it to say so, with the state of the class in hand.
+    pub(crate) fn note_initialized(&self) {
+        self.initialized.store(true, Ordering::Release);
+    }
+
+    /// Whether the class is initialized, which it then is for good: one load tells, with no
+    /// lock taken. Until it is, the state of the class tells more, behind its lock
+    /// (`static_fields_init_state`): whether a thread is in its initializer, or it failed.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
     }
 
     /// Notes that the class is a hidden one: what defines it does so before it hands the
@@ -609,9 +627,16 @@ impl JavaClass {
     }
 
     pub fn get_method_by_index(&self, method_index: i64) -> Result<Arc<JavaMethod>> {
-        self.methods
-            .get_index(method_index as usize)
-            .map(|(_key, method)| Arc::clone(method))
+        self.method_by_index(method_index).cloned()
+    }
+
+    /// The method at `method_index` among those the class declares, where it is in the class:
+    /// for a look at it that keeps nothing of it.
+    pub(crate) fn method_by_index(&self, method_index: i64) -> Result<&Arc<JavaMethod>> {
+        usize::try_from(method_index)
+            .ok()
+            .and_then(|index| self.methods.get_index(index))
+            .map(|(_key, method)| method)
             .ok_or_else(|| {
                 Error::new_execution(&format!("Failed to get method by index {method_index}"))
             })
@@ -766,5 +791,34 @@ mod tests {
         assert!(class.is_hidden());
         class.mark_hidden();
         assert!(class.is_hidden());
+    }
+
+    #[test]
+    fn should_say_that_it_is_initialized_only_once_it_is_told_so() {
+        let name = "Shape".to_string();
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        assert!(!class.is_initialized());
+
+        class.note_initialized();
+        assert!(class.is_initialized());
+        // for good
+        class.note_initialized();
+        assert!(class.is_initialized());
+
+        // each class for itself
+        let other = "Square".to_string();
+        let other = JavaClass::synthetic(other.clone(), other, None, IndexSet::new());
+        assert!(!other.is_initialized());
+    }
+
+    #[test]
+    fn should_have_no_method_at_an_index_it_has_none_at() {
+        let name = "Shape".to_string();
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        // a class of no methods has none at any index, and an index is not below zero
+        for index in [0, 1, -1, i64::MAX, i64::MIN] {
+            assert!(class.method_by_index(index).is_err(), "index {index}");
+            assert!(class.get_method_by_index(index).is_err(), "index {index}");
+        }
     }
 }

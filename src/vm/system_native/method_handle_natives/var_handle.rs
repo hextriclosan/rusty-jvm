@@ -130,7 +130,7 @@ pub(crate) fn var_handle_access(
             .chain(coordinates_and_values.iter().copied())
             .map(StackValueKind::from)
             .collect::<Vec<_>>();
-        return Executor::invoke_method(&implementation, &args);
+        return Executor::invoke_method(implementation, &args);
     };
 
     let taken_parameters = taken.parameter_types().get(1..).unwrap_or_default();
@@ -166,7 +166,7 @@ pub(crate) fn var_handle_access(
         args.push(value.into_argument());
     }
 
-    let result = Executor::invoke_method(&implementation, &args)?;
+    let result = Executor::invoke_method(implementation, &args)?;
 
     let result_type = call_site.return_type();
     if *result_type == TypeDescriptor::Void {
@@ -211,7 +211,7 @@ fn direct_handle(handle_ref: i32) -> Result<i32> {
 /// resolved yet is resolved by `VarForm.getMemberName`, which raises
 /// `UnsupportedOperationException` with the mode's name for a mode the handle leaves out, as one
 /// for a `final` field leaves out every mode that writes.
-fn implementation(handle_ref: i32, ordinal: usize) -> Result<Arc<JavaMethod>> {
+fn implementation(handle_ref: i32, ordinal: usize) -> Result<&'static Arc<JavaMethod>> {
     let vform_ref = FORM.reference(handle_ref)?;
     let table_ref = MEMBER_NAMES.reference(vform_ref)?;
     if table_ref == 0 {
@@ -303,7 +303,7 @@ fn display_after_the_handle(method: &MethodDescriptor) -> String {
 }
 
 /// `method` as `MethodType.toString` shows it, such as `(Probe,int)long`.
-fn display_method_type(method: &MethodDescriptor) -> String {
+pub(crate) fn display_method_type(method: &MethodDescriptor) -> String {
     let parameters = method
         .parameter_types()
         .iter()

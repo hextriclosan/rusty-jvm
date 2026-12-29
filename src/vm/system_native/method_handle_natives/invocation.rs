@@ -1,10 +1,15 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::exception::pending_helpers::{
+    set_pending_null_pointer_exception_of_no_instruction,
+    set_pending_null_pointer_exception_with_message,
+};
 use crate::vm::execution_engine::common::{last_frame_mut, push_typed};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::{ClassKey, HeapValue};
 use crate::vm::helper::{klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::field::FieldValue;
@@ -22,42 +27,88 @@ use crate::vm::system_native::method_handle_natives::offsets::{
 };
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::*;
+use crate::vm::system_native::method_handle_natives::var_handle::display_method_type;
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::Lazy;
 use std::env;
 use std::sync::Arc;
 
+const METHOD_HANDLE: &str = "java/lang/invoke/MethodHandle";
 const DIRECT_METHOD_HANDLE: &str = "java/lang/invoke/DirectMethodHandle";
 const BOUND_METHOD_HANDLE: &str = "java/lang/invoke/BoundMethodHandle";
+const CALL_SITE: &str = "java/lang/invoke/CallSite";
 const MUTABLE_CALL_SITE: &str = "java/lang/invoke/MutableCallSite";
-const AS_VARARGS_COLLECTOR: &str = "java/lang/invoke/MethodHandleImpl$AsVarargsCollector";
-const COUNTING_WRAPPER: &str = "java/lang/invoke/MethodHandleImpl$CountingWrapper";
-const SIMPLE_METHOD_HANDLE: &str = "java/lang/invoke/SimpleMethodHandle";
 
 /// What a call through a method handle reads of the handle each time: found once, each of them.
 static MEMBER: KnownField = KnownField::new(DIRECT_METHOD_HANDLE, "member");
-static FORM: KnownField = KnownField::new("java/lang/invoke/MethodHandle", "form");
+static FORM: KnownField = KnownField::new(METHOD_HANDLE, "form");
 static VMENTRY: KnownField = KnownField::new("java/lang/invoke/LambdaForm", "vmentry");
 
 static DEBUG_SPECIES_PRINTING: Lazy<bool> =
     Lazy::new(|| env::var("DEBUG_SPECIES_PRINTING").is_ok());
 
-pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
-    let handle_name = HEAP.get_instance_name(handle_ref)?;
-    if handle_name.starts_with(DIRECT_METHOD_HANDLE) {
-        return direct_method_handle_invocation(handle_ref, method_args);
-    } else if handle_name.starts_with(BOUND_METHOD_HANDLE)
-        || handle_name == AS_VARARGS_COLLECTOR
-        || handle_name == SIMPLE_METHOD_HANDLE
-        || handle_name == COUNTING_WRAPPER
-    {
-        return bound_method_handle_invocation(handle_ref, method_args);
-    } else if handle_name == MUTABLE_CALL_SITE {
-        // todo: ends with CallSite?
-        return mutable_call_site_invocation(handle_ref, method_args, &handle_name);
+/// How a handle is called, which the class of the handle tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A handle of a member of a class: called by what its member is.
+    Direct,
+    /// A handle with a form: called by the method that its form was compiled to.
+    WithForm,
+    /// A call site that is asked for its target, which is called in its place.
+    MutableCallSite,
+    /// No handle that the VM calls.
+    Other,
+}
+
+/// How far below `java.lang.Object` a class is that extends `MethodHandle`, or `CallSite`.
+const BELOW_METHOD_HANDLE: usize = 2;
+
+impl Kind {
+    /// Of the handle `handle_ref`. A class has the classes above it for good, each at its
+    /// place below `Object`: the classes that an instance has at the first places tell, with
+    /// no name copied or looked up ([`Layout::class_at`](crate::vm::heap::layout::Layout::class_at)).
+    fn of(handle_ref: i32) -> Self {
+        let kind = HEAP.inspect(handle_ref, |object| match object {
+            HeapValue::Object(handle) => Self::of_classes(|depth| handle.class_at(depth)),
+            HeapValue::Arr(_) => Kind::Other,
+        });
+        kind.unwrap_or(Kind::Other)
     }
 
-    unimplemented!("invoke_exact: handle: {} is not supported", handle_name)
+    /// Of a handle of a class that has the class `class_at(depth)` at `depth` classes below
+    /// `java.lang.Object`.
+    fn of_classes<'a>(class_at: impl Fn(usize) -> Option<&'a str>) -> Self {
+        match (
+            class_at(BELOW_METHOD_HANDLE - 1),
+            class_at(BELOW_METHOD_HANDLE),
+        ) {
+            // the handle of a member itself, and its kinds for a constructor, a field and the
+            // others
+            (Some(METHOD_HANDLE), Some(DIRECT_METHOD_HANDLE)) => Kind::Direct,
+            // every other handle has a form: a bound handle of any species, a simple one, one
+            // that collects its last arguments, one that stands for another
+            (Some(METHOD_HANDLE), _) => Kind::WithForm,
+            // the class itself: a class below it has a target of its own kind
+            (Some(CALL_SITE), Some(MUTABLE_CALL_SITE))
+                if class_at(BELOW_METHOD_HANDLE + 1).is_none() =>
+            {
+                Kind::MutableCallSite
+            }
+            _ => Kind::Other,
+        }
+    }
+}
+
+pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
+    match Kind::of(handle_ref) {
+        Kind::Direct => direct_method_handle_invocation(handle_ref, method_args),
+        Kind::WithForm => bound_method_handle_invocation(handle_ref, method_args),
+        Kind::MutableCallSite => mutable_call_site_invocation(handle_ref, method_args),
+        Kind::Other => unimplemented!(
+            "invoke_exact: handle: {} is not supported",
+            HEAP.get_instance_name(handle_ref)?
+        ),
+    }
 }
 
 fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Result<()> {
@@ -65,6 +116,15 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
     // A handle of a method is called by what its member was resolved to, which is read off the
     // member by where it is: the member is not read as a whole, with its names, for each call.
     let reference_kind = MemberName::reference_kind_of(member_name_ref)?;
+    // A member of an object is called on one. The JDK checks the receiver of a handle in Java
+    // code that the VM does not run, so the VM throws what that code throws.
+    let on_an_object = matches!(
+        reference_kind,
+        REF_invokeVirtual | REF_invokeInterface | REF_invokeSpecial | REF_getField | REF_putField
+    );
+    if on_an_object && method_args.first() == Some(&0) {
+        return no_receiver(reference_kind, member_name_ref);
+    }
     if matches!(
         reference_kind,
         REF_invokeVirtual
@@ -78,9 +138,9 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
             // names, which is not what the method is declared as: by the names, below.
             if reference_kind != REF_invokeVirtual || !method.is_polymorphic_signature() {
                 if matches!(reference_kind, REF_invokeStatic | REF_newInvokeSpecial) {
-                    StaticInit::initialize_java_class(&class)?;
+                    StaticInit::initialize_java_class(class)?;
                 }
-                return invoke_resolved_method(reference_kind, &class, &method, None, method_args);
+                return invoke_resolved_method(reference_kind, class, method, None, method_args);
             }
         }
     }
@@ -104,6 +164,25 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
     }
 }
 
+/// Leaves the `NullPointerException` of a handle that was called on no object for the caller
+/// to throw. It has no message, but for a method of an interface, where the JDK tells the
+/// member: `Cannot invoke Shape.name()String/invokeInterface with null receiver`.
+fn no_receiver(reference_kind: ReferenceKind, member_name_ref: i32) -> Result<()> {
+    if reference_kind != REF_invokeInterface {
+        return set_pending_null_pointer_exception_of_no_instruction();
+    }
+
+    let member_name = MemberName::new(member_name_ref)?;
+    let method_type = MethodType::new(member_name.type_obj_ref())?;
+    let descriptor = format!("{}{}", method_type.ptype_names(), method_type.rtype_name());
+    set_pending_null_pointer_exception_with_message(&format!(
+        "Cannot invoke {}.{}{}/invokeInterface with null receiver",
+        member_name.class_name().replace('/', "."),
+        member_name.name(),
+        display_method_type(&descriptor.parse()?),
+    ))
+}
+
 fn bound_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Result<()> {
     if *DEBUG_SPECIES_PRINTING {
         print_species(handle_ref, 0)?;
@@ -113,9 +192,13 @@ fn bound_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resul
     // which is read off the entry by where it is. An entry that was not resolved is looked for
     // by its names.
     let vmentry_ref = VMENTRY.reference(FORM.reference(handle_ref)?)?;
-    let method_to_invoke = match MemberName::resolved_method_of(vmentry_ref)? {
+    let by_its_names;
+    let method_to_invoke: &JavaMethod = match MemberName::resolved_method_of(vmentry_ref)? {
         Some((_class, method)) => method,
-        None => entry_by_its_names(vmentry_ref)?,
+        None => {
+            by_its_names = entry_by_its_names(vmentry_ref)?;
+            &by_its_names
+        }
     };
 
     let mut new_args = Vec::with_capacity(1 + method_args.len());
@@ -131,7 +214,7 @@ fn bound_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resul
             method_to_invoke.name_signature(),
             SignatureOrigin::ResolvedMethod,
             &new_args,
-            &method_to_invoke,
+            method_to_invoke,
             method_to_invoke.class_name(),
         )
     })?
@@ -216,14 +299,13 @@ fn print_species(handle_ref: i32, indent: usize) -> Result<()> {
     Ok(())
 }
 
-fn mutable_call_site_invocation(
-    mutable_call_site_ref: i32,
-    method_args: &[i32],
-    handle_name: &str,
-) -> Result<()> {
-    let target_ref =
-        Executor::invoke_non_static_method(handle_name, "getTarget", mutable_call_site_ref, &[])?
-            [0];
+fn mutable_call_site_invocation(mutable_call_site_ref: i32, method_args: &[i32]) -> Result<()> {
+    let target_ref = Executor::invoke_non_static_method(
+        MUTABLE_CALL_SITE,
+        "getTarget",
+        mutable_call_site_ref,
+        &[],
+    )?[0];
     invoke_exact(target_ref, method_args)
 }
 
@@ -266,35 +348,29 @@ fn invoke_resolved_method(
 ) -> Result<()> {
     // todo: merge me with opcodes logic including proper exception handling
     // todo: cover functionality below with test within MethodHandleExample
-    let (method_to_invoke, method_args) = match reference_kind {
+    // What is called is the method as it is, with the arguments as they came, for every kind
+    // but two: neither is copied for a call.
+    let of_the_receiver;
+    let with_the_instance;
+    let (method_to_invoke, method_args): (&JavaMethod, &[i32]) = match reference_kind {
         // nothing overrides a private method, a final one or a constructor: the class of the
         // receiver is not asked, which may have a method of its own by that name
         REF_invokeVirtual | REF_invokeInterface if resolved.is_never_overridden() => {
-            (Arc::clone(resolved), method_args.to_owned())
+            (resolved, method_args)
         }
         REF_invokeVirtual | REF_invokeInterface => {
-            let reference = method_args
+            let receiver = *method_args
                 .first()
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
-            let instance_type_class_name = HEAP.get_instance_name(*reference)?;
             let full_method_signature = named.unwrap_or_else(|| resolved.name_signature());
-
-            let java_method =
-                lookup::lookup_instance_method(&instance_type_class_name, full_method_signature)?
-                    .ok_or_else(|| {
-                        Error::new_constant_pool(&format!(
-                    "invoke_exact_method: Error getting instance type JavaMethod by class name {instance_type_class_name} and full signature {full_method_signature} getting virtual_method"
-                ))
-                    })?;
-
-            (Arc::clone(&java_method), method_args.to_owned())
+            of_the_receiver = method_of_the_receiver(receiver, full_method_signature)?;
+            (&of_the_receiver, method_args)
         }
-        REF_invokeSpecial => (Arc::clone(resolved), method_args.to_owned()),
-        REF_invokeStatic => (Arc::clone(resolved), method_args.to_owned()),
-        REF_newInvokeSpecial => (
-            Arc::clone(resolved),
-            mimic_new(resolved_class.this_class_name(), method_args)?,
-        ),
+        REF_invokeSpecial | REF_invokeStatic => (resolved, method_args),
+        REF_newInvokeSpecial => {
+            with_the_instance = mimic_new(resolved_class.this_class_name(), method_args)?;
+            (resolved, &with_the_instance)
+        }
         REF_getField | REF_putField | REF_getStatic | REF_putStatic => {
             unreachable!(
                 "Reference kind `{:?}` is not supposed to be used with invoke_exact_method",
@@ -310,11 +386,38 @@ fn invoke_resolved_method(
             stack_frames,
             method_to_invoke.name_signature(),
             SignatureOrigin::ResolvedMethod,
-            method_args.as_slice(),
-            &method_to_invoke,
+            method_args,
+            method_to_invoke,
             method_to_invoke.class_name(),
         )
     })?
+}
+
+/// What the class of the object `receiver` has for the method of the name and the type
+/// `full_method_signature`, as a virtual call asks.
+///
+/// The class of an instance is at the place of its id, with its table of methods: no name of
+/// a class is copied or looked up. A method that the table has not, and the method of an
+/// array, is looked for by the name of the class.
+fn method_of_the_receiver(receiver: i32, full_method_signature: &str) -> Result<Arc<JavaMethod>> {
+    if let Some(ClassKey::Instance(klass_id)) = HEAP.class_key(receiver) {
+        if let Some(method) = CLASSES
+            .by_id(klass_id)?
+            .vtable()?
+            .get(full_method_signature)
+        {
+            return Ok(Arc::clone(method));
+        }
+    }
+
+    let instance_type_class_name = HEAP.get_instance_name(receiver)?;
+    lookup::lookup_instance_method(&instance_type_class_name, full_method_signature)?.ok_or_else(
+        || {
+            Error::new_constant_pool(&format!(
+                "invoke_exact_method: Error getting instance type JavaMethod by class name {instance_type_class_name} and full signature {full_method_signature} getting virtual_method"
+            ))
+        },
+    )
 }
 
 /// Extracts the resolved method name and its class from the `MemberName`.
@@ -452,4 +555,118 @@ fn prepare_static_field(
     let type_descriptor = klass.get_static_field_descriptor_by_offset(offset)?.clone();
 
     Ok((field, type_descriptor, args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kind of a handle of a class that has `classes` above it and itself, from
+    /// `java.lang.Object` down.
+    fn kind_of(classes: &[&str]) -> Kind {
+        Kind::of_classes(|depth| classes.get(depth).copied())
+    }
+
+    const OBJECT: &str = "java/lang/Object";
+
+    #[test]
+    fn should_tell_a_handle_of_a_member_by_the_class_above_it() {
+        assert_eq!(
+            kind_of(&[OBJECT, METHOD_HANDLE, DIRECT_METHOD_HANDLE]),
+            Kind::Direct
+        );
+        // its kinds for a field, a constructor and the others are classes below it
+        for below in [
+            "Accessor",
+            "StaticAccessor",
+            "Constructor",
+            "Special",
+            "Interface",
+        ] {
+            let class = format!("{DIRECT_METHOD_HANDLE}${below}");
+            assert_eq!(
+                kind_of(&[OBJECT, METHOD_HANDLE, DIRECT_METHOD_HANDLE, &class]),
+                Kind::Direct,
+                "{class}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_call_every_other_handle_by_its_form() {
+        let species = "java/lang/invoke/BoundMethodHandle$Species_LL";
+        let delegating = "java/lang/invoke/DelegatingMethodHandle";
+        for classes in [
+            vec![OBJECT, METHOD_HANDLE, BOUND_METHOD_HANDLE],
+            vec![OBJECT, METHOD_HANDLE, BOUND_METHOD_HANDLE, species],
+            vec![
+                OBJECT,
+                METHOD_HANDLE,
+                BOUND_METHOD_HANDLE,
+                "java/lang/invoke/SimpleMethodHandle",
+            ],
+            vec![
+                OBJECT,
+                METHOD_HANDLE,
+                delegating,
+                "java/lang/invoke/MethodHandleImpl$AsVarargsCollector",
+            ],
+            vec![
+                OBJECT,
+                METHOD_HANDLE,
+                delegating,
+                "java/lang/invoke/MethodHandleImpl$CountingWrapper",
+            ],
+            vec![
+                OBJECT,
+                METHOD_HANDLE,
+                delegating,
+                "java/lang/invoke/MethodHandleImpl$IntrinsicMethodHandle",
+            ],
+            vec![
+                OBJECT,
+                METHOD_HANDLE,
+                delegating,
+                "java/lang/invoke/MethodHandleImpl$WrappedMember",
+            ],
+        ] {
+            assert_eq!(kind_of(&classes), Kind::WithForm, "{classes:?}");
+        }
+    }
+
+    #[test]
+    fn should_tell_a_call_site_that_changes_its_target() {
+        assert_eq!(
+            kind_of(&[OBJECT, CALL_SITE, MUTABLE_CALL_SITE]),
+            Kind::MutableCallSite
+        );
+        // a class below it, and the other kinds of call sites, are not asked in this way
+        for classes in [
+            vec![OBJECT, CALL_SITE, MUTABLE_CALL_SITE, "samples/OwnCallSite"],
+            vec![OBJECT, CALL_SITE, "java/lang/invoke/ConstantCallSite"],
+            vec![OBJECT, CALL_SITE, "java/lang/invoke/VolatileCallSite"],
+            vec![OBJECT, CALL_SITE],
+        ] {
+            assert_eq!(kind_of(&classes), Kind::Other, "{classes:?}");
+        }
+    }
+
+    #[test]
+    fn should_call_nothing_that_is_no_handle() {
+        for classes in [
+            vec![OBJECT],
+            vec![OBJECT, "java/lang/String"],
+            vec![OBJECT, "java/lang/Number", "java/lang/Integer"],
+            // a class with the name of a handle at another place than a handle has it
+            vec![OBJECT, "samples/Base", METHOD_HANDLE],
+            vec![OBJECT, "samples/Base", DIRECT_METHOD_HANDLE],
+            vec![OBJECT, DIRECT_METHOD_HANDLE],
+            vec![OBJECT, "samples/Base", MUTABLE_CALL_SITE],
+            vec![],
+        ] {
+            assert_eq!(kind_of(&classes), Kind::Other, "{classes:?}");
+        }
+        // `MethodHandle` itself is abstract: an object of it alone would be called by its form
+        assert_eq!(kind_of(&[OBJECT, METHOD_HANDLE]), Kind::WithForm);
+    }
 }

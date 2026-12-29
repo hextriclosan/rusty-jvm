@@ -282,6 +282,36 @@ Array.newInstance(int.class, 0): an array of 0
 }
 
 #[test]
+fn should_call_a_handle_of_each_kind() {
+    // A handle of each kind, called many times. Handles of members: static methods, with wide
+    // arguments too; methods of an interface and of a class on objects of five classes, each
+    // of which runs what its class has for the method; the method of the class above; a
+    // constructor, a private method, and fields of an object and of a class. A member of an
+    // object called on null throws a NullPointerException, with the member in its message for
+    // a method of an interface and with no message otherwise. Handles with a form: with
+    // arguments put in, bound to an object, with a filter, with arguments in another order,
+    // with a test, and one that collects its arguments. A call site that changes its target,
+    // and one that does not. The class of a static method is initialized at the first call of
+    // its handle, once, and a class whose initializer throws fails each call as the reference
+    // JVM has it. Output matches the reference JVM.
+    assert_success(
+        "samples.methodhandles.kinds.MethodHandleKindsExample",
+        r#"static methods: 385258566586050
+methods of an interface: circle/a circle ball/the ball square/a square ball/the ball circle/a circle 7100
+methods of a class: circle ball Circle text 7 true true
+the method of the class above: circle ball
+no object: of an interface: Cannot invoke samples.methodhandles.kinds.MethodHandleKindsExample$Shape.name()String/invokeInterface with null receiver, of a class: null, bound: Cannot invoke samples.methodhandles.kinds.MethodHandleKindsExample$Shape.name()String/invokeInterface with null receiver; of an interface: Cannot invoke samples.methodhandles.kinds.MethodHandleKindsExample$Shape.name()String/invokeInterface with null receiver, of a class: null, bound: Cannot invoke samples.methodhandles.kinds.MethodHandleKindsExample$Shape.name()String/invokeInterface with null receiver
+a constructor and fields: 40200 counter 199 200 20200
+no object for a member: a private method: null, a field read: null, a field written: null
+handles with a form: 66100 a a+b a+1+2+c empty full
+call sites: 11 101 102 7 11
+a class initialized by a handle: 1275 [the handle is there, Late is initialized]
+a class that fails to initialize: ExceptionInInitializerError(no) NoClassDefFoundError NoClassDefFoundError [Failing is initialized]
+"#,
+    );
+}
+
+#[test]
 fn should_find_each_of_many_classes_by_its_objects_and_its_mirror() {
     // Many classes at once: 800 classes of arrays, of eight types of elements and of one to a
     // hundred dimensions, so that the VM has more than a thousand classes. Each of them is

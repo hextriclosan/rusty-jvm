@@ -159,6 +159,17 @@ impl Layout {
         self.classes.contains_key(class_name)
     }
 
+    /// The name of the class that is `depth` classes below `java.lang.Object` on the way to
+    /// the class of the instances: `Object` itself at zero. `None` if the class is not that
+    /// far below `Object`.
+    ///
+    /// A class has the classes above it for good, each at its depth. So who knows how far
+    /// below `Object` a class is, asks whether an instance is of it with one look here, and
+    /// no name is hashed.
+    pub(crate) fn class_at(&self, depth: usize) -> Option<&str> {
+        self.classes.get_index(depth).map(|(name, _)| name.as_str())
+    }
+
     /// The field `field_name` as code that names the class `class_name` means it: the one that
     /// class declares, or else the one the nearest class above it does. `None` if the instance
     /// has no such class or none of those classes has such a field.
@@ -269,6 +280,23 @@ mod tests {
                 ("Child", &[("name", "[B"), ("ratio", "D"), ("live", "Z")]),
             ],
         )
+    }
+
+    #[test]
+    fn should_have_each_class_at_its_place_below_object() {
+        let of_a_child = of_a_child();
+        assert_eq!(of_a_child.class_at(0), Some("java/lang/Object"));
+        assert_eq!(of_a_child.class_at(1), Some("Parent"));
+        assert_eq!(of_a_child.class_at(2), Some("Child"));
+        // the class is not further below `Object` than that
+        assert_eq!(of_a_child.class_at(3), None);
+        assert_eq!(of_a_child.class_at(usize::MAX), None);
+        // what it has at a place is a class it is of
+        assert!(of_a_child.has_class("Parent") && of_a_child.has_class("Child"));
+
+        let of_object = layout(1, 16, &[("java/lang/Object", &[])]);
+        assert_eq!(of_object.class_at(0), Some("java/lang/Object"));
+        assert_eq!(of_object.class_at(1), None);
     }
 
     #[test]

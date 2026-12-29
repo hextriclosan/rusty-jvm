@@ -27,18 +27,20 @@ impl StaticInit {
         Self::initialize_java_class(&java_class)
     }
 
+    /// Initializes `java_class` unless it is initialized (JVMS §5.5). A class that is
+    /// initialized says so by itself, and its state is not taken in hand.
+    #[cfg_attr(optimized, inline(always))]
     pub fn initialize_java_class(java_class: &JavaClass) -> Result<()> {
+        if java_class.is_initialized() {
+            return Ok(());
+        }
         Self::initialization_impl(java_class)
     }
 
     /// Whether `java_class` is initialized, which it then is for good: its initializer ran, and
-    /// threw nothing. It is not yet for the thread that runs the initializer, nor for one that
-    /// asks while another thread has the state in hand, which may ask again.
+    /// threw nothing. It is not yet for the thread that runs the initializer.
     pub(crate) fn is_initialized(java_class: &JavaClass) -> bool {
-        java_class
-            .static_fields_init_state()
-            .try_lock()
-            .is_some_and(|state| state.get_inner_state() == InnerState::Initialized)
+        java_class.is_initialized()
     }
 
     fn initialization_impl(java_class: &JavaClass) -> Result<()> {
@@ -71,6 +73,8 @@ impl StaticInit {
                     match Self::initialize_superclass_and_run_initializer(java_class) {
                         Ok(()) => {
                             guard.set_inner_state(InnerState::Initialized);
+                            // from here on the class tells it by itself, with no lock
+                            java_class.note_initialized();
                             return Ok(());
                         }
                         Err(error) => {
