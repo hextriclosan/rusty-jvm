@@ -156,6 +156,44 @@ whose mirror refers to it as its component type, is made. `java/lang/Object` and
 VM starts and one thread runs: a mirror is an instance of the second, which is a subclass of
 the first.
 
+### 2.4 A class by its name: `Class.forName`
+
+`Class.forName` takes the name of a class with dots between its parts, or the name of a
+class of arrays as `Class.getName` gives it: `[I`, `[[D`, `[Ljava.lang.String;`. Its native
+(`for_name0` in `vm/system_native/class.rs`) tells first what the name is the name of, as the
+native of the JDK does, and goes by that:
+
+| The name | How its class is found |
+|---|---|
+| of a class or an interface: `java.lang.String` | by the class loader (`ClassLoader.loadClass`), or by the VM itself where the loader is null. It is initialized if the caller asks for that. |
+| of a class of arrays of primitives: `[I`, `[[D` | the VM has it, or makes it. No loader is asked. |
+| of a class of arrays of objects: `[Ljava.lang.String;` | the loader finds the class of the elements, and the VM makes the class of arrays (§2.3). A loader loads no class of arrays by itself. The class of the elements is not initialized. |
+| none of these | no class is looked for |
+
+```mermaid
+flowchart TD
+    N["Class.forName(name, initialize, loader)"] --> S{"a slash in the name?"}
+    S -- yes --> X1["ClassNotFoundException<br/>the name as it is"]
+    S -- no --> D["dots to slashes"]
+    D --> W{"what is it the name of?"}
+    W -- "nothing: [, [X, [Lfoo, int[], 256 dimensions" --> X2["ClassNotFoundException<br/>the name with slashes"]
+    W -- "a class" --> L["the loader loads it,<br/>or the VM where there is none"]
+    W -- "arrays of primitives" --> A["the class of arrays"]
+    W -- "arrays of objects" --> E["the loader loads the class<br/>of the elements"]
+    E --> A
+    L -- "not found" --> X3["ClassNotFoundException"]
+    E -- "not found" --> X3
+    L --> I["initialize it, if asked"]
+```
+
+A `ClassNotFoundException` tells of the class that was not found as the reference JVM does.
+A loader tells of the class that it was to load, with dots: `no.such.Class` for
+`[Lno.such.Class;`. Where there is no loader the VM tells of the name it was asked for, with
+slashes: `[Lno/such/Class;`.
+
+No class is found by the letter of a primitive type, `I` or `Z`, as none is by `int`. The VM
+has the classes of the primitive types by those letters, for itself.
+
 ---
 
 ## 3. Heap Memory Model
@@ -979,8 +1017,12 @@ a class loader of the JDK and the version of a module of the JDK:
 - **`MethodHandle.invoke` calls a handle as `invokeExact` does.** It does not convert its
   arguments to the types of the handle, and does not collect them for a method of a varying
   number of arguments: `handle.invoke("a", "b")` for `join(String, Object...)` stops the VM.
-- **`Class.forName` finds no class of arrays by its name:** `Class.forName("[I")` throws a
-  `ClassNotFoundException`.
+- **A class loader finds more than it has.** The VM finds a class by its name alone, so
+  `Class.forName(name, false, null)` and the platform class loader find a class of the class
+  path, where the reference JVM throws a `ClassNotFoundException`.
+- **A class in no package that has the letter of a primitive type for its name**, `I` or `Z`,
+  is not told from the primitive type: the VM has the classes of the primitive types by those
+  names.
 - **A call by reflection before `java.lang.invoke` is in use shows the native in a stack
   trace:** `DirectMethodHandleAccessor$NativeAccessor.invoke0` and `invoke`. The reference
   JVM has `java.lang.invoke` in use from its start, and shows

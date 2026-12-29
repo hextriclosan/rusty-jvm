@@ -750,6 +750,100 @@ negative_destPosPlusLengthTooBig: java.lang.ArrayIndexOutOfBoundsException: arra
 }
 
 #[test]
+fn should_find_a_class_of_arrays_by_its_name() {
+    // Class.forName takes the name of a class of arrays as Class.getName gives it: [I, [[D,
+    // [Ljava.lang.String;. A class loader loads no such class: the VM makes it, once the
+    // loader has found the class of the elements, which is not initialized for it. The
+    // fixture finds arrays of each primitive type, of classes of the JDK and of the program,
+    // by the loader of the program, by the platform loader and by no loader; a class whose
+    // initializer prints stays quiet until it is asked for itself; every class of arrays is
+    // found again by the name that it gives. Then come 44 names that are refused, each
+    // with the message of the reference JVM: a name that is no descriptor, a class that is
+    // not there, a name with a slash, the letter of a primitive type, 256 dimensions.
+    assert_success(
+        "samples.reflection.arrays.byname.ClassOfArraysByNameExample",
+        r#"[Z: true
+[B: true
+[S: true
+[C: true
+[I: true
+[F: true
+[J: true
+[D: true
+[[I: true
+[[[J: true
+  it is the class of arrays: true int [I int[] java.lang.Object
+[Ljava.lang.String;: true
+[[Ljava.lang.Object;: true
+[Ljava.util.Map$Entry;: true
+a class of the program: true
+  twice: true
+an interface of the program: true
+a class not used yet: [Ljava.util.concurrent.CopyOnWriteArraySet; java.util.concurrent.CopyOnWriteArraySet
+by the loader of the program: true
+  of a class of the program: true
+by the platform loader: true
+  of a class of the JDK: true
+by no loader: true
+  of a class of the JDK: true
+loadClass: ClassNotFoundException [I
+the class of arrays of Loud: Loud
+and of arrays of arrays: 68
+an array of it: 2
+  Loud is initialized
+now the class itself: Loud
+by the name that the class gives: true true true true true true
+255 dimensions: 256
+'[': ClassNotFoundException [
+'[[': ClassNotFoundException [[
+'[L': ClassNotFoundException [L
+'[L;': ClassNotFoundException [L;
+'[Ljava.lang.String': ClassNotFoundException [Ljava/lang/String
+'[java.lang.String;': ClassNotFoundException [java/lang/String;
+'[Ljava.lang.String;;': ClassNotFoundException [Ljava/lang/String;;
+'[Ljava.lang.String;x': ClassNotFoundException [Ljava/lang/String;x
+'[X': ClassNotFoundException [X
+'[V': ClassNotFoundException [V
+'[II': ClassNotFoundException [II
+'[I;': ClassNotFoundException [I;
+'[i': ClassNotFoundException [i
+'[Lint;': ClassNotFoundException int
+'[LI;': ClassNotFoundException I
+'[[': ClassNotFoundException [[
+'[Ljava/lang/String;': ClassNotFoundException [Ljava/lang/String;
+'[L[I;': ClassNotFoundException [L[I;
+'[Lno.such.Class;': ClassNotFoundException no.such.Class
+'[[Lno.such.Class;': ClassNotFoundException no.such.Class
+'I': ClassNotFoundException I
+'Z': ClassNotFoundException Z
+'V': ClassNotFoundException V
+'int': ClassNotFoundException int
+'int[]': ClassNotFoundException int[]
+'java.lang.String[]': ClassNotFoundException java/lang/String[]
+'Ljava.lang.String;': ClassNotFoundException Ljava/lang/String;
+'': ClassNotFoundException 
+' [I': ClassNotFoundException  [I
+'[I ': ClassNotFoundException [I 
+'[LJ;': ClassNotFoundException J
+'[[LV;': ClassNotFoundException V
+'[[[...257': ClassNotFoundException 257
+'[[[...274': ClassNotFoundException 274
+by no loader '[X': ClassNotFoundException [X
+by no loader 'no.such.Class': ClassNotFoundException no/such/Class
+by no loader 'I': ClassNotFoundException I
+by no loader '[LI;': ClassNotFoundException [LI;
+by no loader 'java.lang.String[]': ClassNotFoundException java/lang/String[]
+by no loader 'java/lang/String': ClassNotFoundException java/lang/String
+'java/lang/String': ClassNotFoundException java/lang/String
+'no.such.Class': ClassNotFoundException no.such.Class
+by no loader '[Lno.such.Class;': ClassNotFoundException [Lno/such/Class;
+by no loader '[Ljava.lang.String': ClassNotFoundException [Ljava/lang/String
+no name: NullPointerException
+"#,
+    );
+}
+
+#[test]
 fn should_make_an_array_of_many_dimensions_by_reflection() {
     // Array.newInstance(Class, int...) makes an array of arrays whose type is known only as
     // the program runs. The fixture makes them of each primitive type, of classes, of an
