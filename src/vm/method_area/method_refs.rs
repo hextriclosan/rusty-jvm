@@ -25,6 +25,7 @@ use once_cell::race::OnceBox;
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::ops::Deref;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// What the constants of one class were found to call. There is one of these for each class
@@ -106,6 +107,11 @@ pub(crate) struct MethodRef {
     /// a call of a method of a polymorphic signature does: every other method has its own, so
     /// most constants have none of these.
     types_of_the_call: OnceBox<MethodDescriptor>,
+    /// The `MethodType` object of those types, once a call of a method handle by this constant
+    /// asked for it: zero until then, and [`NO_TYPE_OF_THE_CALL`] if it could not be made.
+    /// The table that it comes from holds the object for good (`MethodTypes`): this is a copy
+    /// of its reference, and no root.
+    type_of_the_call: AtomicI32,
     /// What `invokestatic` calls, kept once the class of it is initialized: from then on there
     /// is nothing left to do before the call.
     of_static: OnceLock<Target>,
@@ -174,6 +180,10 @@ fn argument_chunks(descriptor: &MethodDescriptor) -> Result<usize> {
     })
 }
 
+/// What a constant keeps where the `MethodType` object of its call could not be made. No
+/// object has this reference.
+const NO_TYPE_OF_THE_CALL: i32 = -1;
+
 impl MethodRef {
     /// The constant that names the method `method_name` of the descriptor `descriptor` in the
     /// class `class_name`, with nothing found for it yet.
@@ -194,6 +204,7 @@ impl MethodRef {
             argument_chunks,
             argument_references,
             types_of_the_call: OnceBox::new(),
+            type_of_the_call: AtomicI32::new(0),
             of_static: OnceLock::new(),
             of_special: OnceLock::new(),
             of_first_classes: Default::default(),
@@ -228,6 +239,29 @@ impl MethodRef {
             })?;
             Ok(Box::new(descriptor.parse()?))
         })
+    }
+
+    /// The `MethodType` object of the types a call by this constant is written with, if a call
+    /// asked for it before: `Some(None)` if it could not be made then, and `None` if no call
+    /// asked yet.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn type_of_the_call(&self) -> Option<Option<i32>> {
+        match self.type_of_the_call.load(Ordering::Relaxed) {
+            0 => None,
+            NO_TYPE_OF_THE_CALL => Some(None),
+            kept => Some(Some(kept)),
+        }
+    }
+
+    /// Keeps `method_type_ref` as the `MethodType` object of the types a call by this
+    /// constant is written with, or that there is none to be had. Whoever keeps an object has
+    /// it from the table that holds it for good, where there is one object for a descriptor:
+    /// two threads keep the same one.
+    pub(crate) fn keep_type_of_the_call(&self, method_type_ref: Option<i32>) {
+        self.type_of_the_call.store(
+            method_type_ref.unwrap_or(NO_TYPE_OF_THE_CALL),
+            Ordering::Relaxed,
+        );
     }
 
     pub(crate) fn is_of_interface(&self) -> bool {
@@ -327,6 +361,29 @@ mod tests {
     /// Whether `implementation` is the very method `method`.
     fn is(implementation: Option<Implementation>, method: &Arc<JavaMethod>) -> bool {
         implementation.is_some_and(|found| std::ptr::eq(&*found, &**method))
+    }
+
+    #[test]
+    fn should_keep_the_method_type_of_a_call_once_it_was_asked_for() {
+        let invoke = method_ref("(ILjava/lang/String;)J");
+        // no call asked yet
+        assert_eq!(invoke.type_of_the_call(), None);
+
+        invoke.keep_type_of_the_call(Some(4711));
+        assert_eq!(invoke.type_of_the_call(), Some(Some(4711)));
+        // of this constant alone
+        assert_eq!(
+            method_ref("(ILjava/lang/String;)J").type_of_the_call(),
+            None
+        );
+    }
+
+    #[test]
+    fn should_keep_that_the_method_type_of_a_call_could_not_be_made() {
+        let invoke = method_ref("(Lno/such/Class;)V");
+        invoke.keep_type_of_the_call(None);
+        // asked, and none: a call does not ask for it again
+        assert_eq!(invoke.type_of_the_call(), Some(None));
     }
 
     #[test]

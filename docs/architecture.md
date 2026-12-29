@@ -700,6 +700,36 @@ Two calls read their member as a whole, with its names: a call of a field, and a
 call of a method of a polymorphic signature, which looks for what the member names and not
 for what the method is declared as.
 
+**The types of the place that calls.** `invokeExact` and `invoke` have no types of their
+own: each place in the code is written with its own, in the descriptor of its constant. A
+handle has a type too, a `MethodType` object, and the JDK has one such object for a type.
+So the VM keeps the `MethodType` of a place, made by the JDK from the descriptor the first
+time the place calls, and a handle is of the types of the place if its type is that object
+(`invoke_exactly` and `invoke_generic`):
+
+| | The handle is of the types of the place | It is not |
+|---|---|---|
+| `invokeExact` | the handle is called | a `WrongMethodTypeException` that tells both types: `handle's method type (int)int but found (Integer)int` |
+| `invoke` | the handle is called | the handle that `handle.asType(the type of the place)` gives is called in its place. `asType` is Java code of the JDK: it boxes, unboxes, widens and casts the arguments and the result, collects the last arguments for a method with a variable number of them, and throws a `WrongMethodTypeException` for a call that cannot be converted. |
+| `invokeBasic` | nothing is compared: the Java code of the JDK that calls by it has seen to the types |
+
+```mermaid
+flowchart TD
+    I["handle.invoke(args)<br/>at a place written with (Integer)int"] --> K{"the MethodType of the place:<br/>kept with its constant?"}
+    K -- "no: the first call" --> M["MethodType.fromMethodDescriptorString,<br/>kept by the VM for good"]
+    M --> C
+    K -- yes --> C{"the type of the handle<br/>is that object?"}
+    C -- yes --> X["call the handle"]
+    C -- no --> A["handle.asType(the type of the place)"]
+    A -- "cannot be converted" --> W["WrongMethodTypeException"]
+    A --> X2["call the handle it gives"]
+```
+
+The `MethodType` objects of the places are in a table of the method area by their
+descriptors (`MethodTypes`), which is a root of the collector, and the constant of a place has
+the reference. Where the JDK cannot make the type of a place, as it finds the classes of a
+descriptor by their names, the place calls its handles as they are.
+
 ### 5.5 A call by reflection
 
 `Method.invoke` and `Constructor.newInstance` are Java code of the JDK, which calls the
@@ -1014,9 +1044,9 @@ a class loader of the JDK and the version of a module of the JDK:
 ## 9. What is not there yet
 
 - **`Class.isHidden()` is false for a hidden class.**
-- **`MethodHandle.invoke` calls a handle as `invokeExact` does.** It does not convert its
-  arguments to the types of the handle, and does not collect them for a method of a varying
-  number of arguments: `handle.invoke("a", "b")` for `join(String, Object...)` stops the VM.
+- **The type of a place that calls a method handle is made with the class loader of the
+  program.** Where a place names a class that only another loader finds, its type is not
+  made, and its calls are not compared with the types of their handles.
 - **A class loader finds more than it has.** The VM finds a class by its name alone, so
   `Class.forName(name, false, null)` and the platform class loader find a class of the class
   path, where the reference JVM throws a `ClassNotFoundException`.

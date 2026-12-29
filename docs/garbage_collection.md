@@ -98,6 +98,8 @@ its parent announces it.
   `Method` and `Constructor` objects made of its members, and the call sites its
   `invokedynamic` instructions are linked to;
 - the constants resolved so far (strings, classes, method types and method handles);
+- the method types of the places in the code that call a method handle
+  ([architecture.md](architecture.md) §5.4);
 - the modules, the main thread and its thread groups, the platform and system class loaders;
 - global JNI references;
 - the reference objects the collector cleared that the Reference Handler has not taken yet

@@ -15,9 +15,11 @@ pub(crate) fn invoke_polymorphic(
     args: &[i32],
 ) -> Result<Vec<i32>> {
     match (class_name, method_name) {
-        ("java/lang/invoke/MethodHandle", "invokeExact") => method_handle_invoke_exact_wrp(args),
+        ("java/lang/invoke/MethodHandle", "invokeExact") => {
+            method_handle_invoke_exact_wrp(call_site, args)
+        }
         ("java/lang/invoke/MethodHandle", "invokeBasic") => method_handle_invoke_basic_wrp(args),
-        ("java/lang/invoke/MethodHandle", "invoke") => method_handle_invoke_wrp(args),
+        ("java/lang/invoke/MethodHandle", "invoke") => method_handle_invoke_wrp(call_site, args),
         // Every polymorphic method of `VarHandle` is one of its access modes.
         ("java/lang/invoke/VarHandle", access_mode) => {
             let types_of_the_call = call_site.map(MethodRef::types_of_the_call).transpose()?;

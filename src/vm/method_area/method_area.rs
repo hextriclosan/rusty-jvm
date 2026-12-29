@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::ldc_resolution_manager::LdcConstant;
 use crate::vm::execution_engine::ldc_resolution_manager::LdcResolutionManager;
+use crate::vm::execution_engine::ldc_resolution_manager::MethodTypes;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::klass;
@@ -46,22 +47,31 @@ pub(crate) struct MethodArea {
     modules_mapping: HashMap<String, String>,
     modules: Arc<Modules>,
     ldc_resolution_manager: LdcResolutionManager,
+    /// The method types of the places in the code that call `MethodHandle.invoke`.
+    method_types: MethodTypes,
     system_thread_id: OnceCell<i32>, // main thread, spawned by VM
     system_thread_group_id: OnceCell<i32>, // root "system" thread group, created by VM
     main_thread_group_id: OnceCell<i32>, // "main" thread group (child of system), holds the main thread
 }
 
 impl MethodArea {
-    /// The constants resolved so far, the modules, the classes waiting for `java.base` to be
-    /// defined, and the main thread with its groups.
+    /// The constants resolved so far, the method types of calls that are kept, the modules, the
+    /// classes waiting for `java.base` to be defined, and the main thread with its groups.
     fn roots(&self) -> Result<Vec<i32>> {
         let mut roots = self.ldc_resolution_manager.references()?;
+        roots.extend(self.method_types.references());
         roots.extend(self.modules.registry().iter().map(|module| *module.value()));
         roots.extend(self.modules.base_classes_to_patch().lock().iter().flatten());
         roots.extend(self.system_thread_id.get());
         roots.extend(self.system_thread_group_id.get());
         roots.extend(self.main_thread_group_id.get());
         Ok(roots)
+    }
+
+    /// The method types that the VM keeps for the places in the code that call
+    /// `MethodHandle.invoke`.
+    pub(crate) fn method_types(&self) -> &MethodTypes {
+        &self.method_types
     }
 
     pub(crate) fn init() -> Result<()> {
@@ -88,6 +98,7 @@ impl MethodArea {
             modules_mapping,
             modules: Arc::new(Modules::new()),
             ldc_resolution_manager: LdcResolutionManager::default(),
+            method_types: MethodTypes::default(),
             system_thread_id: OnceCell::new(),
             system_thread_group_id: OnceCell::new(),
             main_thread_group_id: OnceCell::new(),
