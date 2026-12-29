@@ -1,6 +1,7 @@
 //! When a method is compiled: the options that turn the compiler on and set its threshold, and
 //! the counter of a method.
 
+use super::runtime::Compiled;
 use crate::vm::error::{Error, Result};
 use crate::vm::stack::stack_frame::FrameMethod;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -97,7 +98,27 @@ pub(super) fn turn_off() {
 /// Whether the compiler is on.
 #[inline(always)]
 pub(super) fn on() -> bool {
+    #[cfg(test)]
+    if ON_FOR_THIS_TEST.with(std::cell::Cell::get) {
+        return true;
+    }
     ON.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the compiler is on for the unit test that this thread runs. The VM of the unit
+    /// tests is started with no option, and a test that turned its compiler on would turn it
+    /// on for the tests of the other threads.
+    static ON_FOR_THIS_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns the compiler on for the unit test that this thread runs: a branch backward then
+/// leaves its note on the frame. Nothing is compiled by it, as the VM of the unit tests has
+/// no threshold.
+#[cfg(test)]
+pub(crate) fn turn_on_for_this_test() {
+    ON_FOR_THIS_TEST.with(|on| on.set(true));
 }
 
 /// Counts a call or a loop round of `method`, with the compiler on, and has the method compiled
@@ -113,10 +134,22 @@ pub(super) fn count(method: &FrameMethod) {
     }
 }
 
-/// What the compiler keeps for a method: how many of its calls and loop rounds were counted.
-#[derive(Debug)]
+/// What the compiler keeps for a method: how many of its calls and loop rounds were counted,
+/// and its code, once it has any.
 pub(crate) struct OfMethod {
     count: AtomicU32,
+    /// The machine code of the method. A method is compiled once, by the thread whose count
+    /// made it hot, and the code is there for as long as the VM runs.
+    code: OnceLock<Compiled>,
+}
+
+impl std::fmt::Debug for OfMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfMethod")
+            .field("count", &self.count)
+            .field("compiled", &self.code.get().is_some())
+            .finish()
+    }
 }
 
 /// The count of a method that is never hot. No threshold is that large.
@@ -127,6 +160,7 @@ impl OfMethod {
     pub(crate) const fn new() -> Self {
         Self {
             count: AtomicU32::new(0),
+            code: OnceLock::new(),
         }
     }
 
@@ -134,7 +168,18 @@ impl OfMethod {
     pub(crate) const fn never() -> Self {
         Self {
             count: AtomicU32::new(NEVER),
+            code: OnceLock::new(),
         }
+    }
+
+    /// The code of the method, if it was compiled.
+    pub(crate) fn compiled(&self) -> Option<&Compiled> {
+        self.code.get()
+    }
+
+    /// Keeps `compiled` as the code of the method. A method has its first code for good.
+    pub(super) fn keep(&self, compiled: Compiled) {
+        let _ = self.code.set(compiled);
     }
 
     /// Adds one to the count, and tells whether that made the method hot: the count got to

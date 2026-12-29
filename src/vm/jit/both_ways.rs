@@ -1,0 +1,408 @@
+//! A small method run both ways, for the unit tests of the compiler (`docs/jit.md` §11): its
+//! bytecode is written in the test, the interpreter runs it on one frame and compiled code on
+//! another, and the two must end the same, with the same frames after.
+//!
+//! The tests of the loop that enters compiled code, and of what the code calls, are here as
+//! well: they need a method that was compiled. The folder has this file only in a build of
+//! the tests with the feature `jit`.
+
+use super::blocks::{Blocks, Constants};
+use super::runtime::{enter, Compiled, ENTERED};
+use crate::vm::execution_engine::engine::Run;
+use crate::vm::execution_engine::opcode::*;
+use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::java_instance::JavaInstance;
+use crate::vm::heap::layout::testing::layout;
+use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::stack::slot::Slot;
+use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame, StackFrames};
+use jclassmodel::exception_table::ExceptionTableRecord;
+use jclassmodel::CatchType;
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+/// The constants of the methods of these tests: each call is of a method that takes
+/// nothing and returns an `int`. No test runs the call itself: it has the frames as they
+/// are when the method that was called is about to return, or to throw.
+struct EachCallGivesAnInt;
+
+impl Constants for EachCallGivesAnInt {
+    fn field_slots(&self, _: u16) -> Option<usize> {
+        None
+    }
+
+    fn call_slots(&self, _: u16) -> Option<(usize, usize)> {
+        Some((0, 1))
+    }
+
+    fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
+        None
+    }
+}
+
+const LOCALS: usize = 4;
+const STACK: usize = 4;
+
+/// A method of the code `bytecode` with the handlers `handlers`, compiled.
+fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
+    let starts: Vec<usize> = handlers
+        .iter()
+        .map(|handler| handler.handler_pc() as usize)
+        .collect();
+    let method = FrameMethod::new(
+        Arc::new("test:()V".to_string()),
+        Arc::new("Test".to_string()),
+        LOCALS,
+        STACK,
+        Arc::new(bytecode.to_vec()),
+        Arc::new(BTreeMap::new()),
+        Arc::new(ExceptionTable::new(handlers)),
+    )
+    .kept();
+    let blocks = Blocks::of(bytecode, &starts, STACK, &EachCallGivesAnInt).unwrap();
+    let generator = super::generator().unwrap();
+    let translated = super::translate::translate(generator, bytecode, &blocks).unwrap();
+    method.jit().keep(Compiled::new(translated.entry, blocks));
+    method
+}
+
+/// A handler for every exception that the instructions from `start_pc` to `end_pc` throw.
+fn handler(start_pc: u16, end_pc: u16, handler_pc: u16) -> ExceptionTableRecord {
+    ExceptionTableRecord::new(start_pc, end_pc, handler_pc, CatchType::Any)
+}
+
+/// An object to throw, of a class that no table of classes has.
+fn thrown() -> i32 {
+    let of_a_throwable = layout(990_002, 16, &[("java/lang/Object", &[])]);
+    HEAP.create_instance(JavaInstance::new(of_a_throwable))
+}
+
+/// What tells one state of the frames of a run from another: of each frame, where it is,
+/// its locals and its operand stack, each slot with its tag.
+fn state(frames: &StackFrames) -> Vec<(usize, Vec<Slot>, Vec<Slot>)> {
+    frames
+        .iter()
+        .map(|frame| {
+            let (locals, operand_stack) = frame.slots_for_a_test();
+            (frame.pc(), locals.to_vec(), operand_stack.to_vec())
+        })
+        .collect()
+}
+
+/// How a run of `frames` ends: what its last frame returned, or the error.
+type Ended = std::result::Result<Vec<i32>, String>;
+
+/// Runs `frames` by the interpreter alone, for `steps` instructions or to its end.
+fn interpreted(frames: &mut StackFrames, steps: usize) -> Ended {
+    let in_flight = JavaThread::in_flight();
+    let (mut last_value, mut span) = (vec![], None);
+    let mut run = Run::start(&in_flight).map_err(|error| error.to_string())?;
+    for _ in 0..steps {
+        if frames.is_empty() {
+            break;
+        }
+        run.step_out_of_line(frames, &mut last_value, &mut span)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(last_value)
+}
+
+/// Runs `frames` to the end by the loop of a run with the compiler on. Returns how the run
+/// ended, and how many times the loop entered compiled code.
+fn with_the_compiler(frames: &mut StackFrames) -> (Ended, usize) {
+    let entered_before = ENTERED.with(|entered| entered.get());
+    let ended = (|| {
+        let in_flight = JavaThread::in_flight();
+        let (mut last_value, mut span) = (vec![], None);
+        let mut run = Run::start(&in_flight).map_err(|error| error.to_string())?;
+        super::run(&mut run, frames, &mut last_value, &mut span)
+            .map_err(|error| error.to_string())?;
+        Ok(last_value)
+    })();
+    (
+        ended,
+        ENTERED.with(|entered| entered.get()) - entered_before,
+    )
+}
+
+/// Enters the code of the newest frame of `frames` once, at the instruction the frame is
+/// at, and gives back when the code has left.
+fn entered_once(frames: &mut StackFrames) -> Ended {
+    let frame = frames.last().unwrap();
+    let compiled = frame.method().jit().compiled().unwrap();
+    let block = compiled
+        .way_in_at(frame.pc())
+        .unwrap_or_else(|| panic!("no way in at {}", frame.pc()));
+    let in_flight = JavaThread::in_flight();
+    let (mut last_value, mut span) = (vec![], None);
+    let mut run = Run::start(&in_flight).map_err(|error| error.to_string())?;
+    enter(
+        compiled.entry,
+        block,
+        &mut run,
+        frames,
+        &mut last_value,
+        &mut span,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(last_value)
+}
+
+///  0 iconst_0, istore_1            sum = 0
+///  2 iload_0, ifle 16              ← the head of the loop: while (n > 0)
+///  6 iload_1, iload_0, iadd, istore_1
+/// 10 iinc 0 -1
+/// 13 goto 2
+/// 16 iload_1, ireturn
+const SUM_DOWN: [u8; 18] = [
+    ICONST_0, ISTORE_1, ILOAD_0, IFLE, 0, 13, ILOAD_1, ILOAD_0, IADD, ISTORE_1, IINC, 0, 0xff,
+    GOTO, 0xff, 0xf5, ILOAD_1, IRETURN,
+];
+
+#[test]
+fn should_run_a_method_from_its_start_as_the_interpreter_does() {
+    let method = compiled_method(&SUM_DOWN, Vec::new());
+    for n in [0, 1, 2, 10, 100] {
+        let frame = || {
+            let mut frame = StackFrame::new(method);
+            frame.set_local(0, n);
+            frame
+        };
+        let mut one = StackFrames::new(vec![frame()]);
+        let mut other = StackFrames::new(vec![frame()]);
+        let by_the_interpreter = interpreted(&mut one, usize::MAX);
+        let (by_the_code, entered) = with_the_compiler(&mut other);
+        assert_eq!(by_the_code, by_the_interpreter, "{n}");
+        assert_eq!(by_the_code, Ok(vec![n * (n + 1) / 2]), "{n}");
+        assert!(other.is_empty());
+        // The loop entered the code once, at the start of the method, and the code ran all
+        // the rounds and the return: a branch inside a method does not make it leave.
+        assert_eq!(entered, 1, "{n}");
+    }
+}
+
+#[test]
+fn should_enter_a_method_at_the_head_of_its_loop() {
+    let method = compiled_method(&SUM_DOWN, Vec::new());
+    let compiled = method.jit().compiled().unwrap();
+    // the start and the head of the loop, and nowhere else
+    assert_eq!(compiled.way_in_at(0), Some(0));
+    assert_eq!(compiled.way_in_at(2), Some(1));
+    for pc in [1, 3, 6, 10, 13, 16, 17, 18] {
+        assert_eq!(compiled.way_in_at(pc), None, "{pc}");
+    }
+
+    // Three rounds by the interpreter: the frame is at the head of the loop again, by its
+    // backward branch, with part of the sum made.
+    let mut frame = StackFrame::new(method);
+    frame.set_local(0, 10);
+    let mut one = StackFrames::new(vec![frame]);
+    interpreted(&mut one, 2 + 3 * 8).unwrap();
+    assert_eq!(one.last().unwrap().pc(), 2);
+    let mut other = StackFrames::new(vec![one.last().unwrap().clone()]);
+    assert_eq!(state(&other), state(&one));
+
+    // from there on, one by the interpreter and the other by the code
+    let by_the_interpreter = interpreted(&mut one, usize::MAX);
+    let by_the_code = entered_once(&mut other);
+    assert_eq!(by_the_code, by_the_interpreter);
+    assert_eq!(by_the_code, Ok(vec![55]));
+    assert!(other.is_empty());
+}
+
+#[test]
+fn should_leave_when_the_method_returns_with_the_frame_of_the_caller_on_top() {
+    //  0 iload_0, iconst_2, imul, ireturn
+    let twice = compiled_method(&[ILOAD_0, ICONST_2, IMUL, IRETURN], Vec::new());
+    // a caller that is in the middle of its code, with a value on its operand stack
+    //  0 iconst_5, 1 invokestatic #1, 4 iadd, ireturn
+    let code = [ICONST_5, INVOKESTATIC, 0, 1, IADD, IRETURN];
+    let caller = compiled_method(&code, Vec::new());
+    assert!(caller.jit().compiled().unwrap().way_in_at(4).is_some());
+    let frames = || {
+        let mut below = StackFrame::new(caller);
+        below.push(5i32).unwrap();
+        below.set_pc(4);
+        let mut above = StackFrame::new(twice);
+        above.set_local(0, 21);
+        StackFrames::new(vec![below, above])
+    };
+
+    // the code of the method that is called leaves at its return, and no sooner
+    let mut one = frames();
+    interpreted(&mut one, 4).unwrap();
+    let mut other = frames();
+    entered_once(&mut other).unwrap();
+    assert_eq!(state(&other), state(&one));
+    // the caller is on top, at the instruction after its call, with the value on its stack
+    let (pc, _, operand_stack) = &state(&other)[0];
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        (*pc, operand_stack.as_slice()),
+        (4, &[Slot::Value(5), Slot::Value(42)][..])
+    );
+
+    // and the loop enters the code of the caller there: a call returned to it
+    assert_eq!(with_the_compiler(&mut other), (Ok(vec![47]), 1));
+    assert_eq!(interpreted(&mut one, usize::MAX), Ok(vec![47]));
+}
+
+#[test]
+fn should_go_on_at_a_handler_of_the_frame_that_catches_what_an_instruction_throws() {
+    //  0 aload_0, athrow
+    //  2 iconst_1, ireturn            nothing gets here
+    //  4 astore_1, iconst_2, ireturn  ← the handler
+    let code = [
+        ALOAD_0, ATHROW, ICONST_1, IRETURN, ASTORE_1, ICONST_2, IRETURN,
+    ];
+    let method = compiled_method(&code, vec![handler(0, 2, 4)]);
+    let exception = thrown();
+    let frame = || {
+        let mut frame = StackFrame::new(method);
+        frame.set_local(0, Slot::Ref(exception));
+        frame
+    };
+    let mut one = StackFrames::new(vec![frame()]);
+    let mut other = StackFrames::new(vec![frame()]);
+    assert_eq!(interpreted(&mut one, usize::MAX), Ok(vec![2]));
+    // the code does not leave for it: the frame is still the one on top
+    assert_eq!(entered_once(&mut other), Ok(vec![2]));
+    assert!(other.is_empty());
+
+    // a frame that the interpreter left at its handler is entered there
+    let mut one = StackFrames::new(vec![frame()]);
+    interpreted(&mut one, 2).unwrap();
+    assert_eq!(one.last().unwrap().pc(), 4);
+    let (_, locals, operand_stack) = &state(&one)[0];
+    assert_eq!(operand_stack.as_slice(), [Slot::Ref(exception)]);
+    assert_eq!(locals[0], Slot::Ref(exception));
+    assert!(method.jit().compiled().unwrap().way_in_at(4).is_some());
+    assert_eq!(entered_once(&mut one), Ok(vec![2]));
+}
+
+#[test]
+fn should_leave_when_another_frame_handles_what_an_instruction_throws() {
+    //  0 aload_0, athrow       no handler here
+    let thrower = compiled_method(&[ALOAD_0, ATHROW], Vec::new());
+    //  0 invokestatic #1, 3 ireturn
+    //  4 astore_1, iconst_3, ireturn   ← the handler of the call
+    let code = [INVOKESTATIC, 0, 1, IRETURN, ASTORE_1, ICONST_3, IRETURN];
+    let caller = compiled_method(&code, vec![handler(0, 3, 4)]);
+    let exception = thrown();
+    let frames = || {
+        let mut below = StackFrame::new(caller);
+        // where it called from, as an exception is located by it
+        below.set_pc(0);
+        below.store_ex_pc();
+        below.set_pc(3);
+        let mut above = StackFrame::new(thrower);
+        above.set_local(0, Slot::Ref(exception));
+        StackFrames::new(vec![below, above])
+    };
+
+    let mut one = frames();
+    interpreted(&mut one, 2).unwrap();
+    let mut other = frames();
+    entered_once(&mut other).unwrap();
+    // the frame that threw is gone, and the caller is at its handler with the exception
+    assert_eq!(state(&other), state(&one));
+    assert_eq!(other.len(), 1);
+    let (pc, _, operand_stack) = &state(&other)[0];
+    assert_eq!(
+        (*pc, operand_stack.as_slice()),
+        (4, &[Slot::Ref(exception)][..])
+    );
+    // which is a way in to the code of the caller, and the loop enters there
+    assert_eq!(with_the_compiler(&mut other), (Ok(vec![3]), 1));
+}
+
+#[test]
+fn should_end_the_run_with_the_error_of_an_instruction_that_no_frame_handles() {
+    let thrower = compiled_method(&[ALOAD_0, ATHROW], Vec::new());
+    let exception = thrown();
+    let frames = || {
+        let mut frame = StackFrame::new(thrower);
+        frame.set_local(0, Slot::Ref(exception));
+        StackFrames::new(vec![frame])
+    };
+    let by_the_interpreter = interpreted(&mut frames(), usize::MAX);
+    let (by_the_code, entered) = with_the_compiler(&mut frames());
+    assert!(by_the_code.is_err());
+    assert_eq!(by_the_code, by_the_interpreter);
+    assert_eq!(entered, 1);
+}
+
+#[test]
+fn should_go_on_with_the_panic_of_an_instruction_when_the_code_has_left() {
+    //  0 iload 200, ireturn     the method has no such local
+    let method = compiled_method(&[ILOAD, 200, IRETURN], Vec::new());
+    let message = |entered: bool| {
+        let mut frames = StackFrames::new(vec![StackFrame::new(method)]);
+        let run = AssertUnwindSafe(|| match entered {
+            true => entered_once(&mut frames),
+            false => interpreted(&mut frames, usize::MAX),
+        });
+        let panic = std::panic::catch_unwind(run).unwrap_err();
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+    };
+    let by_the_interpreter = message(false);
+    let by_the_code = message(true);
+    assert!(by_the_code.is_some());
+    assert_eq!(by_the_code, by_the_interpreter);
+}
+
+#[test]
+fn should_enter_code_only_where_a_frame_says_that_it_is_at_a_way_in() {
+    // with the compiler on, as a branch backward leaves its note on the frame only then
+    super::turn_on_for_this_test();
+    let method = compiled_method(&SUM_DOWN, Vec::new());
+
+    // A frame of straight code is entered at its start, where it says that it is at a way
+    // in. With the note taken away, the loop interprets it to its end: it asks for the
+    // code of a method only where a frame has the note.
+    let twice = compiled_method(&[ILOAD_0, ICONST_2, IMUL, IRETURN], Vec::new());
+    let frame = || {
+        let mut frame = StackFrame::new(twice);
+        frame.set_local(0, 21);
+        frame
+    };
+    let mut frames = StackFrames::new(vec![frame()]);
+    assert_eq!(with_the_compiler(&mut frames), (Ok(vec![42]), 1));
+    let mut noted_no_more = frame();
+    assert!(noted_no_more.take_way_in());
+    let mut frames = StackFrames::new(vec![noted_no_more]);
+    assert_eq!(with_the_compiler(&mut frames), (Ok(vec![42]), 0));
+
+    // A frame in the middle of a loop, with no note, is interpreted up to its next round:
+    // the branch backward leaves the note, and the loop enters the code at the head.
+    let mut frame = StackFrame::new(method);
+    frame.set_local(0, 3);
+    frame.set_local(1, 0);
+    frame.set_pc(6);
+    assert!(frame.take_way_in());
+    let mut frames = StackFrames::new(vec![frame]);
+    assert_eq!(with_the_compiler(&mut frames), (Ok(vec![6]), 1));
+}
+
+#[test]
+fn should_interpret_a_method_that_has_no_code() {
+    let method = FrameMethod::new(
+        Arc::new("test:()V".to_string()),
+        Arc::new("Test".to_string()),
+        LOCALS,
+        STACK,
+        Arc::new(SUM_DOWN.to_vec()),
+        Arc::new(BTreeMap::new()),
+        Arc::new(ExceptionTable::new(Vec::new())),
+    )
+    .kept();
+    assert!(method.jit().compiled().is_none());
+    let mut frame = StackFrame::new(method);
+    frame.set_local(0, 4);
+    let mut frames = StackFrames::new(vec![frame]);
+    assert_eq!(with_the_compiler(&mut frames), (Ok(vec![10]), 0));
+}

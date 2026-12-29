@@ -3,17 +3,17 @@
 //!
 //! ```text
 //! [jit] compiles for aarch64-apple-darwin
-//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in
+//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in, 0 in machine code, 0 by a function, 16 by the handler, 212 bytes, 0.3 ms
 //! [jit] samples.jit.OldCode.subroutine()V: not compiled: a subroutine at 12
 //! ```
 //!
 //! A method is named as a stack trace names it, with its descriptor after it: a class can
 //! have more than one method of a name.
 
-use super::blocks::Blocks;
 use crate::vm::stack::stack_frame::FrameMethod;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Whether the log is written.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -42,9 +42,17 @@ fn machine_line(machine: &str) -> String {
     format!("[jit] compiles for {machine}")
 }
 
-/// Logs what the compiler found of `method`, which got hot: how many blocks its code is cut
-/// into, and how many ways in it has.
-pub(super) fn blocks(method: &FrameMethod, blocks: &Blocks) {
+/// Logs what became of `method`, which was compiled: how many blocks its code is cut into, how
+/// many ways in it has, how its instructions are done, how many bytes of machine code it is,
+/// and how long it took to compile.
+pub(super) fn compiled(
+    method: &FrameMethod,
+    blocks: usize,
+    ways_in: usize,
+    by_the_handler: usize,
+    bytes: usize,
+    took: Duration,
+) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -52,11 +60,14 @@ pub(super) fn blocks(method: &FrameMethod, blocks: &Blocks) {
     let _ = writeln!(
         std::io::stdout(),
         "{}",
-        blocks_line(
+        compiled_line(
             method.class_name(),
             method.method_name(),
-            blocks.blocks().len(),
-            blocks.ways_in().len()
+            blocks,
+            ways_in,
+            by_the_handler,
+            bytes,
+            took
         )
     );
 }
@@ -73,12 +84,22 @@ pub(super) fn not_compiled(method: &FrameMethod, reason: &str) {
     );
 }
 
-fn blocks_line(class_name: &str, method_name: &str, blocks: usize, ways_in: usize) -> String {
+fn compiled_line(
+    class_name: &str,
+    method_name: &str,
+    blocks: usize,
+    ways_in: usize,
+    by_the_handler: usize,
+    bytes: usize,
+    took: Duration,
+) -> String {
     format!(
-        "[jit] {}: {blocks} {}, {ways_in} {} in",
+        "[jit] {}: {blocks} {}, {ways_in} {} in, 0 in machine code, 0 by a function, \
+         {by_the_handler} by the handler, {bytes} bytes, {:.1} ms",
         name_of(class_name, method_name),
         if blocks == 1 { "block" } else { "blocks" },
         if ways_in == 1 { "way" } else { "ways" },
+        took.as_secs_f64() * 1000.0,
     )
 }
 
@@ -118,18 +139,32 @@ mod tests {
     }
 
     #[test]
-    fn should_tell_the_blocks_and_the_ways_in_of_a_method() {
+    fn should_tell_what_became_of_a_method_that_was_compiled() {
         assert_eq!(
-            blocks_line("samples/jit/HotMethodsExample", "withALongLoop:(I)J", 4, 2),
-            "[jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in"
+            compiled_line(
+                "samples/jit/HotMethodsExample",
+                "withALongLoop:(I)J",
+                4,
+                2,
+                16,
+                212,
+                Duration::from_micros(340)
+            ),
+            "[jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in, \
+             0 in machine code, 0 by a function, 16 by the handler, 212 bytes, 0.3 ms"
         );
         assert_eq!(
-            blocks_line("java/lang/String", "<init>:([BB)V", 1, 1),
-            "[jit] java.lang.String.<init>([BB)V: 1 block, 1 way in"
-        );
-        assert_eq!(
-            blocks_line("Sum", "sum:(I)J", 12, 1),
-            "[jit] Sum.sum(I)J: 12 blocks, 1 way in"
+            compiled_line(
+                "java/lang/String",
+                "<init>:([BB)V",
+                1,
+                1,
+                7,
+                96,
+                Duration::from_millis(12)
+            ),
+            "[jit] java.lang.String.<init>([BB)V: 1 block, 1 way in, 0 in machine code, \
+             0 by a function, 7 by the handler, 96 bytes, 12.0 ms"
         );
     }
 

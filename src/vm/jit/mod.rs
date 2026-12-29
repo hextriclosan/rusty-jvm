@@ -1,19 +1,31 @@
 //! The just-in-time compiler, and the door to it: the functions here are the only ones of this
 //! folder that the rest of the VM calls. `docs/jit.md` tells the design and the plan.
 //!
-//! Nothing of a program is compiled yet. With `-Xjit` the VM makes its code generator ready
-//! and has it try itself, and then counts the calls and the loop rounds of each method: a
-//! method whose count gets to the threshold is hot, and `-Xlog:jit` names it.
+//! With `-Xjit` the VM makes its code generator ready and has it try itself, and then counts
+//! the calls and the loop rounds of each method. A method whose count gets to the threshold is
+//! hot: it is compiled, `-Xlog:jit` tells what became of it, and the interpreter loop enters
+//! its code from then on, where a frame of the method is at a way in.
 //!
 //! The compiler is a feature of the crate, `jit`, which is on by default. This is the one file
-//! that asks whether it is on: a build without it has the same door, and nothing behind it.
+//! that asks whether it is on. A build without it has the same door, and behind it neither
+//! the code generator nor the translation: its compiler is never on, and no method has code.
 
 mod blocks;
+#[cfg(all(test, feature = "jit"))]
+mod both_ways;
 #[cfg(feature = "jit")]
 mod code;
 mod log;
 mod policy;
+// A build without the feature has nothing that makes code, so nothing there calls what keeps
+// the code of a method and what the code calls.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+mod runtime;
+#[cfg(feature = "jit")]
+mod translate;
 
+#[cfg(test)]
+pub(crate) use policy::turn_on_for_this_test;
 pub(crate) use policy::OfMethod;
 
 use crate::vm::error::Result;
@@ -51,21 +63,27 @@ pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> R
 /// that the VM has no compiler to turn on.
 #[cfg(feature = "jit")]
 fn start() -> std::result::Result<&'static str, String> {
+    generator().map(code::Generator::machine)
+}
+
+/// The code generator of this run of the VM, which tried itself when it was made: for as long
+/// as the VM runs, as the code it makes is never freed.
+#[cfg(feature = "jit")]
+fn generator() -> std::result::Result<&'static code::Generator, String> {
     use code::Generator;
     use std::sync::OnceLock;
 
-    /// The code generator, for as long as the VM runs: the code it makes is never freed.
     static GENERATOR: OnceLock<Generator> = OnceLock::new();
 
     if let Some(generator) = GENERATOR.get() {
-        return Ok(generator.machine());
+        return Ok(generator);
     }
     let generator = Generator::for_this_machine()
         .map_err(|reason| format!("there is no code generator for this machine ({reason})"))?;
     generator
         .tries_itself()
         .map_err(|reason| format!("this machine does not run generated code ({reason})"))?;
-    Ok(GENERATOR.get_or_init(|| generator).machine())
+    Ok(GENERATOR.get_or_init(|| generator))
 }
 
 /// A build without the feature `jit` has no compiler to turn on.
@@ -74,14 +92,71 @@ fn start() -> std::result::Result<&'static str, String> {
     Err("this build has no just-in-time compiler".to_string())
 }
 
-/// Compiles `method`, which got hot. For now that is the first step alone: its code is cut
-/// into blocks, with the ways in and the depth of the operand stack at every instruction, and
-/// `-Xlog:jit` tells what was found. A method that cannot be followed is told with the reason.
+/// What the log of the VM is told so that the code generator stays quiet in it, in the words
+/// of `RUST_LOG`: `None` in a build that has no code generator.
+pub(crate) fn quiet_in_the_log() -> Option<&'static str> {
+    #[cfg(feature = "jit")]
+    return Some(code::QUIET_IN_THE_LOG);
+    #[cfg(not(feature = "jit"))]
+    None
+}
+
+/// Whether the compiler is on: the options turned it on, and the VM has one that works. It is
+/// the test of one flag, and a branch backward asks it.
+#[cfg_attr(optimized, inline(always))]
+pub(crate) fn on() -> bool {
+    policy::on()
+}
+
+/// The loop of a run with the compiler on: it enters the code of a method where a frame is at
+/// a way in and its method has code, and interprets otherwise.
+pub(crate) use runtime::run;
+
+/// Compiles `method`, which got hot, and keeps the code with the method: the loop enters it
+/// the next time a frame of the method is at a way in. `-Xlog:jit` tells what became of the
+/// method, or why it is not compiled.
 fn compile(method: &FrameMethod) {
-    match blocks_of(method) {
-        Ok(blocks) => log::blocks(method, &blocks),
+    let started = std::time::Instant::now();
+    let compiled = blocks_of(method).and_then(|blocks| {
+        let found = (blocks.blocks().len(), blocks.ways_in().len());
+        translated(method, blocks).map(|translated| (found, translated))
+    });
+    match compiled {
+        Ok(((blocks, ways_in), (compiled, bytes, by_the_handler))) => {
+            method.jit().keep(compiled);
+            log::compiled(
+                method,
+                blocks,
+                ways_in,
+                by_the_handler,
+                bytes,
+                started.elapsed(),
+            );
+        }
         Err(reason) => log::not_compiled(method, &reason),
     }
+}
+
+/// The machine code of `method`, whose code is cut into `blocks`: the code, how many bytes it
+/// is, and how many instructions of the method it does by the handler of the interpreter.
+#[cfg(feature = "jit")]
+fn translated(
+    method: &FrameMethod,
+    blocks: Blocks,
+) -> std::result::Result<(runtime::Compiled, usize, usize), String> {
+    let translated = translate::translate(generator()?, method.code(), &blocks)?;
+    let compiled = runtime::Compiled::new(translated.entry, blocks);
+    Ok((compiled, translated.bytes, translated.by_the_handler))
+}
+
+/// A build without the feature `jit` compiles nothing. It never gets here: its compiler is
+/// never on.
+#[cfg(not(feature = "jit"))]
+fn translated(
+    _method: &FrameMethod,
+    _blocks: Blocks,
+) -> std::result::Result<(runtime::Compiled, usize, usize), String> {
+    Err("this build has no just-in-time compiler".to_string())
 }
 
 /// The blocks of `method`, or the reason that it is not compiled.
@@ -164,13 +239,12 @@ pub(crate) fn count_call(method: &FrameMethod) {
     }
 }
 
-/// Counts a round of a loop of `method`: a branch of it went backward. Without `-Xjit` it
-/// counts nothing, and costs the test of one flag.
+/// Counts a round of a loop of `method`, with the compiler on: a branch of it went backward.
+/// Whoever calls it asked [`on`] first, and left its note on the frame: without `-Xjit` a
+/// branch backward costs the test of that one flag.
 #[cfg_attr(optimized, inline(always))]
 pub(crate) fn count_loop_round(method: &FrameMethod) {
-    if policy::on() {
-        policy::count(method);
-    }
+    policy::count(method);
 }
 
 #[cfg(test)]

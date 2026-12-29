@@ -67,6 +67,8 @@ fn enter_handler(stack_frame: &mut StackFrame, handler_pc: u16, throwable_ref: i
     stack_frame.set_pc(usize::from(handler_pc));
     stack_frame.reset_ex_pc();
     stack_frame.clear_stack(); // according to JVM spec
+                               // a handler is a way in to the compiled code of its method
+    stack_frame.note_way_in();
     stack_frame.push(Slot::Ref(throwable_ref))
 }
 

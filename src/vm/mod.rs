@@ -182,8 +182,16 @@ fn init_logger() -> Result<()> {
         .with_target(false)
         .without_time()
         .with_ansi(false);
-    let filter_layer = EnvFilter::try_from_default_env()
-        .or_else(|_| EnvFilter::try_new("info"))
+    // `RUST_LOG` sets what is logged, and without it that is what is of the level `info`. The
+    // just-in-time compiler has crates that log what they generate at that level: they are
+    // kept to their warnings, unless `RUST_LOG` names one of them itself.
+    let asked_for = std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_else(|_| "info".to_string());
+    let with = |asked_for: &str| match jit::quiet_in_the_log() {
+        Some(quiet) => format!("{quiet},{asked_for}"),
+        None => asked_for.to_string(),
+    };
+    let filter_layer = EnvFilter::try_new(with(&asked_for))
+        .or_else(|_| EnvFilter::try_new(with("info")))
         .map_err(|e| Error::new_execution(&format!("Error creating EnvFilter: {e}")))?;
     tracing_subscriber::registry()
         .with(filter_layer)

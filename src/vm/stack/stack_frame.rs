@@ -20,6 +20,7 @@ use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::num::NonZeroI32;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tracing::trace;
@@ -231,8 +232,9 @@ pub(crate) struct StackFrame {
     ex_pc: Option<usize>,
     /// The object whose monitor this frame's `synchronized` method holds (JVMS §2.11.10): entered
     /// on invocation, and exited by [`StackFrames`] when the frame is popped, on a return as much
-    /// as on an exception unwinding through the method.
-    held_monitor: Option<i32>,
+    /// as on an exception unwinding through the method. No object has the reference 0, and
+    /// the field is the four bytes of a reference for it.
+    held_monitor: Option<NonZeroI32>,
     /// The objects this frame's own `monitorenter`s acquired and its `monitorexit`s have not yet
     /// released, oldest first and with repeats for nested blocks on one object: HotSpot's monitor
     /// block. A `monitorexit` on anything else is JVMS §6.5's `IllegalMonitorStateException`.
@@ -245,6 +247,12 @@ pub(crate) struct StackFrame {
     locals: usize,
     /// Where the next value pushed goes: one past the top of the operand stack.
     top: usize,
+    /// Whether the frame is at a way in: an instruction where the interpreter loop can enter
+    /// the compiled code of the method, if the method has any. A frame is at one when it
+    /// starts, when a call returned to it, when it caught an exception, and when a branch of
+    /// it went backward: that last one is noted only with the compiler on. Whoever looks for
+    /// the code takes the note away, and nobody looks without the compiler.
+    at_a_way_in: bool,
 }
 
 /// The handlers of a method: which instructions each is for, and which exceptions it catches.
@@ -417,6 +425,11 @@ impl StackFrames {
         self.frames.is_empty()
     }
 
+    /// How many frames the segment has.
+    pub(crate) fn len(&self) -> usize {
+        self.frames.len()
+    }
+
     #[inline(always)]
     pub fn last(&self) -> Option<&StackFrame> {
         self.frames.last()
@@ -509,7 +522,9 @@ impl StackFrames {
         // Resetting the exception program counter (ex_pc) of the next frame is an intentional
         // part of the normal stack unwinding process.
         if let Some(next_frame) = self.frames.last_mut() {
-            next_frame.reset_ex_pc()
+            next_frame.reset_ex_pc();
+            // the call returned to it: a way in to its code, if its method has any
+            next_frame.at_a_way_in = true;
         }
 
         popped
@@ -585,7 +600,19 @@ impl StackFrame {
             slots,
             locals,
             top: locals,
+            at_a_way_in: true,
         }
+    }
+
+    /// Whether the frame is at a way in, with the note of it taken away: it is at one once
+    /// for each time it got there.
+    pub(crate) fn take_way_in(&mut self) -> bool {
+        std::mem::take(&mut self.at_a_way_in)
+    }
+
+    /// Notes that the frame is at a way in: at the handler that caught an exception in it.
+    pub(crate) fn note_way_in(&mut self) {
+        self.at_a_way_in = true;
     }
 
     /// Where the fields the instructions of this frame mean are kept once found, if anywhere.
@@ -616,6 +643,13 @@ impl StackFrame {
         self.method
             .object_constructor
             .then(|| self.locals().first().map_or(0, Slot::value))
+    }
+
+    /// The locals of the frame and what is on its operand stack, for a test that compares two
+    /// frames slot by slot, tags and all.
+    #[cfg(test)]
+    pub(crate) fn slots_for_a_test(&self) -> (&[Slot], &[Slot]) {
+        (self.locals(), self.operand_stack())
     }
 
     /// A bare frame with no bytecode, for tests that exercise slot handling rather than execution.
@@ -742,7 +776,11 @@ impl StackFrame {
             self.pc += offset as usize;
         } else {
             self.pc -= offset.unsigned_abs() as usize;
-            jit::count_loop_round(self.method);
+            if jit::on() {
+                // the head of a loop is a way in to the code of the method, if it has any
+                self.at_a_way_in = true;
+                jit::count_loop_round(self.method);
+            }
         }
     }
 
@@ -753,7 +791,11 @@ impl StackFrame {
             self.pc += offset as usize;
         } else {
             self.pc -= offset.unsigned_abs() as usize;
-            jit::count_loop_round(self.method);
+            if jit::on() {
+                // the head of a loop is a way in to the code of the method, if it has any
+                self.at_a_way_in = true;
+                jit::count_loop_round(self.method);
+            }
         }
     }
 
@@ -777,12 +819,13 @@ impl StackFrame {
     /// Records that this frame's `synchronized` method holds the monitor of `obj_ref`, for
     /// [`StackFrames`] to release when the frame is popped. See the `held_monitor` field.
     pub fn hold_monitor(&mut self, obj_ref: i32) {
-        self.held_monitor = Some(obj_ref);
+        // no object is `null`, whose reference is 0
+        self.held_monitor = NonZeroI32::new(obj_ref);
     }
 
     /// The object whose monitor this frame's `synchronized` method holds, if any.
     pub fn held_monitor(&self) -> Option<i32> {
-        self.held_monitor
+        self.held_monitor.map(NonZeroI32::get)
     }
 
     /// What this frame takes of the thread's Java stack. See `execution_engine::thread_stack`.
@@ -948,7 +991,7 @@ impl StackFrame {
     /// the monitor of, which no slot has to refer to for as long as the monitor is held.
     pub(crate) fn roots(&self) -> impl Iterator<Item = i32> + '_ {
         self.ref_slots()
-            .chain(self.held_monitor)
+            .chain(self.held_monitor())
             .chain(self.entered_monitors.iter().copied())
     }
 
@@ -1124,6 +1167,65 @@ mod tests {
         assert_eq!(loaded, Slot::Ref(-1));
         // Reported twice: the local still holds it, and so does the stack.
         assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![-1, -1]);
+    }
+
+    /// What a test compares two frames by: every local, and what is on the operand stack and
+    /// no more, each slot with its tag.
+    #[test]
+    fn should_tell_its_locals_and_its_operand_stack_slot_by_slot() {
+        let mut frame = frame(2, 3);
+        frame.set_local(1, Slot::Ref(7));
+        frame.push(5i32).unwrap();
+        frame.push(Slot::Ref(9)).unwrap();
+
+        let (locals, operand_stack) = frame.slots_for_a_test();
+        assert_eq!(locals, [Slot::Value(0), Slot::Ref(7)]);
+        assert_eq!(operand_stack, [Slot::Value(5), Slot::Ref(9)]);
+
+        let _: Slot = frame.pop();
+        let (_, operand_stack) = frame.slots_for_a_test();
+        assert_eq!(operand_stack, [Slot::Value(5)]);
+    }
+
+    /// A frame is at a way in to the compiled code of its method when it starts, when it is
+    /// told so, and, with the compiler on, after a branch of it went backward: once for each
+    /// time.
+    #[test]
+    fn should_say_once_that_it_is_at_a_way_in() {
+        let mut frame = frame(1, 1);
+        assert!(frame.take_way_in());
+        assert!(!frame.take_way_in());
+
+        frame.note_way_in();
+        assert!(frame.take_way_in());
+        assert!(!frame.take_way_in());
+
+        // without the compiler nobody looks for a way in, and a loop round leaves no note
+        frame.set_pc(10);
+        frame.advance_pc(-10);
+        frame.set_pc(10);
+        frame.advance_pc_wide(-10);
+        assert!(!frame.take_way_in());
+
+        jit::turn_on_for_this_test();
+        frame.set_pc(10);
+        frame.advance_pc(3);
+        assert!(!frame.take_way_in());
+        frame.advance_pc(-13);
+        assert!(frame.take_way_in());
+        assert!(!frame.take_way_in());
+        frame.set_pc(10);
+        frame.advance_pc_wide(-10);
+        assert!(frame.take_way_in());
+    }
+
+    /// A frame is moved when it is made and when it is pushed, at each call. The note of a
+    /// way in lies where the monitor that the frame holds leaves room, and the frame is no
+    /// larger for it.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn should_be_no_larger_for_the_note_of_a_way_in() {
+        assert_eq!(size_of::<StackFrame>(), 128);
     }
 
     /// A native method's arguments live nowhere else while it runs: the caller popped them before

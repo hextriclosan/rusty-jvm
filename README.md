@@ -11,7 +11,7 @@
 
 This project is a Java Virtual Machine (JVM) implemented in Rust, built to run Java programs independently of existing JVMs.
 Everything related to Java is implemented from scratch.
-The current version executes Java bytecode in interpreted mode, with the introduction of a Just-In-Time (JIT) compiler identified as a future milestone.
+The current version executes Java bytecode in interpreted mode. A Just-In-Time (JIT) compiler is in work: `-Xjit` turns on what there is of it.
 Objects that are no longer reachable are reclaimed by a mark and sweep garbage collector.
 
 ## Implemented Key Features
@@ -181,11 +181,11 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xms<size>` | Size the heap starts with |
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
-| `-Xjit` | Turn the just-in-time compiler on. It is in work: it makes its code generator ready, counts the calls and the loop rounds of each method, and compiles nothing of a program yet |
+| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code that still does each instruction by the interpreter. A program gives the same results, and is not faster with it yet |
 | `-Xint` | Turn the just-in-time compiler off, which it is by default |
-| `-Xcomp` | With `-Xjit`: take every method as hot at its first call |
+| `-Xcomp` | With `-Xjit`: compile every method before its first call |
 | `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 1,000 by default |
-| `-Xlog:jit` | With `-Xjit`: log the machine that code is generated for, and every method that gets hot |
+| `-Xlog:jit` | With `-Xjit`: log the machine that code is generated for, and what became of every method that is compiled |
 | `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |
 | `-da`, `-da:<package>...`, `-da:<class>`, `-disableassertions` | Disable assertions, optionally for a package or class only |

@@ -10,6 +10,7 @@ use crate::vm::execution_engine::{
 };
 use crate::vm::gc;
 use crate::vm::helper::is_reference;
+use crate::vm::jit;
 use crate::vm::jni::java_thread::{InFlight, JavaThread};
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::safepoint;
@@ -71,7 +72,12 @@ impl Engine {
 
         let result = last_frame_mut(stack_frames)
             .and_then(|frame| enter_method_monitor(frame, java_method))
-            .and_then(|()| Self::interpret(stack_frames));
+            // Whether the just-in-time compiler is on is asked once for the run: the answer is
+            // settled when the VM starts.
+            .and_then(|()| match jit::on() {
+                true => Self::interpret_and_enter_code(stack_frames),
+                false => Self::interpret(stack_frames),
+            });
         // The run hands an object it returns, or the exception it ended in, to the VM code that
         // started it, which keeps it in a local and may well run more Java before it passes it
         // on. With the frames of this run gone, nothing else is sure to hold it.
@@ -105,6 +111,27 @@ impl Engine {
         while !stack_frames.is_empty() {
             run.step(stack_frames, &mut last_value, &mut span)?;
         }
+
+        in_flight.release();
+        Ok(last_value)
+    }
+
+    /// [`Self::interpret`] for a run with the just-in-time compiler on: its loop enters the
+    /// code of a method where a frame is at a way in and its method has code, and does one
+    /// instruction by the interpreter otherwise (`jit::run`).
+    ///
+    /// It is a function of its own, and so is the loop: the loop of [`Self::interpret`] then
+    /// is what it is without a compiler. There the run is a value that nothing has the address
+    /// of, and the loop has its count in a register. Handed to another loop by its address in
+    /// the same function, the count was read and written in memory at each instruction, and
+    /// an instruction cost 6% more.
+    #[inline(never)]
+    fn interpret_and_enter_code(stack_frames: &mut StackFrames) -> Result<Vec<i32>> {
+        let in_flight = JavaThread::in_flight();
+        let mut last_value = vec![];
+        let mut span = None;
+        let mut run = Run::start(&in_flight)?;
+        jit::run(&mut run, stack_frames, &mut last_value, &mut span)?;
 
         in_flight.release();
         Ok(last_value)
@@ -158,6 +185,19 @@ impl<'a> Run<'a> {
             poll_counter: 0,
             tracing: tracing::enabled!(Level::TRACE),
         })
+    }
+
+    /// [`Self::step`] as a function that is called: for the loop of a run with the compiler on,
+    /// and for compiled code, which does by it each instruction it has no machine code for.
+    /// The loop of a run with no compiler has the step as a part of itself.
+    #[inline(never)]
+    pub(crate) fn step_out_of_line(
+        &mut self,
+        stack_frames: &mut StackFrames,
+        last_value: &mut Vec<i32>,
+        span: &mut Option<EnteredSpan>,
+    ) -> Result<()> {
+        self.step(stack_frames, last_value, span)
     }
 
     /// Does one instruction: the one the newest frame of `stack_frames` is at. Before it, what

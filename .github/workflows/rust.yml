@@ -8,6 +8,14 @@ on:
   schedule:
     - cron: '0 1 * * *'     # Daily at 01:00 UTC
   workflow_dispatch:        # Manual trigger support
+    inputs:
+      only:
+        description: "'all' runs every job. 'compiler' runs the checks of a pull request and the suites with the just-in-time compiler on, and no other job."
+        type: choice
+        options:
+          - all
+          - compiler
+        default: all
 
 env:
   CARGO_TERM_COLOR: always
@@ -132,6 +140,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -179,6 +188,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -258,6 +268,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -296,6 +307,73 @@ jobs:
       - name: Run tests under GC stress
         run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile gc-stress
 
+  test-with-the-compiler:
+    needs:
+      - should-run
+      - build-and-test
+
+    if: |
+      always() &&
+      needs.build-and-test.result == 'success' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule'
+      )
+
+    name: build-and-test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    # A VM that never finishes is killed by the test runner. This is for what gets past it.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # The suites as they are, with the just-in-time compiler on in every VM that a test
+        # starts: the four runs of docs/jit.md §11. With -Xcomp a method is compiled before it
+        # has run, when the interpreter has found none of its fields and calls. With a
+        # threshold of 2 it is compiled after it ran once, when they are found, and a frame
+        # that is in the middle of a loop goes on in the code. Each of the two also runs with
+        # a collection at every safepoint poll.
+        include:
+          - name: -Xjit -Xcomp
+            options: -Xjit -Xcomp
+            profile: default
+          - name: -Xjit, threshold 2
+            options: -Xjit -XX:CompileThreshold=2
+            profile: default
+          - name: -Xjit -Xcomp, GC stress
+            options: -XX:+GCStressAtSafepoints -Xjit -Xcomp
+            profile: gc-stress
+          - name: -Xjit, threshold 2, GC stress
+            options: -XX:+GCStressAtSafepoints -Xjit -XX:CompileThreshold=2
+            profile: gc-stress
+    env:
+      # The test harness gives these to every VM a test starts.
+      RUSTY_JVM_TEST_VM_OPTIONS: ${{ matrix.options }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Run tests with the compiler on
+        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile ${{ matrix.profile }}
+
   measure-performance:
     needs:
       - should-run
@@ -304,6 +382,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -347,6 +426,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'

@@ -43,21 +43,90 @@ fn of_methods(logged: &[String]) -> &[String] {
     }
 }
 
+/// What a line of the log tells of a method that was compiled: how many blocks its code is cut
+/// into, how many ways in it has, and how many of its instructions are done each way.
+#[cfg(feature = "jit")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Compiled {
+    blocks: usize,
+    ways_in: usize,
+    in_machine_code: usize,
+    by_a_function: usize,
+    by_the_handler: usize,
+}
+
+/// Reads a line of the log about a method: the method, as the log names it, and what became of
+/// it, or the reason that it is not compiled. A line is
+/// `Sum.sum(I)J: 5 blocks, 2 ways in, 0 in machine code, 0 by a function, 16 by the handler,
+/// 212 bytes, 0.3 ms`, or `Sum.old()V: not compiled: a subroutine at 12`.
+#[cfg(feature = "jit")]
+fn of_method(line: &str) -> (&str, Result<Compiled, &str>) {
+    let (method, told) = line
+        .split_once(": ")
+        .unwrap_or_else(|| panic!("not a line of a method: {line}"));
+    if let Some(reason) = told.strip_prefix("not compiled: ") {
+        return (method, Err(reason));
+    }
+    let number_before = |part: &str, name: &[&str]| -> usize {
+        let (number, named) = part
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("no number in `{part}` of: {line}"));
+        assert!(
+            name.contains(&named),
+            "`{part}` is no `{name:?}` in: {line}"
+        );
+        number
+            .parse()
+            .unwrap_or_else(|_| panic!("no number in `{part}` of: {line}"))
+    };
+    let parts: Vec<&str> = told.split(", ").collect();
+    assert_eq!(parts.len(), 7, "not what became of a method: {line}");
+    let compiled = Compiled {
+        blocks: number_before(parts[0], &["block", "blocks"]),
+        ways_in: number_before(parts[1], &["way in", "ways in"]),
+        in_machine_code: number_before(parts[2], &["in machine code"]),
+        by_a_function: number_before(parts[3], &["by a function"]),
+        by_the_handler: number_before(parts[4], &["by the handler"]),
+    };
+    // its machine code takes room, and took time to make
+    assert!(number_before(parts[5], &["bytes"]) > 0, "{line}");
+    let took = parts[6]
+        .strip_suffix(" ms")
+        .and_then(|milliseconds| milliseconds.parse::<f64>().ok())
+        .unwrap_or_else(|| panic!("no time in: {line}"));
+    assert!(took >= 0.0, "{line}");
+    (method, Ok(compiled))
+}
+
+/// The methods of `logged` that are of the class `class` or of a class inside it, with what
+/// became of each, in the order of the log. A method is named without the class: `sum(I)J`,
+/// and `$Inner.sum(I)J` for one of a class inside. A method that is not compiled fails the
+/// test.
+#[cfg(feature = "jit")]
+fn compiled_of_the_class<'a>(logged: &'a [String], class: &str) -> Vec<(&'a str, Compiled)> {
+    of_methods(logged)
+        .iter()
+        .filter_map(|line| {
+            let line = line.strip_prefix(class)?;
+            // not another class whose name starts as this one
+            let line = line
+                .strip_prefix('.')
+                .or(line.starts_with('$').then_some(line))?;
+            let (method, compiled) = of_method(line);
+            let compiled = compiled.unwrap_or_else(|reason| panic!("{method}: {reason}"));
+            Some((method, compiled))
+        })
+        .collect()
+}
+
 /// The methods of `HotMethodsExample` that `logged` has a line for, which the compiler writes
-/// when a method gets hot: by their names and descriptors, in the order of the alphabet. A
-/// method with two lines is there twice.
+/// when it has compiled a method that got hot: by their names and descriptors, in the order
+/// of the alphabet. A method with two lines is there twice.
 #[cfg(feature = "jit")]
 fn hot_methods_of_the_example(logged: &[String]) -> Vec<String> {
-    let mut methods: Vec<String> = logged
+    let mut methods: Vec<String> = compiled_of_the_class(logged, HOT_METHODS_EXAMPLE)
         .iter()
-        .filter_map(|line| line.strip_prefix("samples.jit.HotMethodsExample."))
-        .map(|line| {
-            let (method, found) = line
-                .split_once(": ")
-                .unwrap_or_else(|| panic!("not a line of a method: {line}"));
-            assert!(found.ends_with(" in"), "not the blocks of a method: {line}");
-            method.to_string()
-        })
+        .map(|(method, _)| method.to_string())
         .collect();
     methods.sort();
     methods
@@ -68,6 +137,16 @@ fn compiler_is_on_for_every_test() -> bool {
     utils::extra_vm_options()
         .iter()
         .any(|option| option == "-Xjit")
+}
+
+/// Whether the options that every VM of the tests gets say when a method is compiled, as they do
+/// in the runs of the suite with the compiler on (`docs/jit.md` §11). A test that tells what a
+/// threshold does has nothing to tell then: `-Xcomp` there is stronger than its own threshold.
+#[cfg(feature = "jit")]
+fn every_test_is_told_when_to_compile() -> bool {
+    utils::extra_vm_options()
+        .iter()
+        .any(|option| option == "-Xcomp" || option.starts_with("-XX:CompileThreshold="))
 }
 
 #[test]
@@ -133,12 +212,16 @@ fn should_run_the_program_interpreted_in_a_build_without_the_compiler() {
 #[test]
 #[cfg(feature = "jit")]
 fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
-    // With -Xjit the VM counts the calls of a method and the rounds of its loops, and
-    // -Xlog:jit names a method when its count gets to the threshold of 1,000. One method of
-    // the fixture gets there by its calls, one by the rounds of its loop, one by both, where
-    // neither is enough alone, and main by the rounds of its own loops. A method with ten
-    // calls and a hundred rounds is not named. Each method is named once, those of the JDK
-    // as well. The program writes what it writes on the reference JVM.
+    // With -Xjit the VM counts the calls of a method and the rounds of its loops, compiles a
+    // method when its count gets to the threshold of 1,000, and -Xlog:jit names it. One
+    // method of the fixture gets there by its calls, one by the rounds of its loop, one by
+    // both, where neither is enough alone, and main by the rounds of its own loops. A method
+    // with ten calls and a hundred rounds is not named. Each method is named once, those of
+    // the JDK as well, and none is refused. The program writes what it writes on the
+    // reference JVM.
+    if every_test_is_told_when_to_compile() {
+        return;
+    }
     let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
     assert_eq!(
@@ -151,21 +234,18 @@ fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
         ]
     );
 
-    let of_methods = of_methods(&logged);
-    let mut named = of_methods.to_vec();
+    let mut named: Vec<&str> = of_methods(&logged)
+        .iter()
+        .map(|line| {
+            let (method, compiled) = of_method(line);
+            assert!(compiled.is_ok(), "{line}");
+            method
+        })
+        .collect();
+    let methods = named.len();
     named.sort();
     named.dedup();
-    assert_eq!(
-        named.len(),
-        of_methods.len(),
-        "a method is named twice: {logged:?}"
-    );
-    for line in of_methods {
-        assert!(
-            line.ends_with(" in"),
-            "not the blocks of a hot method: {line}"
-        );
-    }
+    assert_eq!(named.len(), methods, "a method is named twice: {logged:?}");
 }
 
 #[test]
@@ -177,7 +257,8 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     // call and at a handler. The fixture has a method of each shape: straight code, a branch,
     // an expression whose two ways meet with a value on the operand stack, loops, switches,
     // calls, handlers, a monitor, and values of two slots. -Xcomp has each method compiled at
-    // its first call, and -Xlog:jit tells what was found of it.
+    // its first call, and -Xlog:jit tells what was found of it. The first compiler has machine
+    // code for no instruction: each one is done by the handler of the interpreter.
     let (logged, written) =
         run_with_log(&["-Xjit", "-Xcomp", "-Xlog:jit", "samples.jit.BlocksExample"]);
     assert_eq!(
@@ -199,28 +280,37 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
             "an array of arrays: 6",
         ]
     );
-    let of_the_example: Vec<&str> = logged
-        .iter()
-        .filter_map(|line| line.strip_prefix("samples.jit.BlocksExample."))
-        .collect();
+    let of_the_example: Vec<(&str, usize, usize)> =
+        compiled_of_the_class(&logged, "samples.jit.BlocksExample")
+            .iter()
+            .map(|(method, compiled)| {
+                assert_eq!(
+                    (compiled.in_machine_code, compiled.by_a_function),
+                    (0, 0),
+                    "{method}"
+                );
+                assert!(compiled.by_the_handler >= compiled.blocks, "{method}");
+                (*method, compiled.blocks, compiled.ways_in)
+            })
+            .collect();
     assert_eq!(
         of_the_example,
         [
-            "main([Ljava/lang/String;)V: 53 blocks, 53 ways in",
-            "straight(II)I: 1 block, 1 way in",
-            "branch(I)I: 3 blocks, 1 way in",
-            "twoWays(II)I: 4 blocks, 1 way in",
-            "loop(I)J: 4 blocks, 2 ways in",
-            "loopInLoop(I)I: 7 blocks, 3 ways in",
-            "testAtTheEnd(I)I: 3 blocks, 2 ways in",
-            "tableSwitch(I)Ljava/lang/String;: 5 blocks, 1 way in",
-            "lookupSwitch(I)Ljava/lang/String;: 4 blocks, 1 way in",
-            "calls(I)I: 6 blocks, 6 ways in",
-            "handler(I)Ljava/lang/String;: 3 blocks, 3 ways in",
-            "finallyBlock(I)Ljava/lang/String;: 4 blocks, 4 ways in",
-            "monitor(Ljava/lang/Object;I)I: 2 blocks, 2 ways in",
-            "wide(JD)D: 4 blocks, 1 way in",
-            "arrays(I)I: 4 blocks, 2 ways in",
+            ("main([Ljava/lang/String;)V", 53, 53),
+            ("straight(II)I", 1, 1),
+            ("branch(I)I", 3, 1),
+            ("twoWays(II)I", 4, 1),
+            ("loop(I)J", 4, 2),
+            ("loopInLoop(I)I", 7, 3),
+            ("testAtTheEnd(I)I", 3, 2),
+            ("tableSwitch(I)Ljava/lang/String;", 5, 1),
+            ("lookupSwitch(I)Ljava/lang/String;", 4, 1),
+            ("calls(I)I", 6, 6),
+            ("handler(I)Ljava/lang/String;", 3, 3),
+            ("finallyBlock(I)Ljava/lang/String;", 4, 4),
+            ("monitor(Ljava/lang/Object;I)I", 2, 2),
+            ("wide(JD)D", 4, 1),
+            ("arrays(I)I", 4, 2),
         ]
     );
 
@@ -230,9 +320,345 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     assert!(of_methods.len() > 1_000, "{} methods", of_methods.len());
     let refused: Vec<&String> = of_methods
         .iter()
-        .filter(|line| !line.ends_with(" in"))
+        .filter(|line| of_method(line).1.is_err())
         .collect();
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// Runs the fixture `entry` the three ways of `docs/jit.md` §11: interpreted, with every method
+/// compiled before it has run, and with a method compiled when it has run once. Each way has to
+/// write `expected`, which is what the reference JVM writes, and the compiler has to refuse no
+/// method, of the fixture or of the JDK. Returns the logs of the two ways with the compiler:
+/// that of `-Xjit -Xcomp`, and that of `-Xjit` with a threshold of 2.
+#[cfg(feature = "jit")]
+fn run_three_ways(entry: &str, expected: &[&str]) -> (Vec<String>, Vec<String>) {
+    let (logged, written) = run_with_log(&["-Xint", "-Xlog:jit", entry]);
+    assert_eq!(written, expected, "-Xint");
+    assert_eq!(logged, Vec::<String>::new(), "-Xint");
+
+    let (before_it_ran, written) = run_with_log(&["-Xjit", "-Xcomp", "-Xlog:jit", entry]);
+    assert_eq!(written, expected, "-Xjit -Xcomp");
+    let threshold = ["-Xjit", "-XX:CompileThreshold=2", "-Xlog:jit", entry];
+    let (after_it_ran, written) = run_with_log(&threshold);
+    assert_eq!(written, expected, "-Xjit -XX:CompileThreshold=2");
+
+    for logged in [&before_it_ran, &after_it_ran] {
+        let of_methods = of_methods(logged);
+        assert!(of_methods.len() > 500, "{} methods", of_methods.len());
+        let refused: Vec<&String> = of_methods
+            .iter()
+            .filter(|line| of_method(line).1.is_err())
+            .collect();
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+    (before_it_ran, after_it_ran)
+}
+
+/// Asserts what the first compiler makes of each method of `compiled`: machine code that does
+/// every instruction by the handler of the interpreter, and none by itself.
+#[cfg(feature = "jit")]
+fn assert_all_by_the_handler(compiled: &[(&str, Compiled)]) {
+    for (method, compiled) in compiled {
+        assert_eq!(
+            (compiled.in_machine_code, compiled.by_a_function),
+            (0, 0),
+            "{method}"
+        );
+        // a block has an instruction at the least
+        assert!(compiled.by_the_handler >= compiled.blocks, "{method}");
+        assert!(
+            compiled.ways_in >= 1 && compiled.ways_in <= compiled.blocks,
+            "{method}"
+        );
+    }
+}
+
+/// The names of the methods of `compiled`, in the order of the alphabet.
+#[cfg(feature = "jit")]
+fn names_of<'a>(compiled: &[(&'a str, Compiled)]) -> Vec<&'a str> {
+    let mut names: Vec<&str> = compiled.iter().map(|(method, _)| *method).collect();
+    names.sort();
+    names
+}
+
+/// What the log tells of the method `method` among `compiled`: its blocks, its ways in, and
+/// its instructions.
+#[cfg(feature = "jit")]
+fn told_of(compiled: &[(&str, Compiled)], method: &str) -> (usize, usize, usize) {
+    let (_, compiled) = compiled
+        .iter()
+        .find(|(name, _)| *name == method)
+        .unwrap_or_else(|| panic!("{method} is not compiled"));
+    let instructions = compiled.in_machine_code + compiled.by_a_function + compiled.by_the_handler;
+    (compiled.blocks, compiled.ways_in, instructions)
+}
+
+/// Asserts that each method of `methods` is among `compiled`.
+#[cfg(feature = "jit")]
+fn assert_compiled(compiled: &[(&str, Compiled)], methods: &[&str]) {
+    let names = names_of(compiled);
+    for method in methods {
+        assert!(names.contains(method), "{method} is not among {names:?}");
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_run_loops_calls_and_recursion_as_compiled_code() {
+    // The first compiler makes machine code of a method that does every instruction by the
+    // handler of the interpreter. The interpreter loop enters the code at the start of a
+    // method, at the head of a loop and after a call, and the code leaves at each call and at
+    // each return. The fixture has loops, calls of each kind with arguments of each kind, and
+    // recursion: of one method, of two, and 3,000 frames deep. Interpreted, compiled before a
+    // method has run, and compiled when it has run once, it writes what the reference JVM
+    // writes. With a threshold of 2 a method that is called once gets its code in the middle
+    // of its loop, and goes on in the code at the next round.
+    const CLASS: &str = "samples.jit.CompiledCallsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "a loop: 500500",
+            "a loop in a loop: 820",
+            "a call in a loop: 338350",
+            "arguments of each kind: 1099511627786 3.75 seven3",
+            "a call on an object: 12",
+            "a call by an interface: 42 -21",
+            "a method that overrides: a counter at 1 A COUNTER AT 2",
+            "recursion: 1307674368000 6765",
+            "recursion of two methods: true false",
+            "deep recursion: 3000",
+            "a loop that is left from its middle: 105",
+        ],
+    );
+
+    // every method of the fixture is compiled before its first call, and each once
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    let mut methods = [
+        "main([Ljava/lang/String;)V",
+        "sumTo(I)J",
+        "triangle(I)I",
+        "square(I)I",
+        "sumOfSquares(I)J",
+        "mix(IJFDLjava/lang/String;[I)Ljava/lang/String;",
+        "$Counter.<init>(I)V",
+        "$Counter.add(I)Lsamples/jit/CompiledCallsExample$Counter;",
+        "$Counter.value()I",
+        "$Counter.name()Ljava/lang/String;",
+        "$Loud.<init>(I)V",
+        "$Loud.name()Ljava/lang/String;",
+        "describe(Lsamples/jit/CompiledCallsExample$Counter;)Ljava/lang/String;",
+        "$Twice.<init>()V",
+        "$Twice.of(I)I",
+        "$Negated.<init>()V",
+        "$Negated.of(I)I",
+        "apply(Lsamples/jit/CompiledCallsExample$Change;I)I",
+        "factorial(I)J",
+        "fibonacci(I)I",
+        "isEven(I)Z",
+        "isOdd(I)Z",
+        "depth(I)I",
+        "firstMultiple(II)I",
+    ];
+    methods.sort();
+    assert_eq!(names_of(&compiled), methods);
+    // straight code: one block, and the start is its one way in
+    assert_eq!(told_of(&compiled, "square(I)I"), (1, 1, 4));
+    // a loop: its head is a way in as well
+    assert_eq!(told_of(&compiled, "sumTo(I)J"), (4, 2, 16));
+    // a call: the instruction after it is a way in as well
+    assert_eq!(told_of(&compiled, "depth(I)I"), (5, 2, 11));
+
+    // with a threshold of 2: the methods that are called twice, and those with a loop
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    assert_compiled(
+        &compiled,
+        &[
+            "sumTo(I)J",
+            "triangle(I)I",
+            "square(I)I",
+            "sumOfSquares(I)J",
+            "apply(Lsamples/jit/CompiledCallsExample$Change;I)I",
+            "factorial(I)J",
+            "fibonacci(I)I",
+            "isEven(I)Z",
+            "isOdd(I)Z",
+            "depth(I)I",
+            "firstMultiple(II)I",
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_throw_and_catch_exceptions_in_compiled_code() {
+    // An exception that a frame catches by itself leaves the frame in its code: the code goes
+    // on at the handler. One that another frame catches makes the code leave, and the
+    // interpreter loop enters the code of the frame that catches it, at its handler. The
+    // fixture catches an exception where it is thrown, two frames up with a frame between
+    // that has a value on its operand stack, and through two blocks of `finally`. It has
+    // exceptions that the VM throws, one that is thrown again with its cause, a hundred in a
+    // loop, the frames of a stack trace with their lines, and a recursion with no end. The
+    // three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CompiledExceptionsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "caught where it is thrown: quotient 25 caught / by zero",
+            "caught two frames up: passed 11 caught below zero: -1",
+            "through a finally: caught below zero: -1, which ran 2",
+            "thrown by the VM: Index 5 out of bounds for length 3, a NullPointerException, a ClassCastException",
+            "thrown again: again, because of below zero: -7",
+            "in a loop: 100",
+            "the frames of a trace:",
+            "  bottom at line 50",
+            "  middle at line 45",
+            "  trace at line 131",
+            "  main at line 21",
+            "recursion with no end: a StackOverflowError",
+        ],
+    );
+
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    let mut methods = [
+        "main([Ljava/lang/String;)V",
+        "caughtHere(I)Ljava/lang/String;",
+        "twoFramesUp(I)Ljava/lang/String;",
+        "middle(I)I",
+        "bottom(I)I",
+        "throughFinally(I)Ljava/lang/String;",
+        "withFinally(I)I",
+        "withFinallyBelow(I)I",
+        "ofTheVm(I)Ljava/lang/String;",
+        "lengthOf(Ljava/lang/String;)I",
+        "thrownAgain()Ljava/lang/String;",
+        "inALoop(I)I",
+        "trace()[Ljava/lang/String;",
+        "noEnd()Ljava/lang/String;",
+        "deeper(I)I",
+    ];
+    methods.sort();
+    assert_eq!(names_of(&compiled), methods);
+    // the frame between the throw and the catch: a call, and the way in after it
+    assert_eq!(told_of(&compiled, "middle(I)I"), (2, 2, 5));
+    // a handler is a way in: the start, after the call, and the two handlers
+    let (_, ways_in, _) = told_of(&compiled, "caughtHere(I)Ljava/lang/String;");
+    assert!(ways_in >= 3, "{ways_in} ways in");
+
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    assert_compiled(
+        &compiled,
+        &[
+            "caughtHere(I)Ljava/lang/String;",
+            "twoFramesUp(I)Ljava/lang/String;",
+            "middle(I)I",
+            "bottom(I)I",
+            "ofTheVm(I)Ljava/lang/String;",
+            "inALoop(I)I",
+            "deeper(I)I",
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_run_synchronized_and_native_methods_from_compiled_code() {
+    // A synchronized method takes its monitor when its frame starts and gives it back when the
+    // frame ends, by a return or by an exception, whichever way the method runs. A native
+    // method has no code to compile: compiled code calls it as the interpreter does. In the
+    // fixture two threads call a synchronized method of the class and one of an object 2,000
+    // times each, a synchronized method throws and another thread then takes its monitor, one
+    // calls itself, and a thread waits on a monitor for another. It calls natives of the JDK,
+    // one of them in a loop. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CompiledMonitorsAndNativesExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "a synchronized method of the class: 4000",
+            "a synchronized method of an object: 8000",
+            "a synchronized block: 2000",
+            "a synchronized method that throws: refused -1, held false, then taken for 9",
+            "a synchronized method that calls itself: 50",
+            "a monitor that is waited for: given",
+            "a native method: tive main",
+            "natives of numbers: 3ff8000000000000 c0000000 1.4142135623730951",
+            "natives of objects: true java.lang.String 6",
+            "a native method in a loop: 4604930618986332160",
+            "a clock that never goes back: true",
+        ],
+    );
+
+    // Two threads run the methods of the fixture, and either can be the one that compiles a
+    // method: the log has them in no order that the test could tell.
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    let mut methods = [
+        "main([Ljava/lang/String;)V",
+        "<init>()V",
+        "$Adder.<init>(Lsamples/jit/CompiledMonitorsAndNativesExample;)V",
+        "$Adder.run()V",
+        "addShared(I)V",
+        "addOwn(I)V",
+        "inABlock(I)I",
+        "throwsAndGivesBack()Ljava/lang/String;",
+        "refuses(I)I",
+        "$1.<init>([I)V",
+        "$1.run()V",
+        "countDown(I)I",
+        "handedOver()Ljava/lang/String;",
+        "$2.<init>(Ljava/lang/Object;[Ljava/lang/String;)V",
+        "$2.run()V",
+        "copied()Ljava/lang/String;",
+        "sameHash(Ljava/lang/Object;)Z",
+        "bitsOfDoubles(I)J",
+        "clockGoesOn(I)Z",
+    ];
+    methods.sort();
+    assert_eq!(names_of(&compiled), methods);
+    // a synchronized method is compiled as any other: its monitor is the business of its frame
+    assert_eq!(told_of(&compiled, "addShared(I)V"), (1, 1, 5));
+    assert_eq!(told_of(&compiled, "countDown(I)I"), (5, 2, 11));
+
+    // A Java method of the JDK is compiled as those of the fixture are. A native method never
+    // is: the log has no line of the natives that the fixture calls.
+    let of_the_jdk = of_methods(&before_it_ran);
+    let has_a_line = |method: &str| of_the_jdk.iter().any(|line| line.starts_with(method));
+    assert!(has_a_line(
+        "java.lang.Long.toHexString(J)Ljava/lang/String;: "
+    ));
+    for native in [
+        "java.lang.System.arraycopy(",
+        "java.lang.System.nanoTime(",
+        "java.lang.System.identityHashCode(",
+        "java.lang.Double.doubleToRawLongBits(",
+        "java.lang.Float.floatToRawIntBits(",
+        "java.lang.Thread.holdsLock(",
+        "java.lang.Thread.currentThread(",
+        "java.lang.Object.hashCode(",
+        "java.lang.Object.getClass(",
+        "java.lang.Object.clone(",
+    ] {
+        assert!(!has_a_line(native), "a line of the native {native}");
+    }
+
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_all_by_the_handler(&compiled);
+    assert_compiled(
+        &compiled,
+        &[
+            "$Adder.run()V",
+            "addShared(I)V",
+            "addOwn(I)V",
+            "inABlock(I)I",
+            "refuses(I)I",
+            "countDown(I)I",
+            "bitsOfDoubles(I)J",
+            "clockGoesOn(I)Z",
+        ],
+    );
 }
 
 #[rstest]
@@ -253,6 +679,9 @@ fn should_count_each_call_and_each_loop_round_up_to_the_threshold_of_the_option(
     // tells how many each of its methods has: 110, 1,200, 1,500, 1,911 and 5,001. A method is
     // hot with a threshold of just its count, and is not with one more: every call and every
     // round is counted, and nothing else is.
+    if every_test_is_told_when_to_compile() {
+        return;
+    }
     let threshold = format!("-XX:CompileThreshold={threshold}");
     let (logged, written) = run_with_log(&["-Xjit", &threshold, "-Xlog:jit", HOT_METHODS_EXAMPLE]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
