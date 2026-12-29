@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::exception::common::throw_exception_with_ref;
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::invoker::enter_method_monitor;
+use crate::vm::execution_engine::opcode::IFEQ;
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::execution_engine::{
     ops_comparison_processor, ops_constant_processor, ops_control_processor,
@@ -197,9 +198,9 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// [`Self::step`] as a function that is called: for the loop of a run with the compiler on,
-    /// and for compiled code, which does by it each instruction it has no machine code for.
-    /// The loop of a run with no compiler has the step as a part of itself.
+    /// [`Self::step`] as a function that is called: for compiled code, which does by it each
+    /// instruction it has no machine code for. The loop of a run with no compiler has the
+    /// step as a part of itself.
     #[inline(never)]
     pub(crate) fn step_out_of_line(
         &mut self,
@@ -207,7 +208,47 @@ impl<'a> Run<'a> {
         last_value: &mut Vec<i32>,
         span: &mut Option<EnteredSpan>,
     ) -> Result<()> {
-        self.step(stack_frames, last_value, span)
+        self.step(stack_frames, last_value, span).map(|_| ())
+    }
+
+    /// Does instructions, one at the least, until `found` gives something for the frame on
+    /// top, or no frame is left: for the loop of a run with the compiler on, which interprets
+    /// by it from one place where it can enter code to the next. Returns what `found` gave,
+    /// and nothing when no frame is left. An error ends it as it ends a step.
+    ///
+    /// `found` is asked only after an instruction that can go elsewhere ([`Self::step`]):
+    /// an instruction that only goes on to the next one costs here what it costs in the
+    /// loop of a run with no compiler. With one call for each instruction it cost 42 machine
+    /// instructions more, where it takes 65 in all.
+    #[inline(never)]
+    pub(crate) fn steps_until<T>(
+        &mut self,
+        stack_frames: &mut StackFrames,
+        last_value: &mut Vec<i32>,
+        span: &mut Option<EnteredSpan>,
+        mut found: impl FnMut(&mut StackFrame) -> Option<T>,
+    ) -> Result<Option<T>> {
+        // The run of the steps is a value of this function, which nothing has the address
+        // of, so that its count is in a register, as it is in the loop of a run with no
+        // compiler. The count goes back to the run when the steps are done.
+        let mut run = Run {
+            in_flight: self.in_flight,
+            poll_counter: self.poll_counter,
+            tracing: self.tracing,
+        };
+        let done = loop {
+            match run.step(stack_frames, last_value, span) {
+                Ok(false) => {}
+                Ok(true) => match stack_frames.last_mut().map(&mut found) {
+                    Some(None) => {}
+                    Some(found) => break Ok(found),
+                    None => break Ok(None),
+                },
+                Err(error) => break Err(error),
+            }
+        };
+        self.poll_counter = run.poll_counter;
+        done
     }
 
     /// Does one instruction: the one the newest frame of `stack_frames` is at. Before it, what
@@ -221,6 +262,11 @@ impl<'a> Run<'a> {
     /// steps. It is kept out of the step: made and dropped in it, it would be looked at by
     /// every instruction to find that there is nothing to drop.
     ///
+    /// Returns whether the instruction can have gone elsewhere than to the one after it: it
+    /// is a branch, a switch, a call, a return or one of the others from `ifeq` on, or it
+    /// threw. Only then another frame can be on top, or the same one at a way in to its
+    /// compiled code.
+    ///
     /// An error is returned if the instruction ends the run with one: an exception that no
     /// frame of the segment handles, or a failure of the VM itself.
     #[cfg_attr(optimized, inline(always))]
@@ -229,7 +275,7 @@ impl<'a> Run<'a> {
         stack_frames: &mut StackFrames,
         last_value: &mut Vec<i32>,
         span: &mut Option<EnteredSpan>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.in_flight.release();
         if self.poll_is_due() {
             Self::poll(stack_frames)?;
@@ -295,14 +341,17 @@ impl<'a> Run<'a> {
             196u8..=201u8 => ops_extended_processor::process(code, stack_frames),
             _ => unreachable!("{}", format! {"xxx = {}", code}),
         };
+        // before `ifeq` are the instructions that go on to the next one, unless they throw
+        let mut can_be_elsewhere = code >= IFEQ;
         if let Err(error) = outcome {
             Self::throw_at_the_instruction(error, stack_frames)?;
+            can_be_elsewhere = true;
         }
         // the span is left with its instruction, before anything of the next one is done
         if self.tracing {
             drop(span.take());
         }
-        Ok(())
+        Ok(can_be_elsewhere)
     }
 
     /// Counts an instruction, and tells whether the poll of the safepoint is due with it: at
@@ -401,12 +450,15 @@ mod tests {
         assert_eq!(cfg!(optimized), env!("JNI_TEST_LIB_PROFILE") == "release");
     }
 
+    const ICONST_0: u8 = 0x03;
+    const ICONST_1: u8 = 0x04;
     const ICONST_2: u8 = 0x05;
     const ICONST_3: u8 = 0x06;
     const ILOAD_0: u8 = 0x1a;
     const ALOAD_0: u8 = 0x2a;
     const ISTORE_0: u8 = 0x3b;
     const ASTORE_1: u8 = 0x4c;
+    const POP: u8 = 0x57;
     const IADD: u8 = 0x60;
     const IINC: u8 = 0x84;
     const GOTO: u8 = 0xa7;
@@ -483,6 +535,122 @@ mod tests {
         let returned = steps(&mut stack_frames, 2).unwrap();
         assert_eq!(returned, vec![15]);
         assert!(stack_frames.is_empty());
+    }
+
+    #[test]
+    fn should_do_steps_until_something_is_found_for_the_frame_on_top() {
+        //  0 iconst_2
+        //  1 istore_0
+        //  2 iinc 0 10
+        //  5 goto 8                    can go elsewhere: the frame is looked at after it
+        //  8 iload_0
+        //  9 ifeq 12                   and after this one
+        // 12 iload_0
+        // 13 ireturn                   after this one no frame is left
+        let code = [
+            ICONST_2, ISTORE_0, IINC, 0, 10, GOTO, 0, 3, ILOAD_0, IFEQ, 0, 3, ILOAD_0, IRETURN,
+        ];
+        let mut stack_frames = StackFrames::new(vec![frame_of(&code, Vec::new())]);
+        let in_flight = JavaThread::in_flight();
+        let (mut last_value, mut span) = (vec![], None);
+        let mut run = Run::start(&in_flight).unwrap();
+
+        // The steps go on over the instructions that only lead to the next one, and over the
+        // first place where the frame is looked at, where nothing is found for it.
+        let mut looked_at = Vec::new();
+        let found = run
+            .steps_until(&mut stack_frames, &mut last_value, &mut span, |frame| {
+                looked_at.push(frame.pc());
+                (frame.pc() == 12).then_some("found")
+            })
+            .unwrap();
+        assert_eq!(found, Some("found"));
+        assert_eq!(looked_at, [8, 12]);
+        let frame = last_frame_mut(&mut stack_frames).unwrap();
+        assert_eq!((frame.pc(), frame.get_local::<i32>(0)), (12, 12));
+        // each instruction was counted for the poll, in the run that goes on after the steps
+        assert_eq!(run.poll_counter, 6);
+        assert!(span.is_none());
+
+        // With nothing found, the steps go on until no frame is left: what the last frame
+        // returned is there, and no frame was there to look at after its return.
+        let found = run
+            .steps_until(&mut stack_frames, &mut last_value, &mut span, |frame| {
+                looked_at.push(frame.pc());
+                None::<&str>
+            })
+            .unwrap();
+        assert_eq!(found, None);
+        assert_eq!(looked_at, [8, 12]);
+        assert!(stack_frames.is_empty());
+        assert_eq!(last_value, vec![12]);
+        assert_eq!(run.poll_counter, 8);
+    }
+
+    #[test]
+    fn should_do_one_instruction_at_the_least_before_it_looks_at_the_frame() {
+        //  0 goto 3
+        //  3 iconst_1
+        //  4 ireturn
+        let code = [GOTO, 0, 3, ICONST_1, IRETURN];
+        let mut stack_frames = StackFrames::new(vec![frame_of(&code, Vec::new())]);
+        let in_flight = JavaThread::in_flight();
+        let (mut last_value, mut span) = (vec![], None);
+        let mut run = Run::start(&in_flight).unwrap();
+
+        // something would be found for the frame as it is: the branch is done first
+        let found = run
+            .steps_until(&mut stack_frames, &mut last_value, &mut span, |frame| {
+                Some(frame.pc())
+            })
+            .unwrap();
+        assert_eq!(found, Some(3));
+        assert_eq!(run.poll_counter, 1);
+    }
+
+    #[test]
+    fn should_end_the_steps_with_the_error_of_an_instruction_that_no_frame_handles() {
+        let code = [ICONST_1, POP, ALOAD_0, ATHROW];
+        let mut frame = frame_of(&code, Vec::new());
+        frame.set_local(0, Slot::Ref(thrown()));
+        let mut stack_frames = StackFrames::new(vec![frame]);
+        let in_flight = JavaThread::in_flight();
+        let (mut last_value, mut span) = (vec![], None);
+        let mut run = Run::start(&in_flight).unwrap();
+
+        let ended = run.steps_until(&mut stack_frames, &mut last_value, &mut span, |_| {
+            Some("never looked at")
+        });
+        assert!(ended.is_err());
+        // the count of the instructions that were done is kept all the same
+        assert_eq!(run.poll_counter, 4);
+    }
+
+    #[test]
+    fn should_tell_after_a_step_whether_the_instruction_can_have_gone_elsewhere() {
+        //  0 iconst_0
+        //  1 ifeq 4                    a branch, taken or not
+        //  4 aload_0
+        //  5 athrow                    → 9, the handler
+        //  9 astore_1
+        // 10 return
+        let code = [
+            ICONST_0, IFEQ, 0, 3, ALOAD_0, ATHROW, NOP, NOP, NOP, ASTORE_1, RETURN,
+        ];
+        let mut frame = frame_of(&code, vec![handler(4, 6, 9)]);
+        frame.set_local(0, Slot::Ref(thrown()));
+        let mut stack_frames = StackFrames::new(vec![frame]);
+        let in_flight = JavaThread::in_flight();
+        let (mut last_value, mut span) = (vec![], None);
+        let mut run = Run::start(&in_flight).unwrap();
+        let mut step = || {
+            run.step(&mut stack_frames, &mut last_value, &mut span)
+                .unwrap()
+        };
+
+        // a constant, a branch, a load, a throw that the frame catches, a store, a return
+        let told: Vec<bool> = (0..6).map(|_| step()).collect();
+        assert_eq!(told, [false, true, false, true, false, true]);
     }
 
     #[test]

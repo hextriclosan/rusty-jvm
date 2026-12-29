@@ -128,7 +128,13 @@ fn compiled_of_the_class<'a>(logged: &'a [String], class: &str) -> Vec<(&'a str,
 /// of the alphabet. A method with two lines is there twice.
 #[cfg(feature = "jit")]
 fn hot_methods_of_the_example(logged: &[String]) -> Vec<String> {
-    let mut methods: Vec<String> = compiled_of_the_class(logged, HOT_METHODS_EXAMPLE)
+    hot_methods_of(logged, HOT_METHODS_EXAMPLE)
+}
+
+/// [`hot_methods_of_the_example`] for the class `class`.
+#[cfg(feature = "jit")]
+fn hot_methods_of(logged: &[String], class: &str) -> Vec<String> {
+    let mut methods: Vec<String> = compiled_of_the_class(logged, class)
         .iter()
         .map(|(method, _)| method.to_string())
         .collect();
@@ -848,6 +854,37 @@ fn should_not_trace_an_instruction_that_is_machine_code() {
         .filter(|line| line.contains("I2L -> 7->7"))
         .collect();
     assert!(of_the_conversion.is_empty(), "{of_the_conversion:?}");
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_hand_over_between_the_interpreter_and_compiled_code() {
+    // With the threshold that the compiler has by itself, a program has methods that are
+    // compiled and methods that are not, and they call each other. The loop of the run
+    // interprets from one place where it can enter code to the next, and enters there. The
+    // fixture has a loop that gets hot in the middle of its rounds, a method that the loop
+    // calls often, which gets hot by its calls, and one that it calls seldom, which stays
+    // interpreted and calls the hot one itself. The interpreted method throws what the
+    // compiled loop catches, and the compiled method throws what the interpreted one
+    // catches. The program writes what it writes on the reference JVM, each of the three
+    // ways and with the threshold of the compiler.
+    const CLASS: &str = "samples.jit.InterpretedAndCompiledExample";
+    let expected = [
+        "a loop that gets hot: 22105",
+        "caught by the loop: 5",
+        "caught by the method that is called seldom: 95",
+    ];
+    run_three_ways(CLASS, &expected);
+
+    // A run that gives every VM a threshold has nothing to tell of the one the compiler
+    // has by itself.
+    if every_test_is_told_when_to_compile() {
+        return;
+    }
+    let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", CLASS]);
+    assert_eq!(written, expected);
+    // `seldom`, with its 100 calls and 285 rounds, and `main` are not compiled
+    assert_eq!(hot_methods_of(&logged, CLASS), ["hotLoop(I)J", "often(I)I"]);
 }
 
 #[test]

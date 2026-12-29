@@ -538,8 +538,8 @@ fn should_enter_code_only_where_a_frame_says_that_it_is_at_a_way_in() {
     assert_eq!(with_the_compiler(&mut frames), (Ok(vec![6]), 1));
 }
 
-#[test]
-fn should_interpret_a_method_that_has_no_code() {
+/// A method of [`SUM_DOWN`] that was never compiled.
+fn sum_down_with_no_code() -> &'static FrameMethod {
     let method = FrameMethod::new(
         Arc::new("test:()V".to_string()),
         Arc::new("Test".to_string()),
@@ -551,8 +551,42 @@ fn should_interpret_a_method_that_has_no_code() {
     )
     .kept();
     assert!(method.jit().compiled().is_none());
-    let mut frame = StackFrame::new(method);
+    method
+}
+
+#[test]
+fn should_interpret_a_method_that_has_no_code() {
+    let mut frame = StackFrame::new(sum_down_with_no_code());
     frame.set_local(0, 4);
     let mut frames = StackFrames::new(vec![frame]);
     assert_eq!(with_the_compiler(&mut frames), (Ok(vec![10]), 0));
+}
+
+#[test]
+fn should_interpret_a_method_with_no_code_to_its_return_and_enter_the_code_of_its_caller() {
+    // with the compiler on, as a branch backward leaves its note on the frame only then
+    super::turn_on_for_this_test();
+    // each round of the loop of this method leaves the note of a way in, and there is no
+    // code to enter
+    let no_code = sum_down_with_no_code();
+    //  0 iconst_5, 1 invokestatic #1, 4 iadd, ireturn
+    let code = [ICONST_5, INVOKESTATIC, 0, 1, IADD, IRETURN];
+    let caller = compiled_method(&code, Vec::new());
+    let frames = || {
+        // the caller is in its call, with a value on its operand stack
+        let mut below = StackFrame::new(caller);
+        below.push(5i32).unwrap();
+        below.set_pc(4);
+        assert!(below.take_way_in());
+        let mut above = StackFrame::new(no_code);
+        above.set_local(0, 4);
+        StackFrames::new(vec![below, above])
+    };
+
+    // The loop interprets the method on top to its return, whatever its frame notes on the
+    // way, and enters code once: that of the caller, where the call returned to it.
+    let mut one = frames();
+    let mut other = frames();
+    assert_eq!(with_the_compiler(&mut other), (Ok(vec![15]), 1));
+    assert_eq!(interpreted(&mut one, usize::MAX), Ok(vec![15]));
 }

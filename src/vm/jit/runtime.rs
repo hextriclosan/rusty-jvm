@@ -14,7 +14,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::StackFrames;
+use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use std::any::Any;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -94,10 +94,16 @@ impl Context<'_, '_> {
 
 /// The loop of a run with the compiler on: until `frames` has no frame left, it enters the
 /// code of the method of the newest frame where that frame is at a way in and the method has
-/// code, and does one instruction by the interpreter otherwise.
+/// code, and interprets otherwise.
 ///
 /// A frame says by itself when it is at a way in (`StackFrame::take_way_in`), so the loop
 /// looks for code only there, and not before every instruction.
+///
+/// What it interprets, it interprets up to the next place where it enters code, by one call
+/// for all of it (`Run::steps_until`): code that is not compiled then costs little more than
+/// it costs with no compiler. The first instruction is done by itself before that. Often it
+/// is all there is to do, as the return of a method that code called, and the function for
+/// one instruction costs less to call than the one for many.
 pub(crate) fn run(
     run: &mut Run<'_>,
     frames: &mut StackFrames,
@@ -107,19 +113,32 @@ pub(crate) fn run(
     // the code reads the flag of the safepoint of this thread at its branches backward
     let safepoint = JavaThread::safepoint();
     while let Some(frame) = frames.last_mut() {
-        if frame.take_way_in() {
-            let entered = frame.method().jit().compiled().and_then(|compiled| {
-                let block = compiled.way_in_at(frame.pc(), frame.operand_stack_depth())?;
-                Some((compiled.entry, block))
-            });
-            if let Some((entry, block)) = entered {
-                enter(entry, block, &safepoint, run, frames, last_value, span)?;
-                continue;
-            }
+        if let Some((entry, block)) = way_in_of(frame) {
+            enter(entry, block, &safepoint, run, frames, last_value, span)?;
+            continue;
         }
         run.step_out_of_line(frames, last_value, span)?;
+        // a frame that has the note now is looked at above, as one that code left is
+        if frames.last().is_some_and(|frame| !frame.is_at_a_way_in()) {
+            let found = run.steps_until(frames, last_value, span, way_in_of)?;
+            if let Some((entry, block)) = found {
+                enter(entry, block, &safepoint, run, frames, last_value, span)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Where the loop enters code with `frame` as it is: the code of its method and the number of
+/// the block, if the frame has the note that it is at a way in, its method has code, and the
+/// code has a way in where the frame is. The note is taken off the frame.
+fn way_in_of(frame: &mut StackFrame) -> Option<(Entry, u64)> {
+    if !frame.take_way_in() {
+        return None;
+    }
+    let compiled = frame.method().jit().compiled()?;
+    let block = compiled.way_in_at(frame.pc(), frame.operand_stack_depth())?;
+    Some((compiled.entry, block))
 }
 
 #[cfg(test)]
