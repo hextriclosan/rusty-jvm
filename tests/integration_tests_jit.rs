@@ -745,6 +745,75 @@ fn should_do_the_arithmetic_of_float_and_double_in_machine_code() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_convert_numbers_in_machine_code() {
+    // The compiler has machine code for the fifteen conversions of one type of number to
+    // another. The fixture converts numbers that the type they go to has no room for, NaN
+    // and the infinities: a `float` or a `double` that is too large becomes the largest
+    // number of the type, NaN becomes zero, and a whole number that a `float` has no room
+    // for becomes the nearest one it has. The three ways write what the reference JVM
+    // writes, and the log tells of each method how many of its instructions are in machine
+    // code: all of its conversions.
+    const CLASS: &str = "samples.jit.ConversionsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "int 0: 0 0.0 0.0 0 0 0",
+            "int -1: -1 -1.0 -1.0 -1 65535 -1",
+            "int 127: 127 127.0 127.0 127 127 127",
+            "int 128: 128 128.0 128.0 -128 128 128",
+            "int -129: -129 -129.0 -129.0 127 65407 -129",
+            "int 65535: 65535 65535.0 65535.0 -1 65535 -1",
+            "int 65536: 65536 65536.0 65536.0 0 0 0",
+            "int 16777217: 16777217 1.6777216E7 1.6777217E7 1 1 1",
+            "int 2147483647: 2147483647 2.1474836E9 2.147483647E9 -1 65535 -1",
+            "int -2147483648: -2147483648 -2.1474836E9 -2.147483648E9 0 0 0",
+            "long -1: -1 -1.0 -1.0",
+            "long 2147483648: -2147483648 2.1474836E9 2.147483648E9",
+            "long -2147483649: 2147483647 -2.1474836E9 -2.147483649E9",
+            "long 9007199254740993: 1 9.007199E15 9.007199254740992E15",
+            "long 9223372036854775807: -1 9.223372E18 9.223372036854776E18",
+            "long -9223372036854775808: 0 -9.223372E18 -9.223372036854776E18",
+            "float -0.0: 0 0 -0.0",
+            "float 1.9: 1 1 1.899999976158142",
+            "float -1.9: -1 -1 -1.899999976158142",
+            "float 2.1474836E9: 2147483647 2147483648 2.147483648E9",
+            "float -1.0E19: -2147483648 -9223372036854775808 -9.999999980506448E18",
+            "float 3.4028235E38: 2147483647 9223372036854775807 3.4028234663852886E38",
+            "float Infinity: 2147483647 9223372036854775807 Infinity",
+            "float -Infinity: -2147483648 -9223372036854775808 -Infinity",
+            "float NaN: 0 0 NaN",
+            "double -0.0: 0 0 -0.0",
+            "double 1.9: 1 1 1.9",
+            "double -1.9: -1 -1 -1.9",
+            "double 2.1474836475E9: 2147483647 2147483647 2.1474836E9",
+            "double -9.3E18: -2147483648 -9223372036854775808 -9.3E18",
+            "double 1.0E300: 2147483647 9223372036854775807 Infinity",
+            "double 1.0E-300: 0 0 0.0",
+            "double Infinity: 2147483647 9223372036854775807 Infinity",
+            "double -Infinity: -2147483648 -9223372036854775808 -Infinity",
+            "double NaN: 0 0 NaN",
+            "a sum of halves in a loop: 499500",
+        ],
+    );
+
+    let methods = [
+        ("main([Ljava/lang/String;)V", 148, 98),
+        ("ofAnInt(I)Ljava/lang/String;", 24, 2),
+        ("ofALong(J)Ljava/lang/String;", 12, 2),
+        ("ofAFloat(F)Ljava/lang/String;", 12, 2),
+        ("ofADouble(D)Ljava/lang/String;", 12, 2),
+        ("halves(I)J", 22, 2),
+    ];
+    // every method of the fixture is called twice, or has a loop
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        assert_made(&compiled, &methods);
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

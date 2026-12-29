@@ -340,8 +340,8 @@ when it caught an exception, and, with the compiler on, when a branch of it went
 The loop asks for the code of a method only there.
 
 The code does by itself the instructions that work on the slots of the frame alone: the
-constants, the loads and the stores of a local, the instructions of the operand stack, and
-arithmetic. It reads and writes the slots where they lie. Where an
+constants, the loads and the stores of a local, the instructions of the operand stack,
+arithmetic and the conversions. It reads and writes the slots where they lie. Where an
 instruction has a check that fails, as a division by zero, the code leaves with the frame as
 it was before the instruction, and the interpreter does the instruction and throws.
 Comparisons, branches and switches are machine code as well, and so are `iinc` and the forms

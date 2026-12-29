@@ -35,6 +35,7 @@
 mod comparisons;
 mod constants;
 mod control;
+mod conversions;
 mod extended;
 mod loads;
 mod math;
@@ -390,7 +391,8 @@ fn in_machine_code(
         || loads::translate(code, op, operands, depth)
         || stores::translate(code, op, operands, depth)
         || stack::translate(code, op, depth)
-        || math::translate(code, op, operands, pc, depth);
+        || math::translate(code, op, operands, pc, depth)
+        || conversions::translate(code, op, depth);
     if goes_on {
         return Some(Flow::On);
     }
