@@ -315,6 +315,13 @@ impl ExceptionTable {
 /// How many frames that returned a segment keeps the slots of.
 const SPARE_SLOTS: usize = 256;
 
+/// How many of them a segment keeps when its run has ended and the thread has it for the next
+/// run, and how many frames it may have room for to be kept at all. A run of a method that
+/// the VM calls is a few frames deep nearly every time: a segment that went far deeper would
+/// hold memory for good that no later run is likely to need.
+const KEPT_SPARE_SLOTS: usize = 32;
+const KEPT_FRAMES: usize = 64;
+
 /// One segment of a thread's Java stack: the frames an interpreter run pushes, on top of those of
 /// the runs it was started from.
 #[derive(Debug)]
@@ -331,14 +338,43 @@ pub struct StackFrames {
 }
 
 impl StackFrames {
-    /// A new, empty segment of the current thread's Java stack.
+    /// An empty segment of the current thread's Java stack, for a run of the interpreter that
+    /// starts. It is one that a run before it left with the thread ([`Self::give_back`]), if
+    /// there is one: its frames then go where the frames of that run were, and take no memory
+    /// of their own. A thread that has none gets a new one.
     pub fn new_segment() -> Self {
-        StackFrames {
+        let (spare, stack_used) = JavaThread::spare_segment_and_stack_used();
+        let mut segment = spare.unwrap_or_else(|| StackFrames {
             frames: Vec::new(),
             spare_slots: Vec::new(),
-            stack_used: JavaThread::stack_used(),
-            stack_limit: thread_stack::stack_limit(),
+            stack_used: 0,
+            stack_limit: 0,
+        });
+        segment.stack_used = stack_used;
+        segment.stack_limit = thread_stack::stack_limit();
+        segment
+    }
+
+    /// Leaves the segment with the current thread for its next run of the interpreter, as the
+    /// run it was for has ended. Frames that an error left on it are popped, with their
+    /// monitors released.
+    ///
+    /// A segment that went deep is not kept as it is: it gives up the memory of the frames it
+    /// had more of than [`KEPT_FRAMES`], and the slots of all but [`KEPT_SPARE_SLOTS`] frames.
+    pub(crate) fn give_back(mut self) {
+        self.release_held_monitors();
+        if self.frames.capacity() > KEPT_FRAMES {
+            self.frames = Vec::new();
         }
+        self.spare_slots.truncate(KEPT_SPARE_SLOTS);
+        JavaThread::keep_spare_segment(self);
+    }
+
+    /// How many frames the segment has room for with no more memory, and how many frames that
+    /// returned it has the slots of.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> (usize, usize) {
+        (self.frames.capacity(), self.spare_slots.len())
     }
 
     /// `frames`, a segment of no thread's stack and with no limit to it.
@@ -497,9 +533,9 @@ impl StackFrames {
                 );
             }
         }
-        // The slots are for the next frame of the segment. One with no frame left is at its
-        // end, and has no frame to come.
-        if !self.frames.is_empty() && self.spare_slots.len() < SPARE_SLOTS {
+        // The slots are for the next frame of the segment: of this run, or of the next run
+        // that the thread gives the segment to.
+        if self.spare_slots.len() < SPARE_SLOTS {
             self.spare_slots.push(std::mem::take(&mut frame.slots));
         }
         true
@@ -508,6 +544,7 @@ impl StackFrames {
 
 impl StackFrame {
     /// A frame of `method`, at its first instruction, with nothing in its locals yet.
+    #[cfg(test)]
     pub fn new(method: &'static FrameMethod) -> Self {
         Self::with_slots(method, Vec::new(), method.locals, method.operand_stack)
     }
@@ -1243,21 +1280,109 @@ mod frames_of_calls_tests {
         frame.set_local(2, 1i32);
     }
 
-    /// A segment at its end has no call to come, and one that goes deep does not keep the memory
-    /// of every frame it ever had.
+    /// The slots of a frame that returned are for the frames to come, those of the last frame
+    /// of a run as well: the next run of the thread has the segment. A segment that goes deep
+    /// does not keep the memory of every frame it ever had.
     #[test]
-    fn should_keep_the_slots_of_frames_that_returned_only_while_they_are_of_use() {
+    fn should_keep_the_slots_of_frames_that_returned_for_the_frames_to_come() {
         let mut stack_frames = StackFrames::new(vec![]);
         stack_frames.new_frame_of(method(1, 1), &[], &[]).unwrap();
         stack_frames.exit_frame();
         assert!(stack_frames.is_empty());
-        assert_eq!(stack_frames.spare_slots.len(), 0);
+        assert_eq!(stack_frames.spare_slots.len(), 1);
 
         for _ in 0..SPARE_SLOTS + 10 {
             stack_frames.new_frame_of(method(1, 1), &[], &[]).unwrap();
         }
         while stack_frames.exit_frame() {}
         assert_eq!(stack_frames.spare_slots.len(), SPARE_SLOTS);
+    }
+
+    #[test]
+    fn should_give_a_run_the_segment_that_the_run_before_it_left_with_the_thread() {
+        // the first run of a thread gets a new segment
+        assert_eq!(JavaThread::spare_segments(), 0);
+        let mut first = StackFrames::new_segment();
+        assert_eq!(first.room(), (0, 0));
+        for depth in 0..3 {
+            let frame = first.new_frame_of(method(4, 2), &[], &[]).unwrap();
+            frame.set_local(1, Slot::Ref(100 + depth));
+            frame.push(55).unwrap();
+        }
+        while first.exit_frame() {}
+        let room = first.room();
+        assert!(room.0 >= 3, "{room:?}");
+        assert_eq!(room.1, 3);
+        first.give_back();
+        assert_eq!(JavaThread::spare_segments(), 1);
+
+        // the next run has it, empty, with the room for the frames of the run before
+        let mut second = StackFrames::new_segment();
+        assert_eq!(JavaThread::spare_segments(), 0);
+        assert!(second.is_empty());
+        assert_eq!(second.stack_used(), 0);
+        assert_eq!(second.room(), room);
+
+        // a frame of it has the slots of a frame of that run, and nothing of what they held
+        let frame = second.new_frame_of(method(4, 2), &[7], &[true]).unwrap();
+        assert_eq!(
+            locals_of(frame),
+            vec![Slot::Ref(7), Slot::Value(0), Slot::Value(0), Slot::Value(0)]
+        );
+        assert!(frame.operand_stack().is_empty());
+        assert_eq!(second.room(), (room.0, 2));
+    }
+
+    #[test]
+    fn should_pop_the_frames_an_error_left_on_a_segment_before_the_thread_has_it() {
+        let mut failed = StackFrames::new_segment();
+        failed.new_frame_of(method(2, 2), &[], &[]).unwrap();
+        failed.new_frame_of(method(2, 2), &[], &[]).unwrap();
+        failed.give_back();
+
+        let next = StackFrames::new_segment();
+        assert!(next.is_empty());
+        assert_eq!(next.stack_used(), 0);
+        assert_eq!(next.room().1, 2);
+    }
+
+    #[test]
+    fn should_keep_a_few_segments_for_runs_inside_runs() {
+        use crate::vm::jni::java_thread::SPARE_SEGMENTS;
+        // runs inside runs have a segment each for as long as they run
+        let nested: Vec<_> = (0..SPARE_SEGMENTS + 3)
+            .map(|_| StackFrames::new_segment())
+            .collect();
+        assert_eq!(JavaThread::spare_segments(), 0);
+        for segment in nested {
+            segment.give_back();
+        }
+        assert_eq!(JavaThread::spare_segments(), SPARE_SEGMENTS);
+    }
+
+    #[test]
+    fn should_keep_no_memory_of_a_run_that_went_deep() {
+        let mut deep = StackFrames::new_segment();
+        for _ in 0..2 * KEPT_FRAMES + 1 {
+            deep.new_frame_of(method(1, 1), &[], &[]).unwrap();
+        }
+        while deep.exit_frame() {}
+        let (frames, spare_slots) = deep.room();
+        assert!(frames > KEPT_FRAMES && spare_slots > KEPT_SPARE_SLOTS);
+        deep.give_back();
+
+        let next = StackFrames::new_segment();
+        assert_eq!(next.room(), (0, KEPT_SPARE_SLOTS));
+
+        // one that went as deep as most do keeps all it has
+        let mut shallow = StackFrames::new_segment();
+        for _ in 0..KEPT_SPARE_SLOTS {
+            shallow.new_frame_of(method(1, 1), &[], &[]).unwrap();
+        }
+        while shallow.exit_frame() {}
+        let room = shallow.room();
+        shallow.give_back();
+        assert_eq!(StackFrames::new_segment().room(), room);
     }
 
     /// A call past the limit pushes nothing and charges nothing, like a frame that was made

@@ -45,6 +45,11 @@ pub(crate) struct JavaThread {
     /// Only the newest (top) segment is being mutated by the running interpreter; every older
     /// segment is suspended in a native call and therefore safe to read.
     stack_frames: RefCell<Vec<*mut StackFrames>>,
+    /// The segments of interpreter runs that have ended, empty, for the runs to come
+    /// ([`StackFrames::give_back`]). A run that the VM starts, for a class initializer, a call
+    /// by a method handle or a callback of native code, then has the memory of the frames of
+    /// a run before it, and takes none.
+    spare_segments: RefCell<Vec<StackFrames>>,
     /// This thread's cooperative safepoint, polled by the interpreter loop. Shared (by `Arc`) with
     /// the global registry once the thread is attached, so another thread can drive it to a
     /// safepoint to snapshot its stack. See [`crate::vm::safepoint`].
@@ -95,6 +100,9 @@ pub(crate) struct JavaThread {
     in_flight: Rc<InFlightObjects>,
 }
 
+/// How many segments of runs that have ended a thread keeps for the runs to come.
+pub(crate) const SPARE_SEGMENTS: usize = 4;
+
 thread_local! {
     static JAVA_THREAD: JavaThread = JavaThread {
         env: jni_native_interface(),
@@ -102,6 +110,7 @@ thread_local! {
         current_thread: Cell::new(None),
         scoped_value_cache: Cell::new(0),
         stack_frames: RefCell::new(Vec::new()),
+        spare_segments: RefCell::new(Vec::new()),
         safepoint: Safepoint::new(),
         temp_roots: RefCell::new(Vec::new()),
         stack_size: Cell::new(0),
@@ -271,16 +280,37 @@ impl JavaThread {
         JAVA_THREAD.with(|t| t.native_stack_limit.get())
     }
 
-    /// What the frames on the current thread's Java stack take of it, over all its segments: the
-    /// account the newest of them keeps.
-    pub(crate) fn stack_used() -> usize {
+    /// What a run of the interpreter that starts asks of its thread, in one look at it: a
+    /// segment that a run before it left with the thread when it ended, if the thread has
+    /// one, and what the frames on the thread's Java stack take of it, over all its segments.
+    /// That is the account the newest of them keeps.
+    pub(crate) fn spare_segment_and_stack_used() -> (Option<StackFrames>, usize) {
         JAVA_THREAD.with(|t| {
-            t.stack_frames.borrow().last().map_or(0, |&segment| {
+            let stack_used = t.stack_frames.borrow().last().map_or(0, |&segment| {
                 // SAFETY: as for `with_frames`; only the account is read, while its interpreter
                 // is paused in the call that is starting a new segment.
                 unsafe { (*segment).stack_used() }
-            })
+            });
+            (t.spare_segments.borrow_mut().pop(), stack_used)
         })
+    }
+
+    /// Keeps `segment`, which is empty, for the next run of the interpreter on the current
+    /// thread. A thread keeps [`SPARE_SEGMENTS`] of them: runs nested deeper than that are
+    /// few, and their segments are let go.
+    pub(crate) fn keep_spare_segment(segment: StackFrames) {
+        JAVA_THREAD.with(|t| {
+            let mut spare_segments = t.spare_segments.borrow_mut();
+            if spare_segments.len() < SPARE_SEGMENTS {
+                spare_segments.push(segment);
+            }
+        });
+    }
+
+    /// How many segments the current thread keeps for the runs to come.
+    #[cfg(test)]
+    pub(crate) fn spare_segments() -> usize {
+        JAVA_THREAD.with(|t| t.spare_segments.borrow().len())
     }
 
     /// Whether a `StackOverflowError` is being raised on the current thread.

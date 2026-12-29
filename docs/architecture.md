@@ -550,6 +550,35 @@ call takes its slots from there. It takes them cleared: a reference that the fra
 left in them would be a root for an object that nobody holds. Only a call that goes deeper
 than the segment has been allocates.
 
+**A run of the interpreter has a segment of its own** (`Engine::execute`). The loop of a
+thread is one run, and the VM starts more of them inside it: for a class initializer, for a
+method that reflection calls before `java.lang.invoke` is in use, for the method of an access
+through a var handle, for a callback of native code. Such a run does not allocate its segment
+either. When a run ends, its segment goes to its thread, empty (`StackFrames::give_back`),
+and the next run of the thread takes it (`StackFrames::new_segment`), with the room for its
+frames and the slots of the frames that returned in it.
+
+```mermaid
+flowchart LR
+    subgraph T["a thread"]
+        direction TB
+        CH["the chain of segments of the runs<br/>that are going on, oldest first"]
+        SP["up to four segments of runs<br/>that have ended, empty"]
+    end
+    ST["a run starts"] -- "takes one,<br/>or makes one" --> SP
+    ST --> CH
+    EN["a run ends"] -- "its segment, empty" --> SP
+```
+
+| What a thread keeps of a run that has ended | |
+|---|---|
+| segments | four at the most: runs are seldom more than that inside one another, and the segment of a run that is deeper is let go |
+| the room for frames of a segment | for 64 frames at the most: a segment that went deeper gives the room up |
+| the slots of frames that returned | of 32 frames |
+
+A run that ends with an error leaves frames on its segment. They are popped, with their
+monitors released, before the thread has the segment.
+
 ```mermaid
 flowchart TD
     INV["an invoke instruction,<br/>its method found (§5.1)"] --> ARGS["take the arguments off the<br/>operand stack of the frame"]

@@ -187,9 +187,11 @@ impl Executor {
         args: &[StackValueKind],
         reason: fmt::Arguments<'_>,
     ) -> Result<Vec<i32>> {
-        let mut stack_frame = java_method.new_stack_frame()?;
-        Self::set_stack_arguments(&mut stack_frame, java_method, args)?;
-        Engine::execute(java_method, stack_frame, reason)
+        Engine::execute(
+            java_method,
+            |stack_frame| Self::set_stack_arguments(stack_frame, java_method, args),
+            reason,
+        )
     }
 
     /// Lays `args` out in the callee's locals, tagging the receiver and every object or array

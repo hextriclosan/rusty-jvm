@@ -26,14 +26,19 @@ const SAFEPOINT_POLL_INTERVAL: u32 = 4096;
 pub(crate) struct Engine {}
 
 impl Engine {
-    /// Runs `java_method` from `initial_stack_frame`, which holds its arguments, in a new segment
-    /// of the current thread's stack, on top of the segments of the runs this one is nested in.
+    /// Runs `java_method` in a segment of its own of the current thread's stack, on top of the
+    /// segments of the runs this one is nested in. `set_arguments` puts the arguments of the
+    /// call in the locals of the first frame.
+    ///
+    /// The segment is one that a run before this one left with the thread, if there is one,
+    /// and is left with the thread again when this run ends: the frames of a run then take no
+    /// memory of their own.
     ///
     /// `reason` tells the log why the VM runs the method. It is put into words only when the
     /// log takes it: a run that nobody traces makes no string of it.
     pub(crate) fn execute(
         java_method: &JavaMethod,
-        initial_stack_frame: StackFrame,
+        set_arguments: impl FnOnce(&mut StackFrame) -> Result<()>,
         reason: fmt::Arguments<'_>,
     ) -> Result<Vec<i32>> {
         trace!("@@@ Entering execute: {reason}");
@@ -45,18 +50,28 @@ impl Engine {
         if thread_stack::native_stack_exhausted() {
             return Err(thread_stack::stack_overflow_error());
         }
+        let method = java_method.frame_method_of_code()?;
         let mut stack_frames = StackFrames::new_segment();
-        if stack_frames.new_frame(initial_stack_frame).is_err() {
-            return Err(thread_stack::stack_overflow_error());
+        let result = match stack_frames.new_frame_of(method, &[], &[]) {
+            Ok(frame) => set_arguments(frame),
+            Err(_) => Err(thread_stack::stack_overflow_error()),
         }
+        .and_then(|()| Self::run_segment(java_method, &mut stack_frames));
+        stack_frames.give_back();
+        result
+    }
+
+    /// Runs `java_method` in `stack_frames`, whose one frame is of the method and has its
+    /// arguments, until that frame returns or an error ends the run.
+    fn run_segment(java_method: &JavaMethod, stack_frames: &mut StackFrames) -> Result<Vec<i32>> {
         // Register this segment on the thread's stack chain for the whole interpreter loop so
         // stack-walking natives can traverse it (and older segments) without a parameter. The
         // guard pops it on return/unwind, keeping the chain correct across native re-entries.
-        let _stack_frames_guard = JavaThread::register_stack_frames(&mut stack_frames);
+        let _stack_frames_guard = JavaThread::register_stack_frames(stack_frames);
 
-        let result = last_frame_mut(&mut stack_frames)
+        let result = last_frame_mut(stack_frames)
             .and_then(|frame| enter_method_monitor(frame, java_method))
-            .and_then(|()| Self::interpret(&mut stack_frames));
+            .and_then(|()| Self::interpret(stack_frames));
         // The run hands an object it returns, or the exception it ended in, to the VM code that
         // started it, which keeps it in a local and may well run more Java before it passes it
         // on. With the frames of this run gone, nothing else is sure to hold it.
