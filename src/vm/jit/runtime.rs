@@ -263,6 +263,18 @@ pub(super) extern "C" fn leaves_at(context: *mut c_void, pc: u64, depth: u64) {
     }
 }
 
+/// The remainder of `a` by `b` as `frem` has it, for compiled code: what is left of `a` when
+/// `b` is taken off it a whole number of times, with the sign of `a`. The machine has no
+/// instruction for it, and the handler of the interpreter does it by this same operation.
+pub(super) extern "C" fn frem(a: f32, b: f32) -> f32 {
+    a % b
+}
+
+/// [`frem`] for two numbers of `double`: `drem`.
+pub(super) extern "C" fn drem(a: f64, b: f64) -> f64 {
+    a % b
+}
+
 /// Where the flag of an overfull heap is, which compiled code reads where it polls: a byte
 /// that is zero for as long as the heap is not overfull. It is there for as long as the VM
 /// runs.

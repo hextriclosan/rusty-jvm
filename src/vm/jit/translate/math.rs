@@ -1,4 +1,4 @@
-//! The arithmetic of `int` and `long`, in machine code: `iadd`, `isub`, `imul`, `idiv`, `irem`,
+//! Arithmetic, in machine code. Of `int` and `long`: `iadd`, `isub`, `imul`, `idiv`, `irem`,
 //! `ineg`, the shifts and `iand`, `ior`, `ixor`, the same of `long`, and `iinc`. Their handlers are in
 //! `execution_engine/ops_math_processor.rs`.
 //!
@@ -13,7 +13,12 @@
 //!   code generator.
 //!
 //! `iinc` adds a number that the instruction has in itself to a local. Its `wide` form is in
-//! `extended.rs`. The arithmetic of `float` and `double` goes by the handler.
+//! `extended.rs`.
+//!
+//! The arithmetic of `float` and `double` is here as well: `fadd`, `fsub`, `fmul`, `fdiv`,
+//! `fneg` and the same of `double`, which the machine does as Java has them, and `frem` and
+//! `drem`, which call the function of the VM that the handler of the interpreter goes by
+//! (`runtime::frem`, `runtime::drem`).
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
@@ -60,6 +65,28 @@ pub(super) fn translate(
             let a = code.long_of(code.of_the_stack(depth - 2));
             let result = code.builder.ins().ineg(a);
             code.put_long(code.of_the_stack(depth - 2), result);
+        }
+        FADD | FSUB | FMUL | FDIV | FREM => {
+            let a = code.float_of(code.of_the_stack(depth - 2));
+            let b = code.float_of(code.of_the_stack(depth - 1));
+            let result = of_two_floats(code, op, a, b);
+            code.put_float(code.of_the_stack(depth - 2), result);
+        }
+        DADD | DSUB | DMUL | DDIV | DREM => {
+            let a = code.double_of(code.of_the_stack(depth - 4));
+            let b = code.double_of(code.of_the_stack(depth - 2));
+            let result = of_two_floats(code, op, a, b);
+            code.put_double(code.of_the_stack(depth - 4), result);
+        }
+        FNEG => {
+            let a = code.float_of(code.of_the_stack(depth - 1));
+            let result = code.builder.ins().fneg(a);
+            code.put_float(code.of_the_stack(depth - 1), result);
+        }
+        DNEG => {
+            let a = code.double_of(code.of_the_stack(depth - 2));
+            let result = code.builder.ins().fneg(a);
+            code.put_double(code.of_the_stack(depth - 2), result);
         }
         IDIV | IREM => {
             let (a, b) = two_ints(code, depth);
@@ -120,6 +147,21 @@ fn of_two(code: &mut Code<'_, '_>, op: u8, a: Value, b: Value) -> Value {
         ISHR | LSHR => ins.sshr(a, b),
         IUSHR | LUSHR => ins.ushr(a, b),
         _ => unreachable!("no instruction of two numbers: {op}"),
+    }
+}
+
+/// What the instruction `op` makes of `a` and `b`, two numbers of `float` or two of `double`.
+/// The machine does the sum, the difference, the product and the quotient as Java has them,
+/// with the infinities, NaN and the two zeros, and no check goes with any: a division by zero
+/// is an infinity or NaN. The remainder is a call.
+fn of_two_floats(code: &mut Code<'_, '_>, op: u8, a: Value, b: Value) -> Value {
+    match op {
+        FADD | DADD => code.builder.ins().fadd(a, b),
+        FSUB | DSUB => code.builder.ins().fsub(a, b),
+        FMUL | DMUL => code.builder.ins().fmul(a, b),
+        FDIV | DDIV => code.builder.ins().fdiv(a, b),
+        FREM | DREM => code.remainder(op == DREM, a, b),
+        _ => unreachable!("no instruction of two floating point numbers: {op}"),
     }
 }
 
@@ -449,5 +491,147 @@ mod tests_of_iinc {
         assert_eq!((made.in_machine_code, made.by_the_handler), (0, 2));
         let made = made_of(&[IINC, 7, 1, RETURN]);
         assert_eq!((made.in_machine_code, made.by_the_handler), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod tests_of_floats {
+    use crate::vm::execution_engine::opcode::*;
+    use crate::vm::jit::both_ways::BothWays;
+    use crate::vm::stack::slot::Slot;
+
+    /// Numbers that floating point arithmetic has rules of its own for: the two zeros, the
+    /// infinities, NaN, the largest number and the smallest ones.
+    const FLOATS: [f32; 13] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.5,
+        -2.75,
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        1.0e-45,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    const DOUBLES: [f64; 13] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.5,
+        -2.75,
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        5.0e-324,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+
+    /// The two slots of the `double` `number`, as the interpreter keeps it.
+    fn slots_of(number: f64) -> [Slot; 2] {
+        let bits = number.to_bits();
+        [Slot::Value(bits as i32), Slot::Value((bits >> 32) as i32)]
+    }
+
+    /// Runs the instruction `op` on every pair of [`FLOATS`] both ways, and compares the bits
+    /// that it leaves on the operand stack with those of what `expected` tells for the pair.
+    /// `by_a_function` is whether the instruction calls a function of the VM.
+    fn of_two_floats(op: u8, by_a_function: bool, expected: impl Fn(f32, f32) -> f32) {
+        let both_ways = BothWays::of(&[FLOAD_0, FLOAD_1, op, RETURN]);
+        let made = both_ways.made;
+        let instructions = (
+            made.in_machine_code,
+            made.by_a_function,
+            made.by_the_handler,
+        );
+        assert_eq!(
+            instructions,
+            (
+                3 - usize::from(by_a_function),
+                usize::from(by_a_function),
+                1
+            )
+        );
+        for a in FLOATS {
+            for b in FLOATS {
+                let (_, _, stack) = both_ways.run(|frame| {
+                    frame.set_local(0, a);
+                    frame.set_local(1, b);
+                });
+                let bits = expected(a, b).to_bits() as i32;
+                assert_eq!(stack, [Slot::Value(bits)], "{op}: {a} and {b}");
+            }
+        }
+    }
+
+    /// [`of_two_floats`] for an instruction of two `double`s.
+    fn of_two_doubles(op: u8, by_a_function: bool, expected: impl Fn(f64, f64) -> f64) {
+        let both_ways = BothWays::of(&[DLOAD_0, DLOAD_2, op, RETURN]);
+        let made = both_ways.made;
+        let instructions = (
+            made.in_machine_code,
+            made.by_a_function,
+            made.by_the_handler,
+        );
+        assert_eq!(
+            instructions,
+            (
+                3 - usize::from(by_a_function),
+                usize::from(by_a_function),
+                1
+            )
+        );
+        for a in DOUBLES {
+            for b in DOUBLES {
+                let (_, _, stack) = both_ways.run(|frame| {
+                    frame.set_local(0, a);
+                    frame.set_local(2, b);
+                });
+                assert_eq!(stack, slots_of(expected(a, b)), "{op}: {a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_add_subtract_multiply_and_divide_with_infinities_nan_and_two_zeros() {
+        of_two_floats(FADD, false, |a, b| a + b);
+        of_two_floats(FSUB, false, |a, b| a - b);
+        of_two_floats(FMUL, false, |a, b| a * b);
+        // a division by zero is an infinity, or NaN for zero by zero: no error
+        of_two_floats(FDIV, false, |a, b| a / b);
+        of_two_doubles(DADD, false, |a, b| a + b);
+        of_two_doubles(DSUB, false, |a, b| a - b);
+        of_two_doubles(DMUL, false, |a, b| a * b);
+        of_two_doubles(DDIV, false, |a, b| a / b);
+    }
+
+    #[test]
+    fn should_take_the_remainder_by_the_function_of_the_vm() {
+        // with the sign of the dividend, also for zero, and NaN for an infinity or by zero
+        of_two_floats(FREM, true, |a, b| a % b);
+        of_two_doubles(DREM, true, |a, b| a % b);
+    }
+
+    #[test]
+    fn should_turn_the_sign_of_a_floating_point_number() {
+        let both_ways = BothWays::of(&[FLOAD_0, FNEG, RETURN]);
+        assert_eq!(both_ways.made.in_machine_code, 2);
+        for a in FLOATS {
+            let (_, _, stack) = both_ways.run(|frame| frame.set_local(0, a));
+            // the sign alone: of zero and of NaN as well
+            assert_eq!(stack, [Slot::Value((-a).to_bits() as i32)], "{a}");
+        }
+        let both_ways = BothWays::of(&[DLOAD_0, DNEG, RETURN]);
+        assert_eq!(both_ways.made.in_machine_code, 2);
+        for a in DOUBLES {
+            let (_, _, stack) = both_ways.run(|frame| frame.set_local(0, a));
+            assert_eq!(stack, slots_of(-a), "{a}");
+        }
     }
 }

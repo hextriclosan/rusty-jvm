@@ -286,10 +286,7 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     let of_the_example: Vec<(&str, usize, usize)> =
         compiled_of_the_class(&logged, "samples.jit.BlocksExample")
             .iter()
-            .map(|(method, compiled)| {
-                assert_eq!(compiled.by_a_function, 0, "{method}");
-                (*method, compiled.blocks, compiled.ways_in)
-            })
+            .map(|(method, compiled)| (*method, compiled.blocks, compiled.ways_in))
             .collect();
     assert_eq!(
         of_the_example,
@@ -352,15 +349,14 @@ fn run_three_ways(entry: &str, expected: &[&str]) -> (Vec<String>, Vec<String>) 
     (before_it_ran, after_it_ran)
 }
 
-/// Asserts what the compiler makes of each method of `compiled` for now: machine code for
-/// some of its instructions, the handler of the interpreter for the others, and no function of
-/// the VM for any.
+/// Asserts what holds of each method of `compiled`, whatever the compiler makes of its
+/// instructions: it has an instruction for each of its blocks at the least, and a way in.
 #[cfg(feature = "jit")]
 fn assert_in_machine_code_or_by_the_handler(compiled: &[(&str, Compiled)]) {
     for (method, compiled) in compiled {
-        assert_eq!(compiled.by_a_function, 0, "{method}");
         // a block has an instruction at the least
-        let instructions = compiled.in_machine_code + compiled.by_the_handler;
+        let instructions =
+            compiled.in_machine_code + compiled.by_a_function + compiled.by_the_handler;
         assert!(instructions >= compiled.blocks, "{method}");
         assert!(
             compiled.ways_in >= 1 && compiled.ways_in <= compiled.blocks,
@@ -678,6 +674,73 @@ fn should_switch_count_and_take_a_far_local_in_machine_code() {
             ("counts(I)I", 21, 1),
         ],
     );
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_do_the_arithmetic_of_float_and_double_in_machine_code() {
+    // The compiler has machine code for the arithmetic of `float` and `double`. The fixture
+    // writes each result as its bits, so that a zero tells its sign and an infinity is told
+    // from NaN: sums, differences, products and quotients of the two zeros, the infinities,
+    // NaN, the largest and the smallest numbers, remainders, the sign of a number, and sums
+    // in a loop. The machine has no instruction for a remainder: the code calls the function
+    // of the VM that the interpreter goes by, and the log counts it as done by a function.
+    // The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.FloatAndDoubleArithmeticExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "floats 0.0 and -0.0: 0 0 80000000 7fc00000; 0 0 0 7fc00000",
+            "floats -0.0 and 1.5: 3fc00000 bfc00000 80000000 80000000; 80000000 0 0 7fc00000",
+            "floats 1.5 and -2.75: bfa00000 40880000 c0840000 bf0ba2e9; 40400000 0 40100000 3f800000",
+            "floats -2.75 and 3.4028235E38: 7f7fffff ff7fffff ff800000 80580000; c0b00000 0 40f20000 3f800000",
+            "floats 3.4028235E38 and 1.4E-45: 7f7fffff 7f7fffff 34ffffff 7f800000; 7f800000 0 7f800000 3f800000",
+            "floats 1.4E-45 and Infinity: 7f800000 ff800000 7f800000 0; 2 0 0 3f800000",
+            "floats Infinity and -Infinity: 7fc00000 7f800000 ff800000 7fc00000; 7f800000 7fc00000 7f800000 7fc00000",
+            "floats -Infinity and NaN: 7fc00000 7fc00000 7fc00000 7fc00000; ff800000 7fc00000 7f800000 7fc00000",
+            "floats NaN and 0.0: 7fc00000 7fc00000 7fc00000 7fc00000; 7fc00000 7fc00000 7fc00000 7fc00000",
+            "doubles 0.0 and -0.0: 0 0 8000000000000000 7ff8000000000000; 0 0 0 7ff8000000000000",
+            "doubles -0.0 and 1.5: 3ff8000000000000 bff8000000000000 8000000000000000 8000000000000000; 8000000000000000 0 0 7ff8000000000000",
+            "doubles 1.5 and -2.75: bff4000000000000 4011000000000000 c010800000000000 bfe1745d1745d174; 4008000000000000 0 4002000000000000 3ff0000000000000",
+            "doubles -2.75 and 1.7976931348623157E308: 7fefffffffffffff ffefffffffffffff fff0000000000000 800b000000000000; c016000000000000 0 401e400000000000 3ff0000000000000",
+            "doubles 1.7976931348623157E308 and 4.9E-324: 7fefffffffffffff 7fefffffffffffff 3ccfffffffffffff 7ff0000000000000; 7ff0000000000000 0 7ff0000000000000 3ff0000000000000",
+            "doubles 4.9E-324 and Infinity: 7ff0000000000000 fff0000000000000 7ff0000000000000 0; 2 0 0 3ff0000000000000",
+            "doubles Infinity and -Infinity: 7ff8000000000000 7ff0000000000000 fff0000000000000 7ff8000000000000; 7ff0000000000000 7ff8000000000000 7ff0000000000000 7ff8000000000000",
+            "doubles -Infinity and NaN: 7ff8000000000000 7ff8000000000000 7ff8000000000000 7ff8000000000000; fff0000000000000 7ff8000000000000 7ff0000000000000 7ff8000000000000",
+            "doubles NaN and 0.0: 7ff8000000000000 7ff8000000000000 7ff8000000000000 7ff8000000000000; 7ff8000000000000 7ff8000000000000 7ff8000000000000 7ff8000000000000",
+            "remainders: 3fc00000 bff8000000000000; 80000000 7ff8000000000000; 7fc00000 4016000000000000",
+            "signs: 80000000 0; 7fc00000 7ff0000000000000",
+            "a sum in a loop: 500.0 333.3317",
+        ],
+    );
+
+    // Of each method: the instructions that are machine code, all of its arithmetic but the
+    // remainders among them, and the others, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 94, 83),
+        ("bits(F)Ljava/lang/String;", 1, 3),
+        ("bits(D)Ljava/lang/String;", 1, 3),
+        ("ofFloats(FF)Ljava/lang/String;", 20, 6),
+        ("ofDoubles(DD)Ljava/lang/String;", 20, 6),
+        ("remainders(FFDD)Ljava/lang/String;", 8, 6),
+        ("signs(FD)Ljava/lang/String;", 8, 4),
+        ("sumOfHalves(I)D", 15, 2),
+        ("sumOfThirds(I)F", 19, 2),
+    ];
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        // every method of the fixture is called twice, or has a loop
+        assert_made(&compiled, &methods);
+        // the two remainders, and nothing else, call a function of the VM that is no handler
+        for (method, made) in &compiled {
+            let by_a_function = match *method {
+                "remainders(FFDD)Ljava/lang/String;" => 2,
+                _ => 0,
+            };
+            assert_eq!(made.by_a_function, by_a_function, "{method}");
+        }
+    }
 }
 
 #[test]
