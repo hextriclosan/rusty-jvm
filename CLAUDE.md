@@ -135,6 +135,11 @@ cd target/java_classes_for_tests
   the workflow itself, or code that depends on byte order. Start it once for a pull request.
   Tell the user why you started it, and to wait for that run before a merge.
 - CI uses `--locked`. If `Cargo.toml` changes, `Cargo.lock` must change with it.
+- The big-endian job builds in an image that has the Rust that was stable when the image was
+  built (`.github/docker/s390x/Dockerfile`). When `rust-version` of `Cargo.toml` goes up, set
+  `RUST_AT_LEAST` in that file to it: the image is then built again when the change is on
+  `main`. A pull request that needs the newer Rust before that fails in the big-endian job
+  until the image is built by hand: `gh workflow run s390x-image.yml -f no_cache=true`.
 
 ### Documents
 
