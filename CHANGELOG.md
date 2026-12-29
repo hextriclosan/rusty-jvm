@@ -12,6 +12,7 @@
 * `AtomicInteger`, `AtomicLong` and the field updaters take about two fifths less time for an operation, and a comparison of arrays of bytes about a tenth less
 * A load of a constant (a string, a class, or a number that is too large for the instruction itself) takes a third of the time it took. With it a comparison of arrays of bytes takes another eighth less time, and an access of a `ByteBuffer` 7% less
 * An access through a `VarHandle`, and so an operation of `AtomicReference` or `AtomicBoolean`, takes about two fifths less time. A call that cannot be converted to the types of the handle throws a `WrongMethodTypeException` with the words of the JDK: `cannot convert MethodHandle(VarHandle,Cell,int)void to (VarHandle,Cell,String)void`
+* A `switch` whose case is more than 32,767 bytes of code away from it, in a large method: the VM stopped. A `switch` is also faster: a loop with one in it takes about half the time, and a loop with a switch of forty keys far from each other a third
 
 
 # 0.7.0

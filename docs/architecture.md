@@ -328,6 +328,34 @@ for it. The resolution manager keeps the first one, and both threads go on with 
 So a constant is one object for every thread, and the object that an instruction keeps is
 one that the collector is told of.
 
+### 4.3 Where a switch goes on
+
+A `switch` of Java is one of two instructions. Each has, in the code of its method and after
+its opcode, where to go on for each key: a number of bytes from the instruction. The
+instruction reads only what it needs for its key, where it is in the code
+(`table_switch_offset` and `lookup_switch_offset` in `vm/execution_engine/bytecode.rs`).
+Nothing is copied out of the code and nothing is kept.
+
+| Instruction | The compiler makes it for | In the code | What a run reads |
+|---|---|---|---|
+| `tableswitch` | keys next to each other | a default, the lowest key, the highest key, and an offset for each key from the lowest to the highest | the two keys, and the one offset at the place of the key |
+| `lookupswitch` | keys far from each other | a default, the number of pairs, and the pairs of a key and an offset, in the order of the keys | the key of the middle pair of what is left, until the key is found or nothing is left |
+
+```mermaid
+flowchart LR
+    K["the key, popped off<br/>the operand stack"] --> W{"which<br/>instruction?"}
+    W -- tableswitch --> R{"lowest ≤ key ≤ highest?"}
+    R -- yes --> T["the offset at place<br/>key - lowest"]
+    R -- no --> D["the default"]
+    W -- lookupswitch --> H["halve the pairs<br/>by their keys"]
+    H -- "a pair has the key" --> P["the offset of the pair"]
+    H -- "none has it" --> D
+    T & P & D --> G["pc = pc of the instruction + offset"]
+```
+
+An offset is a number of four bytes. A method has up to 65,535 bytes of code, so a case can
+be further from its switch than a number of two bytes tells.
+
 ---
 
 ## 5. Method Dispatch

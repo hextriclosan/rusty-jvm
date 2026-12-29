@@ -1065,6 +1065,40 @@ fn should_support_trivial_switch() {
 }
 
 #[test]
+fn should_go_on_where_a_switch_tells_for_each_key() {
+    // Where a switch goes on. A switch of keys next to each other (a table) takes each of its
+    // keys, the keys next to the table, and the lowest and the highest int, also when the
+    // table is at one end of the ints. A switch of keys far from each other (pairs) takes each
+    // key and the keys between them, with forty keys written in another order than theirs.
+    // Then the switches the compiler makes of strings, of an enum, of chars, of types with
+    // guards, with `yield`, falling through, and one in another. The last method has a table
+    // of 8,204 places, 32,816 bytes of code, inside a case of a sparse switch and inside a
+    // loop: each case of both switches is further away than a number of two bytes tells.
+    // Output matches the reference JVM.
+    assert_success(
+        "samples.javacore.switches.targets.SwitchTargetsExample",
+        r#"a table: 30 40 50 60 70 -1 -1 -1 -1 -1 -1
+a table around zero: 1 2 3 4 5 6 0 0 0 0
+a table up to the highest int: 1 2 3 4 0 0 0 0
+a table from the lowest int: 1 2 3 4 0 0 0 0
+pairs: 1 2 3 4 5 6 7 8 9 10
+between the pairs: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+forty keys: 33 found from -100,000 to 130,000, 1065174, and 2 3 4 4 4 0 0 0
+falling through: one two three | two three | three | four other | other
+strings: 1 2 3 4 5 6 0 0 0
+an enum: RED warm, GREEN cool, BLUE cool, BLACK none
+chars: 1 1 2 3 4 0 0
+types: nothing, a large circle, a circle of 2, a square of 3, another shape, a negative number, the number 6, the text seven, something else
+yielding: 2 4 6 100 -4 9 0
+one in another: 1 2 3 4 5 6 7 8
+far, in the table: 2 2 2 20 200 2000 20000 20000 20000 20000 20000 20000
+far, by pairs: 10 14 18 18 18 18
+far, each key of the table and ten on each side: 123406322
+"#,
+    );
+}
+
+#[test]
 fn should_support_trivial_treemaps() {
     assert_success(
         "samples.javabase.util.treemap.trivial.TrivialTreeMap",
