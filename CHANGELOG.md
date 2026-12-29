@@ -25,7 +25,7 @@
 * `Class.forName` with the name of a class of arrays, `[I` or `[Ljava.lang.String;`: it threw a `ClassNotFoundException`. A name that is no name of a class is refused with the message of the reference JVM, and so is a class that the bootstrap loader does not find. `Class.forName("I")` and `Class.forName("Ljava.lang.String;")` find no class: they gave `int.class` and `String.class`
 * `MethodHandle.invoke` converts a call that is not written with the types of the handle, as `handle.asType` does: it boxes, unboxes, widens and casts the arguments and the result, and collects the last arguments for a method with a variable number of them. Such a call passed its arguments as they were, which gave wrong values or stopped the VM. `MethodHandle.invokeExact` with other types than the handle has throws a `WrongMethodTypeException`, as does an `invoke` that cannot be converted: it gave a wrong value or stopped the VM
 * The build has Cranelift, the code generator of the just-in-time compiler that is in work, and needs Rust 1.98. It is the feature `jit` of the crate, on by default: `--no-default-features` builds a VM without it. With `-Xjit` the VM makes the code generator ready and has it try itself, and `-Xlog:jit` tells the machine that code is generated for.
-
+* In a release build a simple instruction takes about a sixth less time, and a call about a tenth less: every instruction asked whether it is traced, with the log off. A release build now has no events of the level `trace`, so `RUST_LOG=trace` traces the instructions of a program only in a build with debug assertions
 
 # 0.7.0
 

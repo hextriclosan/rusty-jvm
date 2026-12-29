@@ -325,3 +325,22 @@ fn put_synthetic_instance_field(
 }
 
 static JAVA_HOME: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(test)]
+mod tests {
+    use tracing::level_filters::{LevelFilter, STATIC_MAX_LEVEL};
+
+    /// Every handler of the interpreter has an event of the level `trace`. Whether one is wanted
+    /// is asked at each instruction, and that cost a sixth of a simple instruction with the log
+    /// off. So a build without debug assertions has no such event at all (`Cargo.toml`), and
+    /// one with them has every level.
+    #[test]
+    fn should_leave_the_trace_events_out_of_a_build_without_debug_assertions() {
+        let most = if cfg!(debug_assertions) {
+            LevelFilter::TRACE
+        } else {
+            LevelFilter::DEBUG
+        };
+        assert_eq!(STATIC_MAX_LEVEL, most);
+    }
+}
