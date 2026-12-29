@@ -1,11 +1,10 @@
 use crate::vm::error::Result;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{klass, vec_to_i64};
-use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::known_field::KnownField;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
-use crate::vm::system_native::throwable::NATIVE_METHOD;
+use crate::vm::system_native::throwable;
 
 const NATIVE_MARKER: i32 = -2;
 const CLASS_NAME: &str = "java/lang/StackTraceElement";
@@ -64,30 +63,31 @@ impl Origin {
 }
 
 /// `java.lang.StackTraceElement.initStackTraceElements([Ljava/lang/StackTraceElement;Ljava/lang/Object;I)V`
+///
+/// Fills in the first `depth` elements of `element_array_ref` by the frames of the backtrace
+/// `backtrace_ref` ([`build_backtrace`](super::throwable::build_backtrace)). A backtrace has
+/// of a frame only what the frame gave when the trace was taken. The rest is found here, by
+/// the names of the class and of the method: the mirror of the class, its source file, and
+/// where it is from.
 pub(crate) fn init_stack_trace_elements(
     element_array_ref: i32,
     backtrace_ref: i32,
     depth: i32,
 ) -> Result<()> {
-    // extract arrays from Object[] Throwable.backtrace
-    let class_array_ref = HEAP.get_array_value(backtrace_ref, 0)?[0];
-    let method_array_ref = HEAP.get_array_value(backtrace_ref, 1)?[0];
-    let line_array_ref = HEAP.get_array_value(backtrace_ref, 2)?[0];
-    let tag_array_ref = HEAP.get_array_value(backtrace_ref, 3)?[0];
-
     for index in 0..depth {
-        let class_ref = HEAP.get_array_value(class_array_ref, index)?[0];
+        let frame = throwable::frame_of(backtrace_ref, index)?;
+        let method = frame.method();
 
-        let klass = klass(class_ref)?;
+        let klass = CLASSES.get(method.class_name())?;
+        let class_ref = klass.mirror_clazz_ref()?;
         let class_name_ref = {
             let external_name = klass.external_name();
             StringPoolHelper::get_string(external_name)?
         };
 
         let method_name_ref = {
-            let method_ref = vec_to_i64(&HEAP.get_array_value(method_array_ref, index)?);
-            let java_method = method_ref as *const JavaMethod;
-            let method_name = unsafe { (*java_method).name() };
+            // without its descriptor
+            let method_name = method.method_name().split(':').next().unwrap_or_default();
             StringPoolHelper::get_string(method_name)?
         };
 
@@ -96,13 +96,10 @@ pub(crate) fn init_stack_trace_elements(
             StringPoolHelper::get_string(source_file)?
         };
 
-        let line_number = {
-            let tag = HEAP.get_array_value(tag_array_ref, index)?[0];
-            if tag == NATIVE_METHOD {
-                NATIVE_MARKER
-            } else {
-                HEAP.get_array_value(line_array_ref, index)?[0]
-            }
+        let line_number = if frame.is_native() {
+            NATIVE_MARKER
+        } else {
+            i32::from(frame.line_number())
         };
 
         let origin = Origin::of(class_ref)?;

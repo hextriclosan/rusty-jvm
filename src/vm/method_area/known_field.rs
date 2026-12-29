@@ -87,6 +87,22 @@ impl KnownField {
     pub(crate) fn long(&self, objectref: i32) -> Result<i64> {
         self.word(objectref).map(|word| word as i64)
     }
+
+    /// Makes the field of the instance `objectref` refers to refer to `reference`: zero is
+    /// null. As for a read, it is for the caller to know that the instance has the field.
+    pub(crate) fn set_reference(&self, objectref: i32, reference: i32) -> Result<()> {
+        HEAP.set_object_field_word(objectref, self.field()?.word, wide(reference))
+    }
+
+    /// Sets the field of the instance `objectref` refers to to the `int` `value`.
+    pub(crate) fn set_int(&self, objectref: i32, value: i32) -> Result<()> {
+        HEAP.set_object_field_word(objectref, self.field()?.word, wide(value))
+    }
+}
+
+/// The word that holds an `int` or a reference: the reverse of [`narrow`].
+fn wide(value: i32) -> u64 {
+    u64::from(value as u32)
 }
 
 /// What a word holds of an `int` or of a reference: its lower half.

@@ -282,6 +282,41 @@ Array.newInstance(int.class, 0): an array of 0
 }
 
 #[test]
+fn should_keep_the_frames_of_a_stack_trace_as_the_reference_jvm_does() {
+    // The frames of a stack trace. A throwable keeps all its frames up to the newest 1,024: a
+    // recursion of 0 to 1,500 calls tells. The frames on top that fill the trace in, and the
+    // constructors of the classes of the throwable, are left out, and a method of another class
+    // with the same name is not: an exception of three classes, one made by a method of its
+    // class, one that fills in by itself, one with no stack trace, one made in a constructor of
+    // another class and of another exception, one made in a lambda, and one filled in again
+    // at another place. A trace tells the same when it is asked for after the frames are gone.
+    // An exception of the VM starts at the instruction that failed, and has its helpful
+    // message. Then the stack of this thread, and of another one. Output matches the reference
+    // JVM.
+    assert_success(
+        "samples.exceptions.stacktrace.frames.StackTraceFramesExample",
+        r#"frames kept, by the depth of the recursion: 0 -> 2, 1 -> 3, 29 -> 31, 30 -> 32, 31 -> 33, 32 -> 34, 100 -> 102, 1020 -> 1022, 1021 -> 1023, 1022 -> 1024, 1023 -> 1024, 1500 -> 1024
+a trace of 42 frames: atDepth:98, atDepth:100, ..., atDepth:100, main
+the newest frames of the deepest: atDepth:98 atDepth:100
+a throwable: Main.main:134
+an exception of three classes: Main.main:135
+made by a method of its class: Derived.made:28 < Main.main:136
+one that fills in by itself: Main.main:137
+one with no stack trace: [0]
+made in a constructor of another class: Holder.<init>:53 < Main.main:139
+made in the constructor of an exception: Wrapping.<init>:62 < Main.main:140 | Main.main:140
+made in a lambda: Main.lambda$main$0:142 < Main.main:143
+filled in again: Main.main:146 | Main.main:148 | Helper.fillInStackTrace:69 < Main.main:150 | true
+asked later: 2 3 4 5 6 Main.atDepth:98 < Main.atDepth:100 < Main.atDepth:100 < Main.main:156
+of the VM: Main.sum:106 < Main.sum:108 < Main.sum:108 < Main.sum:108 < Main.main:167 | Cannot invoke "Object.hashCode()" because "<local1>" is null
+of the VM, in main: Main.main:173 | Index 2 out of bounds for length 1
+of this thread: Main.main:179
+of another thread: Main.spin < Main.lambda$main$1
+"#,
+    );
+}
+
+#[test]
 fn should_find_the_handler_of_an_exception_by_its_class() {
     // Which handler an exception goes to is asked of the class of the exception, for each
     // `catch` of a method. Exceptions of sixteen classes go through a try with ten handlers,
