@@ -1,5 +1,6 @@
 pub(crate) mod boxes;
 pub(crate) mod class_refs;
+pub(crate) mod constant_refs;
 pub(crate) mod field;
 pub(crate) mod field_refs;
 pub(crate) mod instance_checker;

@@ -636,6 +636,34 @@ Clock.systemUTC() agrees with currentTimeMillis: true
 }
 
 #[test]
+fn should_load_the_same_constant_each_time() {
+    // What `ldc`, `ldc_w` and `ldc2_w` load from the constant pool of a class: ints, floats,
+    // longs and doubles with every bit of them, strings and classes. A constant is the same
+    // each time it is loaded: in a loop, in another method, in a lambda, and for eight threads
+    // that load it at once, which all get one string and one class. A string is one object
+    // wherever it is written, each class has its own constants, and a class with more
+    // constants than one byte counts loads them by the wide instruction. Output matches the
+    // reference JVM.
+    assert_success(
+        "samples.javacore.constantloads.ConstantLoadsExample",
+        r#"ints: 100000 -2147483648 2147483647 2147418113 -32769
+floats: 1.5 -0.0 1.4E-45 3.4028235E38 3.4E38 -Infinity 7fc00000
+longs: 123456789012345 -9223372036854775808 9223372036854775807 4294967296 4294967295 -2
+doubles: 3.141592653589793 -0.0 4.9E-324 1.7976931348623157E308 1.0E-300 -Infinity 7ff8000000000000
+a thousand rounds: 4001035000000 1.0
+three hundred words: 2100
+one string in three classes: true true true
+a string that was made: false true true
+classes: true true false [I String[][] true true
+of two classes: 1000001 2000002 5000000001 6000000002 of the first, of the second, a default name, a name of its own, marked in the initializer
+three hundred ints, and some of the texts: 30313950 102093 t0 t17 t34 t51 t68 t85 t102 t119 true
+a lambda: in a lambda 7000010 8000000011 7.5 0.375
+eight threads, the same string and class for all: true 40036000630000
+"#,
+    );
+}
+
+#[test]
 fn should_make_a_float_of_its_bits() {
     // Float.intBitsToFloat gives the float that has the bits, a zero with its sign, an
     // infinity and a NaN among them, and the bits come back as they went in, those of a NaN

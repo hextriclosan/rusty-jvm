@@ -295,6 +295,39 @@ A cast is answered by the `ClassKey` of the object (§5.1): the first two classe
 an instruction is run on have their answer in the constant itself, and the later ones in a
 map of its own.
 
+### 4.2 The constant an instruction loads, found once
+
+`ldc`, `ldc_w` and `ldc2_w` push a constant of their class: a number, a string, a class, a
+method type or a method handle. What a constant loads is the same every time: a number is
+its bits, and each of the others is one object for as long as the VM runs. So it is found
+the first time an instruction loads it, and kept by the index of the constant in the
+`ConstantRefs` of the class (`vm/method_area/constant_refs.rs`). A later run of any
+instruction of the class that loads it reads it there.
+
+```mermaid
+flowchart LR
+    I["ldc #12"] --> K{"kept for<br/>constant 12?"}
+    K -- yes --> P["push it"]
+    K -- "no: the first load" --> R["LdcResolutionManager:<br/>the string is interned,<br/>the class gets its mirror,<br/>the method type is made"]
+    R --> H["held there for good,<br/>a root of the collector"]
+    H --> S["kept in ConstantRefs,<br/>constant 12"]
+    S --> P
+```
+
+| A constant | What is kept |
+|---|---|
+| an `int`, a `float` | its 32 bits |
+| a string, a class, a method type, a method handle | the reference to the object |
+| a `long`, a `double` | its 64 bits |
+
+Only a constant of these kinds has a place in the table, so the table is as large as what a
+class can load, and not as large as its constant pool.
+
+Two threads may load a constant for the first time at once, each with an object of its own
+for it. The resolution manager keeps the first one, and both threads go on with that one.
+So a constant is one object for every thread, and the object that an instruction keeps is
+one that the collector is told of.
+
 ---
 
 ## 5. Method Dispatch
