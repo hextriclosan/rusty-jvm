@@ -102,6 +102,10 @@ pub(crate) struct MethodRef {
     /// Which of those chunks hold a reference. A method of a polymorphic signature has no
     /// descriptor that tells: only the constant that calls it has the types of the call.
     argument_references: Box<[bool]>,
+    /// The descriptor of the constant as types, made the first time a call goes by them. Only
+    /// a call of a method of a polymorphic signature does: every other method has its own, so
+    /// most constants have none of these.
+    types_of_the_call: OnceBox<MethodDescriptor>,
     /// What `invokestatic` calls, kept once the class of it is initialized: from then on there
     /// is nothing left to do before the call.
     of_static: OnceLock<Target>,
@@ -189,6 +193,7 @@ impl MethodRef {
             of_interface,
             argument_chunks,
             argument_references,
+            types_of_the_call: OnceBox::new(),
             of_static: OnceLock::new(),
             of_special: OnceLock::new(),
             of_first_classes: Default::default(),
@@ -208,6 +213,21 @@ impl MethodRef {
     /// them, in the order they are passed. The object the method is called on is not counted.
     pub(crate) fn argument_references(&self) -> &[bool] {
         &self.argument_references
+    }
+
+    /// The types a call by this constant is written with: its descriptor, read into types the
+    /// first time they are asked for, and kept. A call of a method of a polymorphic signature
+    /// goes by them at every call, since the method has no types of its own.
+    pub(crate) fn types_of_the_call(&self) -> Result<&MethodDescriptor> {
+        self.types_of_the_call.get_or_try_init(|| {
+            let (_, descriptor) = self.signature.split_once(':').ok_or_else(|| {
+                Error::new_execution(&format!(
+                    "no descriptor in the signature {}",
+                    self.signature
+                ))
+            })?;
+            Ok(Box::new(descriptor.parse()?))
+        })
     }
 
     pub(crate) fn is_of_interface(&self) -> bool {
@@ -303,6 +323,31 @@ mod tests {
     /// Whether `implementation` is the very method `method`.
     fn is(implementation: Option<Implementation>, method: &Arc<JavaMethod>) -> bool {
         implementation.is_some_and(|found| std::ptr::eq(&*found, &**method))
+    }
+
+    #[test]
+    fn should_read_the_types_of_a_call_once() {
+        let read = method_ref("(Lp/Cell;IJ)Ljava/lang/String;");
+        assert!(
+            read.types_of_the_call.get().is_none(),
+            "not before a call asks"
+        );
+
+        let types = read.types_of_the_call().unwrap();
+        let expected: MethodDescriptor = "(Lp/Cell;IJ)Ljava/lang/String;".parse().unwrap();
+        assert_eq!(*types, expected);
+        assert_eq!(types.parameter_types().len(), 3);
+        // the same types the next time, and not read again
+        let again = read.types_of_the_call().unwrap();
+        assert!(std::ptr::eq(types, again));
+
+        // each constant has its own
+        let other = method_ref("()V");
+        assert_eq!(
+            other.types_of_the_call().unwrap().parameter_types().len(),
+            0
+        );
+        assert_eq!(*read.types_of_the_call().unwrap(), expected);
     }
 
     #[test]

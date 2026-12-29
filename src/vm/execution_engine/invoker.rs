@@ -5,11 +5,11 @@ use crate::vm::helper::polymorphic_arg_slots;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::monitor;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::system_native::dispatcher::invoke::invoke as invoke_native;
 use crate::vm::system_native::dispatcher::polymorphic::invoke_polymorphic;
-use jdescriptor::MethodDescriptor;
 use std::ops::Deref;
 use tracing::trace;
 
@@ -19,16 +19,17 @@ use tracing::trace;
 /// It always does for an ordinary method, whose declared descriptor is its real one. It is only in
 /// question for a `@PolymorphicSignature` intrinsic, where the declared descriptor is the
 /// placeholder `(Object[])Object` and the real types live at the call site instead.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SignatureOrigin<'a> {
     /// Read from the constant pool entry that made the call. For a polymorphic method this is the
     /// descriptor the call was written with, so it names the real argument and return types
     /// (JVMS §5.4.3.3).
     ///
-    /// It comes with what the constant kept of that descriptor: which chunks of the arguments
-    /// hold a reference, the receiver not counted
-    /// ([`MethodRef::argument_references`](crate::vm::method_area::method_refs::MethodRef::argument_references)).
-    CallSite(&'a [bool]),
+    /// It comes as the constant itself, with what the constant keeps of that descriptor: which
+    /// chunks of the arguments hold a reference, the receiver not counted
+    /// ([`MethodRef::argument_references`]), and the types of the call
+    /// ([`MethodRef::types_of_the_call`]).
+    CallSite(&'a MethodRef),
     /// A resolved method's own declared signature, handed over by VM-side MethodHandle dispatch.
     /// For a polymorphic target that is the placeholder, which describes neither the real types nor
     /// the real widths — and cannot be told apart from a fitting descriptor by inspection, since a
@@ -50,8 +51,8 @@ pub(crate) fn invoke(
 
         // The name and the descriptor the call was written with are for a polymorphic method
         // alone: any other is called as what it is.
-        let (method_name, call_site_descriptor, call_site_references) = if is_polymorphic {
-            let (method_name, descriptor) = full_signature.split_once(':').ok_or_else(|| {
+        let (method_name, call_site) = if is_polymorphic {
+            let (method_name, _) = full_signature.split_once(':').ok_or_else(|| {
                 Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
             })?;
 
@@ -59,13 +60,11 @@ pub(crate) fn invoke(
             // method's own is the placeholder. Nothing distinguishes them by inspection, so
             // provenance has to be carried here rather than guessed at.
             match signature_origin {
-                SignatureOrigin::CallSite(references) => {
-                    (method_name, Some(descriptor), Some(references))
-                }
-                SignatureOrigin::ResolvedMethod => (method_name, None, None),
+                SignatureOrigin::CallSite(called) => (method_name, Some(called)),
+                SignatureOrigin::ResolvedMethod => (method_name, None),
             }
         } else {
-            ("", None, None)
+            ("", None)
         };
 
         let result = if is_polymorphic {
@@ -81,7 +80,7 @@ pub(crate) fn invoke(
             // re-enters Java before installing that frame. A temporary root scope covers it without
             // disturbing which frame the wrappers see as the top one.
             let args = polymorphic_arg_slots(
-                call_site_references,
+                call_site.map(MethodRef::argument_references),
                 !is_static,
                 java_method.arg_ref_chunks()?,
                 method_args,
@@ -89,8 +88,7 @@ pub(crate) fn invoke(
             let _temp_roots = JavaThread::hold_temp_roots(args);
 
             trace!("<Calling polymorphic native method> -> {class_name}:{method_name} ({method_args:?})");
-            invoke_polymorphic(class_name, method_name, call_site_descriptor, method_args)
-                .map(Chunks::Handed)
+            invoke_polymorphic(class_name, method_name, call_site, method_args).map(Chunks::Handed)
         } else {
             trace!("<Calling native method> -> {class_name}:{full_signature} ({method_args:?})");
 
@@ -145,12 +143,11 @@ pub(crate) fn invoke(
             // object — so it is tagged from the call site's return type. Using the declared
             // descriptor instead would be wrong in both directions: it calls every result a
             // reference, and would truncate a `long` result to a single chunk.
-            match call_site_descriptor {
-                Some(descriptor) if !result.is_empty() => {
-                    let call_site: MethodDescriptor = descriptor.parse()?;
+            match call_site {
+                Some(called) if !result.is_empty() => {
                     push_typed(
                         last_frame_mut(stack_frames)?,
-                        call_site.return_type(),
+                        called.types_of_the_call()?.return_type(),
                         &result,
                     )?;
                 }

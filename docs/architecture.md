@@ -626,6 +626,37 @@ flowchart LR
     F --> R
 ```
 
+### 5.7 An access through a var handle
+
+Each access mode of `VarHandle` (`get`, `set`, `compareAndSet`, `getAndAdd` and the others)
+is a method of a polymorphic signature: a call is written with the types of the place where
+it is, and the method has none of its own. All the modes are one native of the VM,
+`var_handle_access` (`vm/system_native/method_handle_natives/var_handle.rs`).
+
+```mermaid
+flowchart TD
+    C["VALUE.compareAndSet(cell, 1, 2)<br/>written with the types (Cell,int,int)boolean"] --> T["the types of the call"]
+    C --> H["the handle"]
+    H --> F["its form, and in the table of the form<br/>the member of the access mode"]
+    F --> M["the static method of the JDK that does<br/>this access for this kind of variable"]
+    T --> A["each argument as the method takes it"]
+    M --> A
+    A --> R["a run of the method"]
+    R --> B["the result as the call takes it"]
+```
+
+| What an access needs | Where it comes from |
+|---|---|
+| the types of the call | the constant of the call: its descriptor is read into types the first time, and kept with the constant (`MethodRef::types_of_the_call`) |
+| the method that does the access | the form of the handle (`vform`) has a table of members, by the number of the access mode; the JDK resolves a member the first time (`VarForm.getMemberName`) |
+| the handle of a static field | the direct handle that a `LazyInitializingVarHandle` wraps: getting it initializes the class of the field |
+| the conversions | those of `MethodHandle.asType`: a narrower number goes for a wider one, a primitive value is boxed and a box is opened (§5.5, "Boxes"), a reference is cast |
+
+The fields of the handle and of its form are read by where they are (`KnownField`), and the
+types of the call are read once for each place in the code. A call that cannot be converted,
+and a call of other types than its own to a handle with exact behavior, throw a
+`WrongMethodTypeException` with the words of the JDK.
+
 ---
 
 ## 6. JNI Bridge

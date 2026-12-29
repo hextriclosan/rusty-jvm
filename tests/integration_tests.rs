@@ -5158,6 +5158,43 @@ ref value = d
 }
 
 #[test]
+fn should_take_a_var_handle_call_by_the_types_of_its_place() {
+    // Calls of a VarHandle from many places in the code, each with its own types: with the
+    // types of the handle, with wider numbers, boxes and classes above and below, and with a
+    // result that is not used. A call takes its arguments and gives its result as its place
+    // has them, each time it runs: fields of an object, static fields and elements of arrays
+    // are read, written, compared and set and exchanged so, three hundred rounds over, and
+    // through the atomic classes that are made of handles. A call that cannot be converted,
+    // and a call of other types to a handle with exact behavior, throw a
+    // WrongMethodTypeException with the words of the JDK. Output matches the reference JVM.
+    assert_success(
+        "samples.concurrency.varhandlecallsites.VarHandleCallSitesExample",
+        r#"read as it is: 1 2 0.5 held name
+written as it is: 5 1099511627776 -2.25 renamed
+an int read as: 5 5.0 5 5, a long as a Number 1099511627776
+written from narrower types and boxes: -3 97 3.0
+references read as: renamed renamed held 2.5
+a result that is not used: taken 7
+compare and set: true false true false true true
+exchanged: 70 1000 again 12 71
+fields now: 327 1005 3.0 null last 2.5
+a static field: 100 100 105 label relabelled true null
+elements: 20 1 10 z a first true 30
+a String for an int: WrongMethodTypeException (cannot convert MethodHandle(VarHandle,Cell,int)void to (VarHandle,Cell,String)void)
+an int read as a String: WrongMethodTypeException (cannot convert MethodHandle(VarHandle,Cell)int to (VarHandle,Cell)String)
+an Integer for a String: ClassCastException
+no object: NullPointerException
+too many arguments: WrongMethodTypeException (cannot convert MethodHandle(VarHandle,Cell,int)void to (VarHandle,Cell,int,int)void)
+exact, with its own types: taken 42
+exact, with a long: WrongMethodTypeException (handle's method type (Cell,int)void but found (Cell,long)void)
+exact, read as a long: WrongMethodTypeException (handle's method type (Cell)int but found (Cell)long)
+three hundred rounds: 90000 300 45855 last
+an AtomicReference and an AtomicBoolean: 600 start false start END
+"#,
+    );
+}
+
+#[test]
 fn should_read_write_and_exchange_by_an_object_and_an_offset() {
     // What the JDK does by an object and an offset in it (jdk.internal.misc.Unsafe), through
     // its own classes: reads, writes and compare-and-set of an int, a long and a reference in
