@@ -979,8 +979,6 @@ a class loader of the JDK and the version of a module of the JDK:
 - **`MethodHandle.invoke` calls a handle as `invokeExact` does.** It does not convert its
   arguments to the types of the handle, and does not collect them for a method of a varying
   number of arguments: `handle.invoke("a", "b")` for `join(String, Object...)` stops the VM.
-- **`Array.newInstance(Class, int...)` stops the VM:** the native that makes an array of many
-  dimensions by reflection is not there. `Array.newInstance(Class, int)` is.
 - **`Class.forName` finds no class of arrays by its name:** `Class.forName("[I")` throws a
   `ClassNotFoundException`.
 - **A call by reflection before `java.lang.invoke` is in use shows the native in a stack

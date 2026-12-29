@@ -9,7 +9,6 @@ use crate::vm::execution_engine::ops_reference_processor::named_class;
 use crate::vm::execution_engine::ops_store_processor::handle_store;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::ArrayType;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
@@ -72,7 +71,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
 
             // for all the arrays at once: either all of them are made, or none
             gc::make_room_for_arrays(of, &dimentions)?;
-            let root_array_ref = create_n_array(of, &dimentions)?;
+            let root_array_ref = HEAP.create_array_of_arrays(of, &dimentions)?;
             stack_frame.push(Slot::Ref(root_array_ref))?;
 
             stack_frame.incr_pc();
@@ -114,26 +113,4 @@ fn handle_pos_and_store<T: StackValue + Display + Copy>(
 ) {
     let pos = stack_frame.extract_two_bytes();
     handle_store::<T, _>(stack_frame, pos as usize, name_starts);
-}
-
-/// Makes an array of the type `of` with `dimensions[0]` elements, and the arrays its elements
-/// refer to down to as many levels as there are `dimensions`, each as long as the length of
-/// its level says. There is room for all of them on the heap, and no length is negative.
-fn create_n_array(of: &'static ArrayType, dimensions: &[i32]) -> Result<i32> {
-    let (&length, below) = dimensions
-        .split_first()
-        .ok_or_else(|| Error::new_execution("An array of no dimensions"))?;
-    let arrayref = HEAP.create_array_of(of, length);
-
-    if !below.is_empty() && length > 0 {
-        let of_elements = of.of_elements().ok_or_else(|| {
-            Error::new_execution(&format!("The elements of {} are no arrays", of.name()))
-        })?;
-        for index in 0..length {
-            let element = create_n_array(of_elements, below)?;
-            HEAP.set_array_element(arrayref, index, element.to_word())?;
-        }
-    }
-
-    Ok(arrayref)
 }
