@@ -3,12 +3,14 @@
 //!
 //! ```text
 //! [jit] compiles for aarch64-apple-darwin
-//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: hot
+//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in
+//! [jit] samples.jit.OldCode.subroutine()V: not compiled: a subroutine at 12
 //! ```
 //!
 //! A method is named as a stack trace names it, with its descriptor after it: a class can
 //! have more than one method of a name.
 
+use super::blocks::Blocks;
 use crate::vm::stack::stack_frame::FrameMethod;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,8 +42,9 @@ fn machine_line(machine: &str) -> String {
     format!("[jit] compiles for {machine}")
 }
 
-/// Logs that `method` is hot: its count got to the threshold.
-pub(super) fn hot(method: &FrameMethod) {
+/// Logs what the compiler found of `method`, which got hot: how many blocks its code is cut
+/// into, and how many ways in it has.
+pub(super) fn blocks(method: &FrameMethod, blocks: &Blocks) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -49,12 +52,41 @@ pub(super) fn hot(method: &FrameMethod) {
     let _ = writeln!(
         std::io::stdout(),
         "{}",
-        hot_line(method.class_name(), method.method_name())
+        blocks_line(
+            method.class_name(),
+            method.method_name(),
+            blocks.blocks().len(),
+            blocks.ways_in().len()
+        )
     );
 }
 
-fn hot_line(class_name: &str, method_name: &str) -> String {
-    format!("[jit] {}: hot", name_of(class_name, method_name))
+/// Logs that `method`, which got hot, is not compiled, and why.
+pub(super) fn not_compiled(method: &FrameMethod, reason: &str) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = writeln!(
+        std::io::stdout(),
+        "{}",
+        not_compiled_line(method.class_name(), method.method_name(), reason)
+    );
+}
+
+fn blocks_line(class_name: &str, method_name: &str, blocks: usize, ways_in: usize) -> String {
+    format!(
+        "[jit] {}: {blocks} {}, {ways_in} {} in",
+        name_of(class_name, method_name),
+        if blocks == 1 { "block" } else { "blocks" },
+        if ways_in == 1 { "way" } else { "ways" },
+    )
+}
+
+fn not_compiled_line(class_name: &str, method_name: &str, reason: &str) -> String {
+    format!(
+        "[jit] {}: not compiled: {reason}",
+        name_of(class_name, method_name)
+    )
 }
 
 /// The method `method_name`, a name and a descriptor with a colon between them, of the class
@@ -86,16 +118,31 @@ mod tests {
     }
 
     #[test]
-    fn should_name_a_hot_method_with_its_class_and_its_descriptor() {
+    fn should_tell_the_blocks_and_the_ways_in_of_a_method() {
         assert_eq!(
-            hot_line("samples/jit/HotMethodsExample", "withALongLoop:(I)J"),
-            "[jit] samples.jit.HotMethodsExample.withALongLoop(I)J: hot"
+            blocks_line("samples/jit/HotMethodsExample", "withALongLoop:(I)J", 4, 2),
+            "[jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in"
         );
         assert_eq!(
-            hot_line("java/lang/String", "<init>:([BB)V"),
-            "[jit] java.lang.String.<init>([BB)V: hot"
+            blocks_line("java/lang/String", "<init>:([BB)V", 1, 1),
+            "[jit] java.lang.String.<init>([BB)V: 1 block, 1 way in"
         );
-        assert_eq!(hot_line("Sum", "sum:(I)J"), "[jit] Sum.sum(I)J: hot");
+        assert_eq!(
+            blocks_line("Sum", "sum:(I)J", 12, 1),
+            "[jit] Sum.sum(I)J: 12 blocks, 1 way in"
+        );
+    }
+
+    #[test]
+    fn should_tell_why_a_method_is_not_compiled() {
+        assert_eq!(
+            not_compiled_line(
+                "samples/jit/OldCode",
+                "subroutine:()V",
+                "a subroutine at 12"
+            ),
+            "[jit] samples.jit.OldCode.subroutine()V: not compiled: a subroutine at 12"
+        );
     }
 
     #[test]

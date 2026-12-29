@@ -43,17 +43,20 @@ fn of_methods(logged: &[String]) -> &[String] {
     }
 }
 
-/// The methods of `HotMethodsExample` that `logged` names as hot, by their names and
-/// descriptors, in the order of the alphabet. A method named twice is there twice.
+/// The methods of `HotMethodsExample` that `logged` has a line for, which the compiler writes
+/// when a method gets hot: by their names and descriptors, in the order of the alphabet. A
+/// method with two lines is there twice.
 #[cfg(feature = "jit")]
 fn hot_methods_of_the_example(logged: &[String]) -> Vec<String> {
     let mut methods: Vec<String> = logged
         .iter()
         .filter_map(|line| line.strip_prefix("samples.jit.HotMethodsExample."))
         .map(|line| {
-            line.strip_suffix(": hot")
-                .unwrap_or_else(|| panic!("not a line of a hot method: {line}"))
-                .to_string()
+            let (method, found) = line
+                .split_once(": ")
+                .unwrap_or_else(|| panic!("not a line of a method: {line}"));
+            assert!(found.ends_with(" in"), "not the blocks of a method: {line}");
+            method.to_string()
         })
         .collect();
     methods.sort();
@@ -159,10 +162,77 @@ fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
     );
     for line in of_methods {
         assert!(
-            line.ends_with(": hot"),
-            "not a line of a hot method: {line}"
+            line.ends_with(" in"),
+            "not the blocks of a hot method: {line}"
         );
     }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
+    // When a method gets hot, the compiler cuts its code into blocks: where a branch goes to,
+    // after an instruction that goes elsewhere, where a handler starts and after a call. The
+    // interpreter can enter the code at the first instruction, at the head of a loop, after a
+    // call and at a handler. The fixture has a method of each shape: straight code, a branch,
+    // an expression whose two ways meet with a value on the operand stack, loops, switches,
+    // calls, handlers, a monitor, and values of two slots. -Xcomp has each method compiled at
+    // its first call, and -Xlog:jit tells what was found of it.
+    let (logged, written) =
+        run_with_log(&["-Xjit", "-Xcomp", "-Xlog:jit", "samples.jit.BlocksExample"]);
+    assert_eq!(
+        written,
+        [
+            "straight: 15",
+            "a branch: 5 5",
+            "an expression with two ways: 21 28",
+            "a loop: 45",
+            "a loop in a loop: 10",
+            "a loop with its test at the end: 3",
+            "a table switch: one two three many",
+            "a lookup switch: ten thousand other",
+            "calls: 24",
+            "a handler: caught quotient 5",
+            "two handlers and a finally: stored out of bounds 2",
+            "a monitor: 3",
+            "longs and doubles: 33.0",
+            "an array of arrays: 6",
+        ]
+    );
+    let of_the_example: Vec<&str> = logged
+        .iter()
+        .filter_map(|line| line.strip_prefix("samples.jit.BlocksExample."))
+        .collect();
+    assert_eq!(
+        of_the_example,
+        [
+            "main([Ljava/lang/String;)V: 53 blocks, 53 ways in",
+            "straight(II)I: 1 block, 1 way in",
+            "branch(I)I: 3 blocks, 1 way in",
+            "twoWays(II)I: 4 blocks, 1 way in",
+            "loop(I)J: 4 blocks, 2 ways in",
+            "loopInLoop(I)I: 7 blocks, 3 ways in",
+            "testAtTheEnd(I)I: 3 blocks, 2 ways in",
+            "tableSwitch(I)Ljava/lang/String;: 5 blocks, 1 way in",
+            "lookupSwitch(I)Ljava/lang/String;: 4 blocks, 1 way in",
+            "calls(I)I: 6 blocks, 6 ways in",
+            "handler(I)Ljava/lang/String;: 3 blocks, 3 ways in",
+            "finallyBlock(I)Ljava/lang/String;: 4 blocks, 4 ways in",
+            "monitor(Ljava/lang/Object;I)I: 2 blocks, 2 ways in",
+            "wide(JD)D: 4 blocks, 1 way in",
+            "arrays(I)I: 4 blocks, 2 ways in",
+        ]
+    );
+
+    // The compiler follows the code of every method that ran, those of the JDK as well: there
+    // are some two thousand of them, and it refuses none.
+    let of_methods = of_methods(&logged);
+    assert!(of_methods.len() > 1_000, "{} methods", of_methods.len());
+    let refused: Vec<&String> = of_methods
+        .iter()
+        .filter(|line| !line.ends_with(" in"))
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
 }
 
 #[rstest]

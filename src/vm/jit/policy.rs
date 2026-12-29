@@ -1,7 +1,6 @@
 //! When a method is compiled: the options that turn the compiler on and set its threshold, and
 //! the counter of a method.
 
-use super::log;
 use crate::vm::error::{Error, Result};
 use crate::vm::stack::stack_frame::FrameMethod;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -101,8 +100,8 @@ pub(super) fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Counts a call or a loop round of `method`, with the compiler on, and logs the method when
-/// that makes it hot. It is out of line: until the compiler is the default, a program that
+/// Counts a call or a loop round of `method`, with the compiler on, and has the method compiled
+/// when that makes it hot. It is out of line: until the compiler is the default, a program that
 /// gets here asked for it.
 #[cold]
 pub(super) fn count(method: &FrameMethod) {
@@ -110,7 +109,7 @@ pub(super) fn count(method: &FrameMethod) {
         return;
     };
     if method.jit().count(policy.threshold) {
-        log::hot(method);
+        super::compile(method);
     }
 }
 

@@ -161,6 +161,21 @@ impl FrameMethod {
         &self.class_name
     }
 
+    /// The code of the method, where a method has any: its instructions.
+    pub(crate) fn code(&self) -> &[u8] {
+        &self.bytecode
+    }
+
+    /// The handlers of the method.
+    pub(crate) fn exception_table(&self) -> &ExceptionTable {
+        &self.exception_table
+    }
+
+    /// How many slots of operand stack a frame of the method has.
+    pub(crate) fn operand_stack_slots(&self) -> usize {
+        self.operand_stack
+    }
+
     /// The name of the method with its descriptor: `main:([Ljava/lang/String;)V`.
     pub(crate) fn method_name(&self) -> &str {
         &self.method_name
