@@ -1,7 +1,8 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::method_area::method_area::{with_method_area, MethodArea};
+use crate::vm::method_area::constant_refs::Loaded;
+use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValue;
@@ -43,11 +44,7 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             |stack_frame| stack_frame.extract_two_bytes() as i32,
             "SIPUSH",
         ),
-        LDC | LDC_W | LDC2_W => {
-            // a constant is one of the class whose code the frame runs
-            let class = stack_frame.current_class_name();
-            handle_ldc_cases(stack_frame, code, class)
-        }
+        LDC | LDC_W | LDC2_W => load_constant(stack_frame, code),
         _ => Err(Error::new_execution(&format!(
             "Unknown constant opcode: {}",
             code
@@ -76,54 +73,60 @@ fn handle_push<T: StackValue + Display + Copy>(
     Ok(())
 }
 
-fn handle_ldc_cases(
-    stack_frame: &mut StackFrame,
-    code: u8,
-    current_class_name: &str,
-) -> Result<()> {
-    match code {
-        LDC | LDC_W => {
-            let extract_func = if code == LDC {
-                |sf: &mut StackFrame| sf.extract_one_byte() as u16
-            } else {
-                |sf: &mut StackFrame| sf.extract_two_bytes() as u16
-            };
+/// `ldc`, `ldc_w` and `ldc2_w`: pushes the constant that the instruction names by an index
+/// into the constant pool of its class.
+///
+/// What a constant loads is found the first time, and kept for every later run of any
+/// instruction of the class that loads it ([`ConstantRefs`]).
+///
+/// [`ConstantRefs`]: crate::vm::method_area::constant_refs::ConstantRefs
+fn load_constant(stack_frame: &mut StackFrame, code: u8) -> Result<()> {
+    let cpoolindex = match code {
+        LDC => stack_frame.extract_one_byte() as u16,
+        _ => stack_frame.extract_two_bytes() as u16,
+    };
+    let wide = code == LDC2_W;
 
-            handle_ldc_generic(
-                stack_frame,
-                extract_func,
-                |method_area, class_name, index| method_area.resolve_ldc(class_name, index),
-                current_class_name,
-                if code == LDC { "LDC" } else { "LDC_W" },
-            )
+    let kept = stack_frame.constant_refs();
+    let loaded = match kept.and_then(|kept| kept.get(cpoolindex)) {
+        // `ldc2_w` loads a constant of two chunks and the others one of one chunk: an
+        // instruction that names a constant of the other size is told so where it is found
+        Some(loaded) if is_wide(loaded) == wide => loaded,
+        _ => {
+            let found = find_constant(stack_frame.current_class_name(), cpoolindex, wide)?;
+            match kept {
+                Some(kept) => kept.keep(cpoolindex, found),
+                None => found,
+            }
         }
-        LDC2_W => handle_ldc_generic(
-            stack_frame,
-            |sf| sf.extract_two_bytes() as u16,
-            |method_area, class_name, index| method_area.resolve_ldc2_w(class_name, index),
-            current_class_name,
-            "LDC2_W",
-        ),
-        _ => unreachable!(),
+    };
+
+    match loaded {
+        Loaded::Value(value) => stack_frame.push(value)?,
+        Loaded::Reference(reference) => stack_frame.push(Slot::Ref(reference))?,
+        Loaded::Wide(value) => stack_frame.push(value)?,
     }
+    stack_frame.incr_pc();
+    trace!("LDC -> cpoolindex={cpoolindex}, loaded={loaded:?}");
+    Ok(())
 }
 
-fn handle_ldc_generic<T: StackValue + Display + Copy>(
-    stack_frame: &mut StackFrame,
-    extractor: impl FnOnce(&mut StackFrame) -> u16,
-    resolver: impl FnOnce(&MethodArea, &str, u16) -> Result<T>,
-    current_class_name: &str,
-    name: &str,
-) -> Result<()> {
-    let cpoolindex = extractor(stack_frame);
+/// Whether `loaded` is what `ldc2_w` loads: a `long` or a `double`.
+fn is_wide(loaded: Loaded) -> bool {
+    matches!(loaded, Loaded::Wide(_))
+}
 
-    let value =
-        with_method_area(|method_area| resolver(method_area, current_class_name, cpoolindex))?;
-
-    stack_frame.push(value)?;
-
-    stack_frame.incr_pc();
-    trace!("{name} -> cpoolindex={cpoolindex}, value={value}");
-
-    Ok(())
+/// What the constant at `cpoolindex` of the class `class_name` loads, by the tables of the
+/// VM: for `ldc2_w` if `wide`, and for `ldc` and `ldc_w` if not.
+fn find_constant(class_name: &str, cpoolindex: u16, wide: bool) -> Result<Loaded> {
+    with_method_area(|method_area| {
+        if wide {
+            let value = method_area.resolve_ldc2_w(class_name, cpoolindex)?;
+            return Ok(Loaded::Wide(value));
+        }
+        Ok(match method_area.resolve_ldc(class_name, cpoolindex)? {
+            Slot::Value(value) => Loaded::Value(value),
+            Slot::Ref(reference) => Loaded::Reference(reference),
+        })
+    })
 }

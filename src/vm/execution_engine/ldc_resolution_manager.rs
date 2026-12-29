@@ -112,13 +112,20 @@ impl LdcResolutionManager {
             )));
         };
 
-        self.cache
-            .write()?
+        // Two threads may resolve a constant at the same time, each to an object of its own.
+        // The first one is kept, for good, and both go on with it: what a thread goes on with
+        // is what the collector is told of ([`references`](Self::references)), and what an
+        // instruction keeps for its later runs.
+        let mut cache = self.cache.write()?;
+        let kept = cache
             .entry(current_class_name.to_string())
             .or_insert_with(HashMap::new)
-            .insert(cpoolindex, vec![result]);
+            .entry(cpoolindex)
+            .or_insert_with(|| vec![result]);
 
-        Ok(result)
+        kept.first().copied().ok_or_else(|| {
+            Error::new_constant_pool(&format!("Nothing kept for the constant {cpoolindex}"))
+        })
     }
 
     pub fn resolve_ldc2_w(&self, current_class_name: &str, cpoolindex: u16) -> Result<i64> {
