@@ -84,47 +84,158 @@ pub(crate) fn for_name0_with_caller(
 }
 
 /// `java.lang.Class.forName0(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;` (JDK 26+)
+///
+/// Finds the class of a name by a class loader, as `Class.forName` asks: the name of a class
+/// with dots between its parts, or the name of a class of arrays as `Class.getName` gives
+/// it, `[I` or `[Ljava.lang.String;`.
+///
+/// A class loader loads no class of arrays. The VM makes that one itself, once the loader has
+/// found the class of its elements, which is not initialized for it. An array of primitives
+/// needs no loader at all.
+///
+/// A name that is none is refused with a `ClassNotFoundException`, in the words of the
+/// reference JVM: a name with a slash as it is, and any other that is no name of a class
+/// ([`Named::of`]) as it is with slashes for its dots.
 pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Result<i32> {
     let name = get_utf8_string_by_ref(name_ref)?;
+    if name.contains('/') {
+        set_pending_class_not_found_exception(&name)?;
+        return Ok(0);
+    }
     let internal_name = name.replace('.', "/");
-    let reflection_ref = if loader_ref == 0 {
-        // it's a bootstrap class loader, so we load class directly with native code
-        match clazz_ref(&internal_name) {
-            Ok(r) => r,
-            Err(_) => {
-                set_pending_class_not_found_exception(&name)?;
-                return Ok(0);
-            }
-        }
-    } else {
-        // we have a class loader, so we use it to load the class
-        let res = Executor::invoke_non_static_method(
-            "java/lang/ClassLoader",
-            "loadClass:(Ljava/lang/String;)Ljava/lang/Class;",
-            loader_ref,
-            &[name_ref.into()],
-        );
+    let Some(named) = Named::of(&internal_name) else {
+        set_pending_class_not_found_exception(&internal_name)?;
+        return Ok(0);
+    };
 
-        match res {
-            Ok(vals) => vals[0],
-            Err(_) => {
+    // Who did not find a class tells of it in a `ClassNotFoundException`: a loader of the
+    // class that it was to load, with dots, and the VM, where there is no loader, of the class
+    // that it was asked for, with slashes.
+    match named {
+        Named::Class => {
+            let Some(reflection_ref) = find_class(&internal_name, name_ref, loader_ref) else {
                 // fixme: samples.reflection.trivial.forname.NonExisting prints stacktrace here
                 // https://github.com/hextriclosan/rusty-jvm/issues/676
                 // ```
                 // Exception in thread "system" java.lang.ClassNotFoundException: samples.reflection.trivial.forname.NonExisting
                 // 	at jdk.internal.loader.BuiltinClassLoader.loadClass(BuiltinClassLoader.java:580)
                 // 	at java.lang.ClassLoader.loadClass(ClassLoader.java:490)```
-                set_pending_class_not_found_exception(&name)?;
+                let not_found = if loader_ref == 0 {
+                    &internal_name
+                } else {
+                    &name
+                };
+                set_pending_class_not_found_exception(not_found)?;
+                return Ok(0);
+            };
+            if initialize {
+                StaticInit::initialize(&internal_name)?;
+            }
+            Ok(reflection_ref)
+        }
+        Named::ArrayOfPrimitives => clazz_ref(&internal_name),
+        Named::ArrayOf(element) => {
+            let element_name = element.replace('/', ".");
+            let element_name_ref = match loader_ref {
+                0 => 0,
+                _ => StringPoolHelper::create_string(&element_name)?,
+            };
+            if find_class(element, element_name_ref, loader_ref).is_none() {
+                let not_found = if loader_ref == 0 {
+                    &internal_name
+                } else {
+                    &element_name
+                };
+                set_pending_class_not_found_exception(not_found)?;
                 return Ok(0);
             }
+            clazz_ref(&internal_name)
         }
-    };
-
-    if initialize {
-        StaticInit::initialize(&internal_name)?;
     }
+}
 
-    Ok(reflection_ref)
+/// The mirror of the class `internal_name`, found by the class loader `loader_ref`, or by the
+/// VM itself where that is null: the bootstrap loader. `name_ref` is the name with dots, as a
+/// loader takes it. `None` if the class is not found.
+///
+/// The VM has the classes of the primitive types by their letters, `I` for `int`: no class is
+/// found by such a name, as none is by `int`.
+fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Option<i32> {
+    if PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name) {
+        return None;
+    }
+    if loader_ref == 0 {
+        return clazz_ref(internal_name).ok();
+    }
+    Executor::invoke_non_static_method(
+        "java/lang/ClassLoader",
+        "loadClass:(Ljava/lang/String;)Ljava/lang/Class;",
+        loader_ref,
+        &[name_ref.into()],
+    )
+    .ok()
+    .and_then(|returned| returned.first().copied())
+    .filter(|mirror_ref| *mirror_ref != 0)
+}
+
+/// What a name that `Class.forName` takes is the name of, with slashes for its dots.
+#[derive(Debug, PartialEq, Eq)]
+enum Named<'a> {
+    /// A class or an interface.
+    Class,
+    /// A class of arrays whose innermost elements are of a primitive type: `[I`, `[[D`.
+    ArrayOfPrimitives,
+    /// A class of arrays whose innermost elements are of the class of this name:
+    /// `java/lang/String` for `[[Ljava/lang/String;`.
+    ArrayOf(&'a str),
+}
+
+impl<'a> Named<'a> {
+    /// What `internal_name` names, or `None` if it is no name of a class, as the native of the
+    /// JDK tells (`verifyClassname`):
+    ///
+    /// - the name of a class has parts with a slash between them. It has no `[`, no `;` and no
+    ///   dot, and it is not empty;
+    /// - the name of a class of arrays is `[`, 255 times at the most, and then the letter of
+    ///   a primitive type that is not `void`, or `L`, the name of a class and `;`.
+    fn of(internal_name: &'a str) -> Option<Self> {
+        if !internal_name.starts_with('[') {
+            return is_qualified_name(internal_name).then_some(Self::Class);
+        }
+        let element = internal_name.trim_start_matches('[');
+        if internal_name.len() - element.len() > MAX_ARRAY_DIMENSIONS {
+            return None;
+        }
+        match element.as_bytes() {
+            [b'Z' | b'B' | b'C' | b'S' | b'I' | b'F' | b'J' | b'D'] => {
+                Some(Self::ArrayOfPrimitives)
+            }
+            [b'L', .., b';'] => {
+                let class_name = &element[1..element.len() - 1];
+                is_qualified_name(class_name).then_some(Self::ArrayOf(class_name))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The most dimensions an array has (JVMS §4.4.1).
+const MAX_ARRAY_DIMENSIONS: usize = 255;
+
+/// Whether `name` can be the name of a class, with slashes between its parts: it is not empty,
+/// it has none of the characters that a descriptor is made with, `[`, `;` and `.`, and no
+/// slash at its start or after another one.
+fn is_qualified_name(name: &str) -> bool {
+    let mut last = None;
+    for character in name.chars() {
+        match character {
+            '[' | ';' | '.' => return false,
+            '/' if matches!(last, None | Some('/')) => return false,
+            _ => {}
+        }
+        last = Some(character);
+    }
+    last.is_some()
 }
 
 /// `java.lang.Class.registerNatives()V`
@@ -365,4 +476,107 @@ pub(crate) fn is_record0(clazz_ref: i32) -> Result<bool> {
             .as_ref()
             .is_some_and(|p| p == "java/lang/Record");
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_tell_the_name_of_a_class_from_what_is_none() {
+        for name in [
+            "java/lang/String",
+            "Main",
+            "samples/Outer$Inner",
+            "a/b/c/D",
+            "I",
+            "int",
+            "V",
+            "Lint",
+            // characters that a name may have, as the JDK takes them
+            "with space",
+            " ",
+            "a-b",
+            "caf\u{e9}/Na\u{ef}ve",
+            "trailing/",
+        ] {
+            assert_eq!(Named::of(name), Some(Named::Class), "{name:?}");
+        }
+        for name in [
+            "",
+            "/",
+            "/java/lang/String",
+            "java//lang/String",
+            "java.lang.String",
+            "java/lang/String;",
+            "Ljava/lang/String;",
+            "java/lang/String[]",
+            "int[]",
+            "a[b",
+            " [I",
+        ] {
+            assert_eq!(Named::of(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn should_tell_the_name_of_a_class_of_arrays_and_the_class_of_its_elements() {
+        for name in [
+            "[Z", "[B", "[C", "[S", "[I", "[F", "[J", "[D", "[[I", "[[[[J",
+        ] {
+            assert_eq!(Named::of(name), Some(Named::ArrayOfPrimitives), "{name}");
+        }
+        assert_eq!(
+            Named::of("[Ljava/lang/String;"),
+            Some(Named::ArrayOf("java/lang/String"))
+        );
+        assert_eq!(
+            Named::of("[[[Lsamples/Outer$Inner;"),
+            Some(Named::ArrayOf("samples/Outer$Inner"))
+        );
+        // the name of a class that is named like a primitive type
+        assert_eq!(Named::of("[LI;"), Some(Named::ArrayOf("I")));
+        assert_eq!(Named::of("[Lint;"), Some(Named::ArrayOf("int")));
+    }
+
+    #[test]
+    fn should_tell_no_class_of_arrays_by_a_name_that_is_no_descriptor() {
+        for name in [
+            "[",
+            "[[",
+            "[L",
+            "[L;",
+            "[Ljava/lang/String",
+            "[java/lang/String;",
+            "[Ljava/lang/String;;",
+            "[Ljava/lang/String;x",
+            "[L/java/lang/String;",
+            "[Ljava//lang/String;",
+            "[Ljava.lang.String;",
+            "[L[I;",
+            "[X",
+            "[V",
+            "[[V",
+            "[II",
+            "[I;",
+            "[i",
+            "[I ",
+            "[I[",
+        ] {
+            assert_eq!(Named::of(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn should_tell_no_class_of_arrays_of_more_dimensions_than_an_array_can_have() {
+        let of_255 = format!("{}I", "[".repeat(255));
+        assert_eq!(Named::of(&of_255), Some(Named::ArrayOfPrimitives));
+        let of_256 = format!("{}I", "[".repeat(256));
+        assert_eq!(Named::of(&of_256), None);
+
+        let of_255 = format!("{}Ljava/lang/Object;", "[".repeat(255));
+        assert_eq!(Named::of(&of_255), Some(Named::ArrayOf("java/lang/Object")));
+        let of_256 = format!("{}Ljava/lang/Object;", "[".repeat(256));
+        assert_eq!(Named::of(&of_256), None);
+    }
 }
