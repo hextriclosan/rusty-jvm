@@ -90,6 +90,11 @@ pub(super) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> R
     Ok(())
 }
 
+/// Turns the compiler off, as the VM starts: for a VM that has none to turn on.
+pub(super) fn turn_off() {
+    ON.store(false, Ordering::Relaxed);
+}
+
 /// Whether the compiler is on.
 #[inline(always)]
 pub(super) fn on() -> bool {
