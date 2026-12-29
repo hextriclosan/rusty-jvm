@@ -27,7 +27,11 @@ jimage-rs = "0.0.5"
 indexmap = { version = "2.14.0" , features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-tracing = "0.1.44"
+# A build without debug assertions has none of the events of the level `trace`: every handler
+# of the interpreter has one, and asking whether it is wanted cost a sixth of a simple
+# instruction, with the log off. A debug build, and a release build that keeps its debug
+# assertions as those of CI do, has them all.
+tracing = { version = "0.1.44", features = ["release_max_level_debug"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 num-traits = "0.2.19"
 num_enum = "0.7.6"

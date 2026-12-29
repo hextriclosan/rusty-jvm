@@ -72,6 +72,8 @@ cd target/java_classes_for_tests
 ```
 
 `-Xlog:gc` logs each collection. `RUST_LOG=<level>` sets the level of the log of the VM.
+The level `trace`, which traces each instruction, is only in a build with debug assertions:
+a debug build, or a release build of CI. A plain release build has no events of that level.
 
 ## Rules
 

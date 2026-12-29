@@ -305,6 +305,11 @@ the loop has them in registers. The value that the last frame returns, and the s
 instruction that somebody traces, belong to whoever starts the run and are handed to each
 step.
 
+An instruction is traced by an event of the level `trace` in its handler, which `RUST_LOG`
+turns on. Only a build with debug assertions has these events. A build without them, which
+is what `cargo build --release` makes, leaves them out (`Cargo.toml`): the interpreter then
+asks nothing about the log at an instruction.
+
 Two things that an instruction does to a frame are told to the just-in-time compiler, by the
 door of its folder (`vm/jit/mod.rs`): a frame that starts is a call of its method
 (`StackFrames::new_frame`), and a branch that goes backward is a round of a loop

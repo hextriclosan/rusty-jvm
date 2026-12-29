@@ -5206,20 +5206,41 @@ Triple 6: 18
     );
 }
 
+/// Whether the VM under test has the events of the level `trace`, which trace its instructions:
+/// a build with debug assertions has, as a debug build is and the release builds of CI are. A
+/// build without them leaves the events out, for what asking about each costs the interpreter.
+/// The tests are built as the VM is, so what is true of them is true of it.
+fn the_build_traces_instructions() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// What `InstructionTraceExample` writes with `log` as `RUST_LOG`, line by line. In a build that
+/// leaves the trace events out, it has to be what the program writes and nothing else: then
+/// `None`, as the test has nothing of a trace to look at.
+fn lines_with_the_log(log: &str) -> Option<Vec<String>> {
+    let envs = HashMap::from([("RUST_LOG".to_string(), log.to_string())]);
+    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
+    if the_build_traces_instructions() {
+        return Some(output.lines().map(str::to_string).collect());
+    }
+    assert_eq!(output, "7\n", "a build without trace events traces");
+    None
+}
+
 #[test]
 fn should_trace_an_instruction_in_the_span_of_its_class_and_line() {
     // With the instructions traced, the interpreter makes a span for each of them, of the class
     // and the line it is on, and what the instruction logs is in that span. The span is made only
     // when somebody traces: here the loop, for the spans, and the conversions, for one
-    // instruction to look for among few.
-    let envs = HashMap::from([(
-        "RUST_LOG".to_string(),
+    // instruction to look for among few. A build without debug assertions has no trace events:
+    // there the program writes its number, and the log nothing.
+    let Some(lines) = lines_with_the_log(
         "rusty_jvm::vm::execution_engine::engine=trace,\
-         rusty_jvm::vm::execution_engine::ops_conversion_processor=trace"
-            .to_string(),
-    )]);
-    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
-    let lines: Vec<&str> = output.lines().collect();
+         rusty_jvm::vm::execution_engine::ops_conversion_processor=trace",
+    ) else {
+        return;
+    };
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
 
     assert!(
         lines.contains(&"TRACE {samples/tracing/InstructionTraceExample:10}: I2L -> 7->7"),
@@ -5252,12 +5273,12 @@ fn should_trace_an_instruction_in_the_span_of_its_class_and_line() {
 #[test]
 fn should_trace_an_instruction_without_a_span_when_the_loop_is_not_traced() {
     // only the conversions are traced: nobody asks for the spans, and none is made
-    let envs = HashMap::from([(
-        "RUST_LOG".to_string(),
-        "rusty_jvm::vm::execution_engine::ops_conversion_processor=trace".to_string(),
-    )]);
-    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
-    let lines: Vec<&str> = output.lines().collect();
+    let Some(lines) =
+        lines_with_the_log("rusty_jvm::vm::execution_engine::ops_conversion_processor=trace")
+    else {
+        return;
+    };
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
 
     assert!(
         lines.contains(&"TRACE I2L -> 7->7"),
@@ -5271,12 +5292,10 @@ fn should_tell_the_log_why_the_vm_runs_a_method() {
     // When the VM runs a method by itself, a class initializer or a method one of its own
     // functions calls, the log of the engine tells why. The reason is put into words only for
     // the log: here it is asked for, and has the words it had when it was made for every run.
-    let envs = HashMap::from([(
-        "RUST_LOG".to_string(),
-        "rusty_jvm::vm::execution_engine::engine=trace".to_string(),
-    )]);
-    let output = utils::get_output_with_envs("samples.tracing.InstructionTraceExample", envs);
-    let lines: Vec<&str> = output.lines().collect();
+    let Some(lines) = lines_with_the_log("rusty_jvm::vm::execution_engine::engine=trace") else {
+        return;
+    };
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
 
     for run in [
         "static initialization jdk/internal/misc/UnsafeConstants",
