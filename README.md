@@ -175,6 +175,11 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xms<size>` | Size the heap starts with |
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
+| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles nothing yet |
+| `-Xint` | Turn the just-in-time compiler off, which it is by default |
+| `-Xcomp` | With `-Xjit`: take every method as hot at its first call |
+| `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 1,000 by default |
+| `-Xlog:jit` | With `-Xjit`: log every method that gets hot |
 | `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |
 | `-da`, `-da:<package>...`, `-da:<class>`, `-disableassertions` | Disable assertions, optionally for a package or class only |

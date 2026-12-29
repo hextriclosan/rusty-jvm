@@ -263,6 +263,10 @@ impl MethodRef {
 
     /// What `invokevirtual` and `invokeinterface` call by this constant on an object of the
     /// class `class`, if it was kept.
+    ///
+    /// Each call of a virtual method asks, from another module: it is marked inline so that
+    /// it is part of the handler however the build splits the crate into units.
+    #[inline]
     pub(crate) fn of_class(&self, class: ClassKey) -> Option<Implementation<'_>> {
         for kept in &self.of_first_classes {
             // they fill from the first on, and the later classes come after the last

@@ -18,6 +18,7 @@ graph TD
     HEAP["heap<br/>(object & array storage)"]
     EE["execution_engine<br/>(bytecode interpreter)"]
     STACK["stack<br/>(operand stack / frames)"]
+    JIT["jit<br/>(the door of the just-in-time compiler:<br/>counts calls and loop rounds)"]
     JNI["jni<br/>(JNI ABI bridge)"]
     SN["system_native<br/>(native method impls)"]
     PROPS["properties<br/>(system props / classpath)"]
@@ -31,6 +32,8 @@ graph TD
     EE --> MA
     EE --> HEAP
     EE --> STACK
+    STACK --> JIT
+    VM --> JIT
     EE --> SN
     EE --> EXC
     SN --> JNI
@@ -263,6 +266,13 @@ A `Run` owns nothing that has to be given back: it is a count, a flag and a refe
 the loop has them in registers. The value that the last frame returns, and the span of an
 instruction that somebody traces, belong to whoever starts the run and are handed to each
 step.
+
+Two things that an instruction does to a frame are told to the just-in-time compiler, by the
+door of its folder (`vm/jit/mod.rs`): a frame that starts is a call of its method
+(`StackFrames::new_frame`), and a branch that goes backward is a round of a loop
+(`StackFrame::advance_pc`). With `-Xjit` each adds one to the count that the method keeps,
+and a method whose count gets to the threshold is hot. Without `-Xjit` each is the test of
+one flag. Nothing is compiled yet: [jit.md](jit.md) has the design and the plan.
 
 ```mermaid
 flowchart TD
