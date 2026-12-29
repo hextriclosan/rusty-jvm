@@ -550,11 +550,47 @@ sequenceDiagram
 Whole elements are copied as elements are, each at once. Such a copy is not ordered like
 `volatile`: no program can ask for that of a copy.
 
-`System.arraycopy` copies the same way (`HEAP.copy_array_elements`): the elements of an array
-of primitives, and references to an array of a type that takes every one of them. It reads
-them all before it writes any, so an array is copied onto itself as if by way of another.
-Only references to an array that may not take them all go one by one, each asked about, as far
-as the first that the array does not take.
+### A copy from one array to another
+
+`System.arraycopy` goes by the types of its two arrays (`system_native/system.rs`). An
+`ArrayType` is one place for all the arrays of the type, so two arrays are of one type when
+they have the same one, and no name is read for that:
+
+| The two arrays | Their elements are copied |
+|---|---|
+| of primitives, of one type | by the lot |
+| of references, of one type | by the lot |
+| of references, into an `Object[]` | by the lot |
+| of references, of two types, where the destination takes all that the source can have: a `String[]` into a `CharSequence[]` | by the lot. The names of the two types tell the first time, and the answer is kept with the type of the destination (`ArrayType::takes_all_of`). |
+| of references, of any other two types: an `Object[]` into a `String[]` | reference by reference, as far as the first that the destination does not take |
+| of primitives of two types, or of primitives and of references | not at all: `ArrayStoreException` |
+
+```mermaid
+flowchart TD
+    C["System.arraycopy<br/>src, srcPos, dest, destPos, length"] --> L["one look at each array:<br/>its ArrayType and its length"]
+    L --> P{"of primitives?"}
+    P -- "both, of one type" --> B["by the lot:<br/>element by element, each at once"]
+    P -- "one of them, or two types" --> X["ArrayStoreException"]
+    P -- "both of references" --> T{"one type, or into Object[],<br/>or an answer kept: takes all"}
+    T -- yes --> B
+    T -- "no answer yet" --> N["compare the names of the two types,<br/>keep the answer with the type"]
+    N --> T
+    T -- "kept: not all" --> R["reference by reference:<br/>the class of each object is asked about"]
+    R -- "one that does not fit" --> X
+```
+
+The bounds are checked after the types and before an element is copied, as on HotSpot.
+
+**By the lot** (`HEAP.copy_array_elements`): each element is read from one array and written
+to the other at once, as an element is, and no memory is taken in between. An array is copied
+onto itself as if by way of another: from its last element back, when those that are written
+lie after those that are read. `Object.clone()` of an array fills the new array the same way.
+
+**Reference by reference** (`HEAP.copy_array_references`): the heap copies for as long as
+the type of the destination has the answer for the class of each object at hand, as a store
+of `aastore` has it (above). At the first object of a class that is new to the type, the
+names tell, once, and the copy goes on from there. The references before the one that does
+not fit are copied.
 
 ## 6. What the collector reads
 

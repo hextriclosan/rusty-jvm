@@ -484,6 +484,10 @@ pub(crate) struct ArrayType {
     /// Whether an array of this type takes an object as an element, by the class of the
     /// object: what `aastore` and a copy of an array check before they store a reference.
     taken: ByClass,
+    /// Whether an array of this type takes every element that an array of another type can
+    /// have, by the type of the other array: what a copy of one array into another asks, to
+    /// copy the elements by the lot.
+    taken_by_the_lot: ByClass,
 }
 
 // The types of arrays of primitives, which are known beforehand.
@@ -519,6 +523,7 @@ impl ArrayType {
             of_elements: OnceRef::new(),
             of_any_object: false,
             taken: ByClass::new(),
+            taken_by_the_lot: ByClass::new(),
         }
     }
 
@@ -533,6 +538,7 @@ impl ArrayType {
             of_elements: OnceRef::new(),
             of_any_object: name == "[Ljava/lang/Object;",
             taken: ByClass::new(),
+            taken_by_the_lot: ByClass::new(),
         }
     }
 
@@ -629,6 +635,29 @@ impl ArrayType {
     /// element.
     pub(crate) fn keep_takes(&self, of_object: ClassKey, takes: bool) {
         self.taken.keep(of_object, takes);
+    }
+
+    /// Whether the elements of an array of this type are references: it is a type of arrays
+    /// of objects or of arrays.
+    pub(crate) fn holds_references(&self) -> bool {
+        self.references
+    }
+
+    /// What tells this type from every other class.
+    pub(crate) fn class_key(&self) -> ClassKey {
+        ClassKey::Array(ptr::from_ref(self) as usize)
+    }
+
+    /// Whether an array of this type takes every element that an array of the type `of_other`
+    /// can have, if that was kept.
+    pub(crate) fn takes_all_of(&self, of_other: &ArrayType) -> Option<bool> {
+        self.taken_by_the_lot.get(of_other.class_key())
+    }
+
+    /// Keeps whether an array of this type takes every element that an array of the type
+    /// `of_other` can have.
+    pub(crate) fn keep_takes_all_of(&self, of_other: &ArrayType, takes: bool) {
+        self.taken_by_the_lot.keep(of_other.class_key(), takes);
     }
 
     /// What an array of this type with `length` elements takes of the heap ([`object_size`]).
@@ -1018,11 +1047,6 @@ impl Array {
         self.bytes
     }
 
-    /// How many bytes an element takes.
-    pub(crate) fn element_bytes(&self) -> usize {
-        self.of.element_bytes
-    }
-
     pub fn get_entire_value(&self) -> Vec<Vec<i32>> {
         let size = self.of.element_bytes;
         let mut result = Vec::new();
@@ -1065,7 +1089,7 @@ impl Array {
 
     /// What tells the type of this array from every other class.
     pub(crate) fn class_key(&self) -> ClassKey {
-        ClassKey::Array(std::ptr::from_ref(self.of) as usize)
+        self.of.class_key()
     }
 }
 
@@ -1073,8 +1097,97 @@ impl Array {
     /// A copy of the array, with the same elements: what `Object.clone()` makes.
     pub(crate) fn copy(&self) -> Box<Self> {
         let copy = Self::zeroed(self.of, self.bytes);
-        copy.write(0, &self.read(0, self.bytes).unwrap_or_default());
+        let copied = copy.copy_elements_from(0, self, 0, self.get_length() as usize);
+        debug_assert!(copied.is_some(), "an array is as long as its copy");
         copy
+    }
+
+    /// Copies `length` elements of the array `from`, from the one at `from_index` on, to this
+    /// array, from the one at `index` on. Each element is read and written at once, as an
+    /// instruction reads and writes it, and goes from one array to the other with no memory
+    /// taken in between.
+    ///
+    /// Where the two are one array, the elements are copied as if by way of another array:
+    /// from the last one back, when those that are written lie after those that are read.
+    ///
+    /// `None`, with nothing copied, if one of the arrays has no such elements, or the elements
+    /// of the two are not of one size.
+    pub(crate) fn copy_elements_from(
+        &self,
+        index: usize,
+        from: &Array,
+        from_index: usize,
+        length: usize,
+    ) -> Option<()> {
+        let size = self.of.element_bytes;
+        if from.of.element_bytes != size {
+            return None;
+        }
+        let backward = ptr::addr_eq(self, from) && index > from_index;
+        match size {
+            1 => self.copy_as::<AtomicU8>(index, from, from_index, length, backward),
+            2 => self.copy_as::<AtomicU16>(index, from, from_index, length, backward),
+            4 => self.copy_as::<AtomicU32>(index, from, from_index, length, backward),
+            _ => self.copy_as::<AtomicU64>(index, from, from_index, length, backward),
+        }
+    }
+
+    /// Copies references of the array `from`, from the one at `from_index` on, to this array,
+    /// from the one at `index` on, one after the other, for as long as `takes` says of each
+    /// that this array takes it, and `length` of them at the most. Returns how many it copied:
+    /// those before the first that `takes` did not let by.
+    ///
+    /// It is for two arrays that are not one: the first reference is copied first.
+    ///
+    /// `None`, with nothing copied, if one of the arrays has no such elements, or has elements
+    /// that are no references.
+    pub(crate) fn copy_references_from(
+        &self,
+        index: usize,
+        from: &Array,
+        from_index: usize,
+        length: usize,
+        mut takes: impl FnMut(i32) -> bool,
+    ) -> Option<usize> {
+        if !self.holds_references() || !from.holds_references() {
+            return None;
+        }
+        let to = self.atoms::<AtomicU32>();
+        let to = to.get(index..index.checked_add(length)?)?;
+        let from = from.atoms::<AtomicU32>();
+        let from = from.get(from_index..from_index.checked_add(length)?)?;
+        for (copied, (to, from)) in to.iter().zip(from).enumerate() {
+            let reference = from.load(BULK);
+            if !takes(reference as i32) {
+                return Some(copied);
+            }
+            to.store(reference, BULK);
+        }
+        Some(length)
+    }
+
+    fn copy_as<A: Atom>(
+        &self,
+        index: usize,
+        from: &Array,
+        from_index: usize,
+        length: usize,
+        backward: bool,
+    ) -> Option<()> {
+        let to = self.atoms::<A>();
+        let to = to.get(index..index.checked_add(length)?)?;
+        let from = from.atoms::<A>();
+        let from = from.get(from_index..from_index.checked_add(length)?)?;
+        if backward {
+            for (to, from) in to.iter().zip(from).rev() {
+                to.set(from.get(BULK), BULK);
+            }
+        } else {
+            for (to, from) in to.iter().zip(from) {
+                to.set(from.get(BULK), BULK);
+            }
+        }
+        Some(())
     }
 }
 
@@ -1787,6 +1900,41 @@ mod tests {
     }
 
     #[test]
+    fn should_keep_what_a_type_of_arrays_takes_by_the_lot_by_the_type_of_the_other_array() {
+        // types of their own for this test: the types are those of the whole process
+        let shapes = ArrayType::of("[Ltest/lot/Shape;");
+        let circles = ArrayType::of("[Ltest/lot/Circle;");
+        let texts = ArrayType::of("[Ltest/lot/Text;");
+        assert_eq!(shapes.takes_all_of(circles), None);
+
+        shapes.keep_takes_all_of(circles, true);
+        shapes.keep_takes_all_of(texts, false);
+        assert_eq!(shapes.takes_all_of(circles), Some(true));
+        assert_eq!(shapes.takes_all_of(texts), Some(false));
+        // of this type alone, and not the other way round
+        assert_eq!(circles.takes_all_of(shapes), None);
+        assert_eq!(texts.takes_all_of(circles), None);
+        // and apart from what the type takes as one element
+        assert_eq!(shapes.takes(circles.class_key()), None);
+        shapes.keep_takes(texts.class_key(), true);
+        assert_eq!(shapes.takes_all_of(texts), Some(false));
+    }
+
+    #[test]
+    fn should_tell_a_type_of_arrays_of_references_from_one_of_primitives() {
+        for type_name in ["[Ljava/lang/Object;", "[Ltest/lot/Shape;", "[[I", "[[[J"] {
+            assert!(ArrayType::of(type_name).holds_references(), "{type_name}");
+        }
+        for type_name in ["[Z", "[B", "[S", "[C", "[I", "[F", "[J", "[D"] {
+            assert!(!ArrayType::of(type_name).holds_references(), "{type_name}");
+        }
+        // one key for all the arrays of a type, and another for another type
+        let ints = ArrayType::of("[I");
+        assert_eq!(ints.class_key(), Array::new("[I", 3).class_key());
+        assert_ne!(ints.class_key(), ArrayType::of("[F").class_key());
+    }
+
+    #[test]
     fn should_tell_a_type_of_arrays_that_takes_every_object() {
         assert!(ArrayType::of("[Ljava/lang/Object;").takes_any_object());
         // an array of arrays of objects takes arrays only, and an array of anything else
@@ -2319,6 +2467,185 @@ mod tests {
         assert_eq!(copy.get_entire_value(), vec![vec![65], vec![66], vec![67]]);
         assert_eq!(array.get_value(0).unwrap(), vec![90]);
         assert_eq!(Array::new("[J", 0).copy().get_length(), 0);
+
+        // of each size of element, with every byte of an element in use
+        for (type_name, values) in [
+            ("[B", vec![-128, -1, 127]),
+            ("[S", vec![-32768, -1, 32767]),
+            ("[I", vec![i32::MIN, -1, i32::MAX]),
+            ("[Ljava/lang/Object;", vec![7, 0, 300_000]),
+        ] {
+            let array = Array::new_with_values(type_name, &values);
+            let copy = array.copy();
+            let copied: Vec<i32> = copy.get_entire_value().into_iter().flatten().collect();
+            assert_eq!(copied, values, "{type_name}");
+            assert_eq!(copy.type_name(), type_name);
+        }
+        let longs = Array::new("[J", 2);
+        longs.set_element(0, 0x0102_0304_0506_0708).unwrap();
+        longs.set_element(1, u64::MAX).unwrap();
+        let copy = longs.copy();
+        assert_eq!(copy.element(0), Some(Element::Wide(0x0102_0304_0506_0708)));
+        assert_eq!(copy.element(1), Some(Element::Wide(-1)));
+    }
+
+    /// The elements of `array`, each as a number.
+    fn numbers(array: &Array) -> Vec<i64> {
+        (0..array.get_length())
+            .map(|index| match array.element(index).unwrap() {
+                Element::Narrow(value) => value as i64,
+                Element::Wide(value) => value,
+            })
+            .collect()
+    }
+
+    /// An array of the type `type_name` whose elements are 1, 2, 3 and so on.
+    fn numbered(type_name: &str, length: i32) -> Box<Array> {
+        let array = Array::new(type_name, length);
+        for index in 0..length {
+            array.set_element(index, (index + 1) as u64).unwrap();
+        }
+        array
+    }
+
+    #[test]
+    fn should_copy_elements_from_one_array_to_another() {
+        for type_name in [
+            "[Z",
+            "[B",
+            "[S",
+            "[C",
+            "[I",
+            "[F",
+            "[J",
+            "[D",
+            "[Ltest/Text;",
+            "[[I",
+        ] {
+            let from = numbered(type_name, 6);
+            let to = Array::new(type_name, 8);
+            to.copy_elements_from(3, &from, 1, 4).unwrap();
+            assert_eq!(numbers(&to), vec![0, 0, 0, 2, 3, 4, 5, 0], "{type_name}");
+            assert_eq!(numbers(&from), vec![1, 2, 3, 4, 5, 6], "{type_name}");
+
+            // all of them, one, and none, at the end of both as well
+            let all = Array::new(type_name, 6);
+            all.copy_elements_from(0, &from, 0, 6).unwrap();
+            assert_eq!(numbers(&all), vec![1, 2, 3, 4, 5, 6], "{type_name}");
+            to.copy_elements_from(7, &from, 5, 1).unwrap();
+            to.copy_elements_from(8, &from, 6, 0).unwrap();
+            to.copy_elements_from(0, &from, 3, 0).unwrap();
+            assert_eq!(numbers(&to), vec![0, 0, 0, 2, 3, 4, 5, 6], "{type_name}");
+        }
+    }
+
+    #[test]
+    fn should_copy_the_elements_of_an_array_onto_itself_as_if_by_way_of_another() {
+        for type_name in ["[B", "[C", "[I", "[J", "[Ljava/lang/Object;"] {
+            // towards its end, by one and by more than there are between
+            let up = numbered(type_name, 6);
+            up.copy_elements_from(1, &up, 0, 5).unwrap();
+            assert_eq!(numbers(&up), vec![1, 1, 2, 3, 4, 5], "{type_name}");
+            let up = numbered(type_name, 6);
+            up.copy_elements_from(4, &up, 0, 2).unwrap();
+            assert_eq!(numbers(&up), vec![1, 2, 3, 4, 1, 2], "{type_name}");
+            // towards its start
+            let down = numbered(type_name, 6);
+            down.copy_elements_from(0, &down, 1, 5).unwrap();
+            assert_eq!(numbers(&down), vec![2, 3, 4, 5, 6, 6], "{type_name}");
+            let down = numbered(type_name, 6);
+            down.copy_elements_from(0, &down, 2, 4).unwrap();
+            assert_eq!(numbers(&down), vec![3, 4, 5, 6, 5, 6], "{type_name}");
+            // and where they are
+            let same = numbered(type_name, 6);
+            same.copy_elements_from(2, &same, 2, 3).unwrap();
+            assert_eq!(numbers(&same), vec![1, 2, 3, 4, 5, 6], "{type_name}");
+        }
+    }
+
+    #[test]
+    fn should_copy_references_one_by_one_as_far_as_they_are_taken() {
+        let from = Array::new_with_values("[Ljava/lang/Object;", &[11, 12, 0, 14, 15, 16]);
+        let to = Array::new_with_values("[Ltest/Text;", &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // all of them
+        let mut asked = Vec::new();
+        let copied = to.copy_references_from(1, &from, 0, 6, |reference| {
+            asked.push(reference);
+            true
+        });
+        assert_eq!(copied, Some(6));
+        assert_eq!(asked, vec![11, 12, 0, 14, 15, 16]);
+        assert_eq!(numbers(&to), vec![1, 11, 12, 0, 14, 15, 16, 8]);
+
+        // as far as the first that is not taken: those before it are copied, and no reference
+        // after it is asked about
+        let to = Array::new_with_values("[Ltest/Text;", &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut asked = Vec::new();
+        let copied = to.copy_references_from(0, &from, 1, 5, |reference| {
+            asked.push(reference);
+            reference != 14
+        });
+        assert_eq!(copied, Some(2));
+        assert_eq!(asked, vec![12, 0, 14]);
+        assert_eq!(numbers(&to), vec![12, 0, 3, 4, 5, 6, 7, 8]);
+
+        // the first is not taken, and none is asked for
+        assert_eq!(to.copy_references_from(0, &from, 0, 6, |_| false), Some(0));
+        assert_eq!(to.copy_references_from(8, &from, 6, 0, |_| false), Some(0));
+        assert_eq!(numbers(&to), vec![12, 0, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(numbers(&from), vec![11, 12, 0, 14, 15, 16]);
+    }
+
+    #[test]
+    fn should_copy_no_references_that_an_array_does_not_have() {
+        let from = Array::new_with_values("[Ljava/lang/Object;", &[11, 12, 13]);
+        let to = Array::new("[Ltest/Text;", 4);
+        // past the end of either
+        assert_eq!(to.copy_references_from(0, &from, 1, 3, |_| true), None);
+        assert_eq!(to.copy_references_from(2, &from, 0, 3, |_| true), None);
+        assert_eq!(
+            to.copy_references_from(0, &from, usize::MAX, 2, |_| true),
+            None
+        );
+        assert_eq!(
+            to.copy_references_from(1, &from, 1, usize::MAX, |_| true),
+            None
+        );
+        // of arrays whose elements are no references, whatever their size
+        for primitives in ["[I", "[F", "[B", "[J"] {
+            let other = numbered(primitives, 4);
+            assert_eq!(to.copy_references_from(0, &other, 0, 1, |_| true), None);
+            assert_eq!(other.copy_references_from(0, &from, 0, 1, |_| true), None);
+            assert_eq!(numbers(&other), vec![1, 2, 3, 4]);
+        }
+        assert_eq!(numbers(&to), vec![0; 4]);
+    }
+
+    #[test]
+    fn should_copy_no_elements_that_an_array_does_not_have() {
+        let from = numbered("[I", 6);
+        let to = Array::new("[I", 8);
+        // past the end of the one that is read, and of the one that is written
+        assert_eq!(to.copy_elements_from(0, &from, 3, 4), None);
+        assert_eq!(to.copy_elements_from(0, &from, 7, 0), None);
+        assert_eq!(to.copy_elements_from(5, &from, 0, 4), None);
+        assert_eq!(to.copy_elements_from(9, &from, 0, 0), None);
+        // so far that the last of them cannot be counted
+        assert_eq!(to.copy_elements_from(usize::MAX, &from, 0, 2), None);
+        assert_eq!(to.copy_elements_from(0, &from, usize::MAX, 2), None);
+        assert_eq!(to.copy_elements_from(1, &from, 1, usize::MAX), None);
+        assert_eq!(numbers(&to), vec![0; 8]);
+
+        // elements of another size
+        for other in ["[B", "[S", "[J"] {
+            assert_eq!(
+                Array::new(other, 8).copy_elements_from(0, &from, 0, 1),
+                None
+            );
+            assert_eq!(to.copy_elements_from(0, &numbered(other, 8), 0, 1), None);
+        }
+        assert_eq!(numbers(&to), vec![0; 8]);
     }
 
     #[test]

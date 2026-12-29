@@ -749,6 +749,84 @@ negative_destPosPlusLengthTooBig: java.lang.ArrayIndexOutOfBoundsException: arra
     );
 }
 
+#[test]
+fn should_copy_arrays_by_the_types_of_the_two_arrays() {
+    // System.arraycopy goes by the types of its two arrays, with no name read: arrays of one
+    // type, and an array of Object with any other, are copied by the lot, each element at
+    // once; so are two types of which one takes all that the other has, which is found out
+    // the first time and kept. Anything else is copied reference by reference as far as the
+    // references fit, and the first that does not fit is refused with one of the two messages
+    // of HotSpot. The fixture copies arrays of each primitive type, an array onto itself up
+    // and down for each size of element, arrays of references and of arrays, and makes the
+    // copies that the types or the bounds refuse. A clone of an array is such a copy too.
+    assert_success(
+        "samples.arrays.copy.bytypes.ArrayCopyByTypesExample",
+        r#"boolean: [false, false, false, true, true, false, false]
+byte: [0, -128, -1, 0, 1, 127, 0]
+short: [0, 1, 32767, 0, 0, 0, 0]
+char: [0, 97, 233, 20013, 65535, 122]
+int: [-2147483648, -1, 0, 1, 2147483647]
+float: [0.0, 0.0, -0.0, 1.4E-45, 1.5, NaN]
+long: [0, -9223372036854775808, -1, 0, 72623859790382856, 9223372036854775807]
+double: [3.141592653589793, NaN, 0.0, 0.0, 0.0]
+no element: [-2147483648, -1, 0, 1, 2147483647]
+bytes up by one: [1, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+bytes down by three: [3, 4, 5, 6, 7, 8, 9, 7, 8, 9]
+chars up by four: abcdabcdef
+chars down by one: bcdabcdeff
+ints up by one: [1, 2, 3, 3, 4, 5, 6, 7, 8, 9]
+ints down by five: [5, 6, 7, 8, 9, 5, 6, 7, 8, 9]
+ints onto themselves: [5, 6, 7, 8, 9, 5, 6, 7, 8, 9]
+longs up by two: [1, 2, 1, 2, 3, 4, 5, 6, 7, 8]
+longs down by one: [1, 1, 2, 3, 4, 5, 6, 7, 8, 8]
+strings up by one: [a, a, b, c, d, e]
+strings down by two: [b, c, d, e, d, e]
+out and in: [o, q, r, s, null, null]
+String[] to String[]: [null, one, two, null, four]
+String[] to Object[]: [one, two, null, four]
+to the type above, round 0: [one, two, null, four] [one, two, null, four] [1, 2, 3] [circle, null]
+to the type above, round 1: [one, two, null, four] [one, two, null, four] [1, 2, 3] [circle, null]
+to the type above, round 2: [one, two, null, four] [one, two, null, four] [1, 2, 3] [circle, null]
+to the type below, round 0: [x, null, z] [circle, circle, null]
+to the type below, round 1: [x, null, z] [circle, circle, null]
+to the type below, round 2: [x, null, z] [circle, circle, null]
+a square among the circles, round 0: [circle, circle, null, null] arraycopy: element type mismatch: can not cast one of the elements of samples.arrays.copy.bytypes.ArrayCopyByTypesExample$Shape[] to the type of the destination array, samples.arrays.copy.bytypes.ArrayCopyByTypesExample$Circle
+a square among the circles, round 1: [circle, circle, null, null] arraycopy: element type mismatch: can not cast one of the elements of samples.arrays.copy.bytypes.ArrayCopyByTypesExample$Shape[] to the type of the destination array, samples.arrays.copy.bytypes.ArrayCopyByTypesExample$Circle
+nulls of another type: [null, null, null]
+an Integer among the strings: [null, null, null] arraycopy: type mismatch: can not copy java.lang.Integer[] into java.lang.String[]
+int[][] to int[][]: [[1, 2], [3], null, []] true
+int[][] to Object[]: [[1, 2], [3], null, []]
+int[][] to Cloneable[]: [[1, 2], [3], null, []]
+Object[] to int[][]: [[5], null, [6, 7]]
+String[][] to the types above: [[a, b], [c]] [[a, b], [c]]
+a long[] among the int[]: [[8], null, [6, 7]] arraycopy: element type mismatch: can not cast one of the elements of java.lang.Object[] to the type of the destination array, [I
+no source: NullPointerException null
+no destination: NullPointerException null
+a source that is no array: ArrayStoreException arraycopy: source type java.lang.String is not an array
+a destination that is no array: ArrayStoreException arraycopy: destination type samples.arrays.copy.bytypes.ArrayCopyByTypesExample$Circle is not an array
+neither is an array: ArrayStoreException arraycopy: source type java.lang.Integer is not an array
+int[] to long[]: ArrayStoreException arraycopy: type mismatch: can not copy int[] into long[]
+short[] to char[]: ArrayStoreException arraycopy: type mismatch: can not copy short[] into char[]
+byte[] to boolean[]: ArrayStoreException arraycopy: type mismatch: can not copy byte[] into boolean[]
+float[] to int[]: ArrayStoreException arraycopy: type mismatch: can not copy float[] into int[]
+int[] to Integer[]: ArrayStoreException arraycopy: type mismatch: can not copy int[] into object array[]
+Object[] to int[]: ArrayStoreException arraycopy: type mismatch: can not copy object array[] into int[]
+int[][] to int[]: ArrayStoreException arraycopy: type mismatch: can not copy object array[] into int[]
+int[] to int[][]: ArrayStoreException arraycopy: type mismatch: can not copy int[] into object array[]
+a source index below zero: ArrayIndexOutOfBoundsException arraycopy: source index -1 out of bounds for int[3]
+a destination index below zero: ArrayIndexOutOfBoundsException arraycopy: destination index -2 out of bounds for object array[3]
+a length below zero: ArrayIndexOutOfBoundsException arraycopy: length -1 is negative
+past the end of the source: ArrayIndexOutOfBoundsException arraycopy: last source index 4 out of bounds for char[3]
+past the end of the destination: ArrayIndexOutOfBoundsException arraycopy: last destination index 4 out of bounds for object array[3]
+no element, past the end: ArrayIndexOutOfBoundsException arraycopy: last source index 4 out of bounds for int[3]
+int[] to long[], below zero: ArrayStoreException arraycopy: type mismatch: can not copy int[] into long[]
+clones: [1, -2, 3] [x, y] [9223372036854775807, 2] [1.25, NaN] [s, null] [[1], [2, 3]] String[] int[][] 0
+many bytes: 7362217391628105863 0 100 111 0
+many bytes, onto themselves: -6335710400388249423
+"#,
+    );
+}
+
 use crate::utils::ExecutionResult::Success;
 use crate::utils::{
     assert_failure, assert_file_with_args, assert_success_with_args, assert_success_with_stderr,
