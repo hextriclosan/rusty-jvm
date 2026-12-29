@@ -24,11 +24,16 @@
 //! call, and writes them to the frame before the VM looks at it. After `step` the frame is at
 //! the next instruction, at the start of another block (a branch was taken, or a handler of
 //! this frame caught what the instruction threw), or it is no longer the one on top, and the
-//! code leaves: a call, a return, an exception that another frame handles. The code leaves
-//! nowhere else, so a frame that the code left is always as the interpreter has it.
+//! code leaves: a call, a return, an exception that another frame handles.
+//!
+//! Machine code leaves by itself in one case: a check of an instruction fails, as for a
+//! division by zero. It then writes the pc and the depth back by `runtime::leaves_at`, with
+//! nothing of the instruction done, and the interpreter does the instruction and throws. So
+//! a frame that the code left is always as the interpreter has it.
 
 mod constants;
 mod loads;
+mod math;
 mod stack;
 mod stores;
 
@@ -36,13 +41,13 @@ use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
-use super::runtime::{step, Entry, LEFT, ON};
+use super::runtime::{leaves_at, step, Entry, LEFT, ON};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    types, AbiParam, BlockArg, InstBuilder, MemFlagsData, Signature, Value,
+    types, AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, Value,
 };
 use cranelift_frontend::{FunctionBuilder, Switch};
 use std::ffi::c_void;
@@ -75,6 +80,12 @@ struct Code<'a, 'b> {
     first_slot: Value,
     /// Which slot is which.
     slots: Slots,
+    /// What the code hands to each function of the VM that it calls.
+    context: Value,
+    /// Where the code returns: it leaves.
+    leave: Block,
+    /// `runtime::leaves_at`, as the code calls it: its signature and where it is.
+    leaves_at: (SigRef, usize),
 }
 
 impl Code<'_, '_> {
@@ -131,6 +142,53 @@ impl Code<'_, '_> {
             .store(Self::flags(), value, self.first_slot, value_at);
     }
 
+    /// Reads the `long` that the slot `slot` and the one after it hold: the low half first, as
+    /// the interpreter keeps it. It is put together by arithmetic, so the code is the same on
+    /// a big-endian machine.
+    fn long_of(&mut self, slot: usize) -> Value {
+        let (low, high) = (self.value_of(slot), self.value_of(slot + 1));
+        let low = self.builder.ins().uextend(types::I64, low);
+        let high = self.builder.ins().uextend(types::I64, high);
+        let high = self.builder.ins().ishl_imm_u(high, 32);
+        self.builder.ins().bor(high, low)
+    }
+
+    /// Writes the `long` `value` to the slot `slot` and the one after it, the low half first.
+    fn put_long(&mut self, slot: usize, value: Value) {
+        let low = self.builder.ins().ireduce(types::I32, value);
+        let high = self.builder.ins().ushr_imm_u(value, 32);
+        let high = self.builder.ins().ireduce(types::I32, high);
+        self.put_value(slot, low);
+        self.put_value(slot + 1, high);
+    }
+
+    /// Has the code leave if `fails` is not zero: a check of the instruction at `pc`, which the
+    /// method runs with an operand stack of `depth` slots, failed. The frame is written back
+    /// as the interpreter has it before that instruction, and the interpreter does the
+    /// instruction, and throws. Where the check holds, the code goes on with what is written
+    /// next.
+    ///
+    /// Nothing that the instruction did may be in the frame yet: the interpreter does it
+    /// again from the start.
+    fn leave_if(&mut self, fails: Value, pc: usize, depth: usize) {
+        let leaving = self.builder.create_block();
+        let holds = self.builder.create_block();
+        self.builder.set_cold_block(leaving);
+        self.builder.ins().brif(fails, leaving, &[], holds, &[]);
+
+        self.builder.switch_to_block(leaving);
+        let (signature, address) = self.leaves_at;
+        let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
+        let at = self.builder.ins().iconst(types::I64, pc as i64);
+        let deep = self.builder.ins().iconst(types::I64, depth as i64);
+        self.builder
+            .ins()
+            .call_indirect(signature, leaves_at, &[self.context, at, deep]);
+        self.builder.ins().jump(self.leave, &[]);
+
+        self.builder.switch_to_block(holds);
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -149,14 +207,21 @@ impl Code<'_, '_> {
     }
 }
 
-/// Writes the machine code of the instruction `op` with the operands `operands`, which the
-/// method runs with an operand stack of `depth` slots, if the instruction is one that has
-/// machine code. Returns whether it is.
-fn in_machine_code(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth: usize) -> bool {
+/// Writes the machine code of the instruction `op` at `pc` with the operands `operands`,
+/// which the method runs with an operand stack of `depth` slots, if the instruction is one
+/// that has machine code. Returns whether it is.
+fn in_machine_code(
+    code: &mut Code<'_, '_>,
+    op: u8,
+    operands: &[u8],
+    pc: usize,
+    depth: usize,
+) -> bool {
     constants::translate(code, op, operands, depth)
         || loads::translate(code, op, operands, depth)
         || stores::translate(code, op, operands, depth)
         || stack::translate(code, op, depth)
+        || math::translate(code, op, pc, depth)
 }
 
 /// Generates the machine code of a method with the code `code`, cut into `blocks`, for a
@@ -191,6 +256,11 @@ pub(in crate::vm::jit) fn translate_to_call(
         }
         step_signature.returns.push(AbiParam::new(types::I64));
         let step_signature = builder.import_signature(step_signature);
+        let mut leaves_at_signature = Signature::new(call_conv);
+        for _ in 0..3 {
+            leaves_at_signature.params.push(AbiParam::new(types::I64));
+        }
+        let leaves_at_signature = builder.import_signature(leaves_at_signature);
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -222,6 +292,9 @@ pub(in crate::vm::jit) fn translate_to_call(
             builder,
             first_slot,
             slots,
+            context,
+            leave,
+            leaves_at: (leaves_at_signature, leaves_at as *const () as usize),
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = of_blocks[number] else {
@@ -242,7 +315,7 @@ pub(in crate::vm::jit) fn translate_to_call(
                     .depth_at(pc)
                     .ok_or_else(|| format!("no depth of the operand stack at {pc}"))?;
                 let operands = &code[pc + 1..next];
-                if in_machine_code(&mut code_of_the_method, op, operands, depth) {
+                if in_machine_code(&mut code_of_the_method, op, operands, pc, depth) {
                     made.in_machine_code += 1;
                     pc = next;
                     continue;

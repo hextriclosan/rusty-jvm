@@ -1,0 +1,388 @@
+//! The arithmetic of `int` and `long`, in machine code: `iadd`, `isub`, `imul`, `idiv`, `irem`,
+//! `ineg`, the shifts and `iand`, `ior`, `ixor`, and the same of `long`. Their handlers are in
+//! `execution_engine/ops_math_processor.rs`.
+//!
+//! Where Java and the machine differ, the code is told (`docs/jit.md`, phase 1):
+//!
+//! - A division by zero is an `ArithmeticException` in Java, and a trap of the machine. The
+//!   code checks the divisor, and leaves for zero: the interpreter does the instruction, and
+//!   throws.
+//! - The least number by -1 is the least number in Java, with no error, and its remainder is
+//!   zero. Some machines trap for it, so the code gives the answer by itself.
+//! - A shift takes its count by its low five bits, six for a `long`. So does the shift of the
+//!   code generator.
+//!
+//! The arithmetic of `float` and `double` goes by the handler, and so does `iinc`.
+
+use super::Code;
+use crate::vm::execution_engine::opcode::*;
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Type, Value};
+
+/// Writes the machine code of the instruction `op` at `pc`, for an operand stack of `depth`
+/// slots, if it is one of this file. Returns whether it is.
+pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize) -> bool {
+    match op {
+        IADD | ISUB | IMUL | IAND | IOR | IXOR | ISHL | ISHR | IUSHR => {
+            let (a, b) = two_ints(code, depth);
+            let result = of_two(code, op, a, b);
+            code.put_value(code.of_the_stack(depth - 2), result);
+        }
+        LADD | LSUB | LMUL | LAND | LOR | LXOR => {
+            let (a, b) = two_longs(code, depth);
+            let result = of_two(code, op, a, b);
+            code.put_long(code.of_the_stack(depth - 4), result);
+        }
+        LSHL | LSHR | LUSHR => {
+            // a `long`, and above it the count, which is an `int`
+            let a = code.long_of(code.of_the_stack(depth - 3));
+            let count = code.value_of(code.of_the_stack(depth - 1));
+            let result = of_two(code, op, a, count);
+            code.put_long(code.of_the_stack(depth - 3), result);
+        }
+        INEG => {
+            let a = code.value_of(code.of_the_stack(depth - 1));
+            let result = code.builder.ins().ineg(a);
+            code.put_value(code.of_the_stack(depth - 1), result);
+        }
+        LNEG => {
+            let a = code.long_of(code.of_the_stack(depth - 2));
+            let result = code.builder.ins().ineg(a);
+            code.put_long(code.of_the_stack(depth - 2), result);
+        }
+        IDIV | IREM => {
+            let (a, b) = two_ints(code, depth);
+            let result = divided(code, op == IDIV, types::I32, a, b, pc, depth);
+            code.put_value(code.of_the_stack(depth - 2), result);
+        }
+        LDIV | LREM => {
+            let (a, b) = two_longs(code, depth);
+            let result = divided(code, op == LDIV, types::I64, a, b, pc, depth);
+            code.put_long(code.of_the_stack(depth - 4), result);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The two `int`s on top of an operand stack of `depth` slots: the lower one first.
+fn two_ints(code: &mut Code<'_, '_>, depth: usize) -> (Value, Value) {
+    let a = code.value_of(code.of_the_stack(depth - 2));
+    let b = code.value_of(code.of_the_stack(depth - 1));
+    (a, b)
+}
+
+/// The two `long`s on top of an operand stack of `depth` slots: the lower one first.
+fn two_longs(code: &mut Code<'_, '_>, depth: usize) -> (Value, Value) {
+    let a = code.long_of(code.of_the_stack(depth - 4));
+    let b = code.long_of(code.of_the_stack(depth - 2));
+    (a, b)
+}
+
+/// What the instruction `op` makes of `a` and `b`, for the instructions of two numbers that
+/// no check goes with. A sum, a difference and a product wrap, and a shift takes its count by
+/// the low bits that the type of `a` has room for: as in Java.
+fn of_two(code: &mut Code<'_, '_>, op: u8, a: Value, b: Value) -> Value {
+    let ins = code.builder.ins();
+    match op {
+        IADD | LADD => ins.iadd(a, b),
+        ISUB | LSUB => ins.isub(a, b),
+        IMUL | LMUL => ins.imul(a, b),
+        IAND | LAND => ins.band(a, b),
+        IOR | LOR => ins.bor(a, b),
+        IXOR | LXOR => ins.bxor(a, b),
+        ISHL | LSHL => ins.ishl(a, b),
+        ISHR | LSHR => ins.sshr(a, b),
+        IUSHR | LUSHR => ins.ushr(a, b),
+        _ => unreachable!("no instruction of two numbers: {op}"),
+    }
+}
+
+/// The quotient of `a` by `b`, or the remainder if `quotient` is not set, both numbers of the
+/// type `of`. For the instruction at `pc`, which the method runs with an operand stack of
+/// `depth` slots.
+///
+/// A divisor of zero makes the code leave, before anything of the instruction is done. A
+/// divisor of -1 is answered with no division: the quotient is the dividend with its sign
+/// turned, which for the least number is the least number, and the remainder is zero.
+fn divided(
+    code: &mut Code<'_, '_>,
+    quotient: bool,
+    of: Type,
+    a: Value,
+    b: Value,
+    pc: usize,
+    depth: usize,
+) -> Value {
+    let by_zero = code.builder.ins().icmp_imm_s(IntCC::Equal, b, 0);
+    code.leave_if(by_zero, pc, depth);
+
+    let by_minus_one = code.builder.create_block();
+    let by_another = code.builder.create_block();
+    let done = code.builder.create_block();
+    let result = code.builder.append_block_param(done, of);
+    let is_minus_one = code.builder.ins().icmp_imm_s(IntCC::Equal, b, -1);
+    code.builder
+        .ins()
+        .brif(is_minus_one, by_minus_one, &[], by_another, &[]);
+
+    code.builder.switch_to_block(by_minus_one);
+    let answer = match quotient {
+        true => code.builder.ins().ineg(a),
+        false => code.builder.ins().iconst(of, 0),
+    };
+    code.builder.ins().jump(done, &[BlockArg::Value(answer)]);
+
+    code.builder.switch_to_block(by_another);
+    let answer = match quotient {
+        true => code.builder.ins().sdiv(a, b),
+        false => code.builder.ins().srem(a, b),
+    };
+    code.builder.ins().jump(done, &[BlockArg::Value(answer)]);
+
+    code.builder.switch_to_block(done);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vm::execution_engine::opcode::*;
+    use crate::vm::jit::both_ways::BothWays;
+    use crate::vm::stack::slot::Slot;
+
+    /// Numbers that arithmetic goes wrong with, if it does: the least and the largest, those
+    /// around zero, and some that a shift takes for its count.
+    const INTS: [i32; 13] = [
+        0,
+        1,
+        -1,
+        2,
+        -2,
+        7,
+        -7,
+        31,
+        32,
+        33,
+        0x1234_5678,
+        i32::MAX,
+        i32::MIN,
+    ];
+    const LONGS: [i64; 14] = [
+        0,
+        1,
+        -1,
+        2,
+        -7,
+        63,
+        64,
+        65,
+        0x1234_5678_9abc_def0,
+        1 << 32,
+        -(1 << 32),
+        i32::MIN as i64,
+        i64::MAX,
+        i64::MIN,
+    ];
+
+    /// The two slots of the `long` `number`, as the interpreter keeps it: the low half first.
+    fn slots_of(number: i64) -> [Slot; 2] {
+        [
+            Slot::Value(number as i32),
+            Slot::Value((number >> 32) as i32),
+        ]
+    }
+
+    /// Runs the instruction `op` on every pair of [`INTS`] both ways, and compares what it
+    /// leaves on the operand stack with what `expected` tells for the pair.
+    fn of_two_ints(op: u8, expected: impl Fn(i32, i32) -> i32) {
+        let both_ways = BothWays::of(&[ILOAD_0, ILOAD_1, op, RETURN]);
+        assert_eq!(
+            (
+                both_ways.made.in_machine_code,
+                both_ways.made.by_the_handler
+            ),
+            (3, 1)
+        );
+        for a in INTS {
+            for b in INTS {
+                let (_, _, stack) = both_ways.run(|frame| {
+                    frame.set_local(0, a);
+                    frame.set_local(1, b);
+                });
+                assert_eq!(stack, [Slot::Value(expected(a, b))], "{op}: {a} and {b}");
+            }
+        }
+    }
+
+    /// [`of_two_ints`] for an instruction of two `long`s.
+    fn of_two_longs(op: u8, expected: impl Fn(i64, i64) -> i64) {
+        let both_ways = BothWays::of(&[LLOAD_0, LLOAD_2, op, RETURN]);
+        assert_eq!(
+            (
+                both_ways.made.in_machine_code,
+                both_ways.made.by_the_handler
+            ),
+            (3, 1)
+        );
+        for a in LONGS {
+            for b in LONGS {
+                let (_, _, stack) = both_ways.run(|frame| {
+                    frame.set_local(0, a);
+                    frame.set_local(2, b);
+                });
+                assert_eq!(stack, slots_of(expected(a, b)), "{op}: {a} and {b}");
+            }
+        }
+    }
+
+    /// [`of_two_ints`] for a shift of a `long`, whose count is an `int`.
+    fn of_a_long_and_a_count(op: u8, expected: impl Fn(i64, i32) -> i64) {
+        let both_ways = BothWays::of(&[LLOAD_0, ILOAD_2, op, RETURN]);
+        assert_eq!(
+            (
+                both_ways.made.in_machine_code,
+                both_ways.made.by_the_handler
+            ),
+            (3, 1)
+        );
+        for a in LONGS {
+            for count in INTS.into_iter().chain([63, 64, 65, -64]) {
+                let (_, _, stack) = both_ways.run(|frame| {
+                    frame.set_local(0, a);
+                    frame.set_local(2, count);
+                });
+                assert_eq!(stack, slots_of(expected(a, count)), "{op}: {a} by {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_add_subtract_and_multiply_with_no_error_for_a_number_too_large() {
+        of_two_ints(IADD, i32::wrapping_add);
+        of_two_ints(ISUB, i32::wrapping_sub);
+        of_two_ints(IMUL, i32::wrapping_mul);
+        of_two_longs(LADD, i64::wrapping_add);
+        of_two_longs(LSUB, i64::wrapping_sub);
+        of_two_longs(LMUL, i64::wrapping_mul);
+    }
+
+    #[test]
+    fn should_do_and_or_and_xor_bit_by_bit() {
+        of_two_ints(IAND, |a, b| a & b);
+        of_two_ints(IOR, |a, b| a | b);
+        of_two_ints(IXOR, |a, b| a ^ b);
+        of_two_longs(LAND, |a, b| a & b);
+        of_two_longs(LOR, |a, b| a | b);
+        of_two_longs(LXOR, |a, b| a ^ b);
+    }
+
+    #[test]
+    fn should_shift_by_the_low_bits_of_the_count() {
+        // a shift of an `int` by 33 is a shift by 1, and one by -1 a shift by 31
+        of_two_ints(ISHL, |a, count| a.wrapping_shl(count as u32));
+        of_two_ints(ISHR, |a, count| a.wrapping_shr(count as u32));
+        of_two_ints(IUSHR, |a, count| {
+            (a as u32).wrapping_shr(count as u32) as i32
+        });
+        // and a shift of a `long` by 65 a shift by 1
+        of_a_long_and_a_count(LSHL, |a, count| a.wrapping_shl(count as u32));
+        of_a_long_and_a_count(LSHR, |a, count| a.wrapping_shr(count as u32));
+        of_a_long_and_a_count(LUSHR, |a, count| {
+            (a as u64).wrapping_shr(count as u32) as i64
+        });
+    }
+
+    #[test]
+    fn should_turn_the_sign_of_a_number() {
+        let both_ways = BothWays::of(&[ILOAD_0, INEG, RETURN]);
+        assert_eq!(both_ways.made.in_machine_code, 2);
+        for a in INTS {
+            let (_, _, stack) = both_ways.run(|frame| frame.set_local(0, a));
+            // the least number stays the least number
+            assert_eq!(stack, [Slot::Value(a.wrapping_neg())], "{a}");
+        }
+        let both_ways = BothWays::of(&[LLOAD_0, LNEG, RETURN]);
+        assert_eq!(both_ways.made.in_machine_code, 2);
+        for a in LONGS {
+            let (_, _, stack) = both_ways.run(|frame| frame.set_local(0, a));
+            assert_eq!(stack, slots_of(a.wrapping_neg()), "{a}");
+        }
+    }
+
+    #[test]
+    fn should_divide_by_every_number_but_zero() {
+        let quotient = BothWays::of(&[ILOAD_0, ILOAD_1, IDIV, RETURN]);
+        let remainder = BothWays::of(&[ILOAD_0, ILOAD_1, IREM, RETURN]);
+        assert_eq!(quotient.made.in_machine_code, 3);
+        assert_eq!(remainder.made.in_machine_code, 3);
+        for a in INTS {
+            for b in INTS.into_iter().filter(|b| *b != 0) {
+                let set_up = |frame: &mut crate::vm::stack::stack_frame::StackFrame| {
+                    frame.set_local(0, a);
+                    frame.set_local(1, b);
+                };
+                // the least number by -1 is the least number, and nothing is left of it
+                let (_, _, stack) = quotient.run(set_up);
+                assert_eq!(stack, [Slot::Value(a.wrapping_div(b))], "{a} by {b}");
+                let (_, _, stack) = remainder.run(set_up);
+                assert_eq!(stack, [Slot::Value(a.wrapping_rem(b))], "{a} by {b}");
+            }
+        }
+
+        let quotient = BothWays::of(&[LLOAD_0, LLOAD_2, LDIV, RETURN]);
+        let remainder = BothWays::of(&[LLOAD_0, LLOAD_2, LREM, RETURN]);
+        assert_eq!(quotient.made.in_machine_code, 3);
+        assert_eq!(remainder.made.in_machine_code, 3);
+        for a in LONGS {
+            for b in LONGS.into_iter().filter(|b| *b != 0) {
+                let set_up = |frame: &mut crate::vm::stack::stack_frame::StackFrame| {
+                    frame.set_local(0, a);
+                    frame.set_local(2, b);
+                };
+                let (_, _, stack) = quotient.run(set_up);
+                assert_eq!(stack, slots_of(a.wrapping_div(b)), "{a} by {b}");
+                let (_, _, stack) = remainder.run(set_up);
+                assert_eq!(stack, slots_of(a.wrapping_rem(b)), "{a} by {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_leave_at_a_division_by_zero_with_the_frame_as_it_was_before() {
+        // The interpreter throws an `ArithmeticException` for it. The code leaves with the
+        // frame at the division, the two numbers on its operand stack, and nothing of the
+        // instructions after it done: the interpreter goes on from there.
+        for (op, pc) in [(IDIV, 3), (IREM, 3)] {
+            let both_ways = BothWays::of(&[ICONST_4, ILOAD_0, ILOAD_1, op, ISTORE_2, RETURN]);
+            let (at, locals, stack) = both_ways.run_the_code(|frame| {
+                frame.set_local(0, 9);
+                frame.set_local(1, 0);
+                frame.set_local(2, 77);
+            });
+            assert_eq!(at, pc);
+            assert_eq!(stack, [Slot::Value(4), Slot::Value(9), Slot::Value(0)]);
+            assert_eq!(locals[2], Slot::Value(77));
+        }
+        for (op, pc) in [(LDIV, 3), (LREM, 3)] {
+            let both_ways = BothWays::of(&[ICONST_4, LLOAD_0, LLOAD_2, op, LSTORE, 4, RETURN]);
+            let (at, locals, stack) = both_ways.run_the_code(|frame| {
+                frame.set_local(0, i64::MIN);
+                frame.set_local(2, 0i64);
+                frame.set_local(4, 77i64);
+            });
+            assert_eq!(at, pc);
+            let [low, high] = slots_of(i64::MIN);
+            let zero = Slot::Value(0);
+            assert_eq!(stack, [Slot::Value(4), low, high, zero, zero]);
+            assert_eq!(locals[4..6], slots_of(77));
+        }
+        // a `long` whose low half alone is zero is no zero
+        let both_ways = BothWays::of(&[LLOAD_0, LLOAD_2, LDIV, RETURN]);
+        let (at, _, stack) = both_ways.run(|frame| {
+            frame.set_local(0, 1i64 << 40);
+            frame.set_local(2, 1i64 << 32);
+        });
+        assert_eq!(at, 3);
+        assert_eq!(stack, slots_of(1 << 8));
+    }
+}

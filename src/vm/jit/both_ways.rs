@@ -100,45 +100,87 @@ pub(super) fn made_of(bytecode: &[u8]) -> Made {
 /// operand stack, each slot with its tag.
 pub(super) type Frame = (usize, Vec<Slot>, Vec<Slot>);
 
-/// Runs the instructions of `bytecode` but the last both ways, and returns the frame after
-/// them, with what the compiler made of the method.
+/// A method of straight code, compiled for a test that runs its instructions both ways, on
+/// as many frames as the test has values to try.
 ///
-/// `bytecode` is straight code: the instructions that the test is about, and a last one that
-/// is not run, a return. A frame of it, as `set_up` leaves its locals, is run by the
-/// interpreter, one instruction at a time. Another one is entered as compiled code, which is
-/// stopped before the last instruction with the frame written back. The two frames have to
-/// be the same: the pc, the values, and their tags.
-pub(super) fn run_both_ways(bytecode: &[u8], set_up: impl Fn(&mut StackFrame)) -> (Frame, Made) {
-    let instructions = Instructions::of(bytecode).expect("the code of a test can be followed");
-    let last = *instructions.starts().last().expect("a test has code");
-    let method = method_of(bytecode, Vec::new());
-    let blocks = blocks_of(method);
-    let generator = super::generator().unwrap();
-    let slots = Slots::new(LOCALS);
-    let translated =
-        super::translate::translate_to_call(generator, bytecode, &blocks, slots, step_up_to)
-            .unwrap();
-    let made = translated.made;
-    method.jit().keep(Compiled::new(translated.entry, blocks));
-    let frame = || {
-        let mut frame = StackFrame::new(method);
+/// The code is the instructions that the test is about, and a last one that is not run, a
+/// return.
+pub(super) struct BothWays {
+    method: &'static FrameMethod,
+    /// How many instructions the method has before the last one.
+    instructions: usize,
+    /// Where the last instruction is.
+    last: usize,
+    /// What the compiler made of the method.
+    pub(super) made: Made,
+}
+
+impl BothWays {
+    /// Of the code `bytecode`.
+    pub(super) fn of(bytecode: &[u8]) -> Self {
+        let instructions = Instructions::of(bytecode).expect("the code of a test can be followed");
+        let last = *instructions.starts().last().expect("a test has code");
+        let method = method_of(bytecode, Vec::new());
+        let blocks = blocks_of(method);
+        let generator = super::generator().unwrap();
+        let slots = Slots::new(LOCALS);
+        let translated =
+            super::translate::translate_to_call(generator, bytecode, &blocks, slots, step_up_to)
+                .unwrap();
+        let made = translated.made;
+        method.jit().keep(Compiled::new(translated.entry, blocks));
+        Self {
+            method,
+            instructions: instructions.starts().len() - 1,
+            last,
+            made,
+        }
+    }
+
+    /// Runs the instructions but the last both ways, and returns the frame after them.
+    ///
+    /// A frame of the method, as `set_up` leaves its locals, is run by the interpreter, one
+    /// instruction at a time. Another one is entered as compiled code, which is stopped
+    /// before the last instruction with the frame written back. The two frames have to be
+    /// the same: the pc, the values, and their tags.
+    pub(super) fn run(&self, set_up: impl Fn(&mut StackFrame)) -> Frame {
+        let mut by_the_interpreter = StackFrames::new(vec![self.frame(&set_up)]);
+        interpreted(&mut by_the_interpreter, self.instructions).unwrap();
+        let by_the_code = self.run_the_code(&set_up);
+
+        let [by_the_interpreter] =
+            <[Frame; 1]>::try_from(state(&by_the_interpreter)).expect("the one frame of the test");
+        assert_eq!(by_the_code, by_the_interpreter);
+        assert_eq!(by_the_code.0, self.last);
+        by_the_code
+    }
+
+    /// Runs a frame of the method, as `set_up` leaves its locals, as compiled code alone, and
+    /// returns the frame as the code left it: before the last instruction, or sooner if the
+    /// code left by itself, as for a check that failed.
+    pub(super) fn run_the_code(&self, set_up: impl Fn(&mut StackFrame)) -> Frame {
+        let mut frames = StackFrames::new(vec![self.frame(&set_up)]);
+        STOPS_AT.with(|stops_at| stops_at.set(Some(self.last as u64)));
+        let ended = entered_once(&mut frames);
+        STOPS_AT.with(|stops_at| stops_at.set(None));
+        ended.unwrap();
+        let [frame] = <[Frame; 1]>::try_from(state(&frames)).expect("the one frame of the test");
+        frame
+    }
+
+    fn frame(&self, set_up: impl Fn(&mut StackFrame)) -> StackFrame {
+        let mut frame = StackFrame::new(self.method);
         set_up(&mut frame);
         frame
-    };
+    }
+}
 
-    let mut by_the_interpreter = StackFrames::new(vec![frame()]);
-    interpreted(&mut by_the_interpreter, instructions.starts().len() - 1).unwrap();
-    let mut by_the_code = StackFrames::new(vec![frame()]);
-    STOPS_AT.with(|stops_at| stops_at.set(Some(last as u64)));
-    let ended = entered_once(&mut by_the_code);
-    STOPS_AT.with(|stops_at| stops_at.set(None));
-    ended.unwrap();
-
-    let (by_the_interpreter, by_the_code) = (state(&by_the_interpreter), state(&by_the_code));
-    assert_eq!(by_the_code, by_the_interpreter, "{bytecode:?}");
-    let [frame] = <[Frame; 1]>::try_from(by_the_code).expect("the one frame of the test");
-    assert_eq!(frame.0, last);
-    (frame, made)
+/// Runs the instructions of `bytecode` but the last both ways, on a frame whose locals are as
+/// `set_up` leaves them, and returns the frame after them, with what the compiler made of the
+/// method ([`BothWays`]).
+pub(super) fn run_both_ways(bytecode: &[u8], set_up: impl Fn(&mut StackFrame)) -> (Frame, Made) {
+    let both_ways = BothWays::of(bytecode);
+    (both_ways.run(set_up), both_ways.made)
 }
 
 /// A handler for every exception that the instructions from `start_pc` to `end_pc` throw.
