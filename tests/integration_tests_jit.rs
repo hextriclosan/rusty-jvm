@@ -258,10 +258,12 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     // When a method gets hot, the compiler cuts its code into blocks: where a branch goes to,
     // after an instruction that goes elsewhere, where a handler starts and after a call. The
     // interpreter can enter the code at the first instruction, at the head of a loop, after a
-    // call and at a handler. The fixture has a method of each shape: straight code, a branch,
-    // an expression whose two ways meet with a value on the operand stack, loops, switches,
-    // calls, handlers, a monitor, and values of two slots. -Xcomp has each method compiled at
-    // its first call, and -Xlog:jit tells what was found of it.
+    // call and at a handler, and at none of them if the instruction is a return or an
+    // `athrow`: the code would only leave there. The fixture has a method of each shape:
+    // straight code, a branch, an expression whose two ways meet with a value on the operand
+    // stack, loops, switches, calls, handlers, a monitor, values of two slots, a method that
+    // does nothing and one that returns what its last call gave. -Xcomp has each method
+    // compiled at its first call, and -Xlog:jit tells what was found of it.
     let (logged, written) =
         run_with_log(&["-Xjit", "-Xcomp", "-Xlog:jit", "samples.jit.BlocksExample"]);
     assert_eq!(
@@ -281,6 +283,7 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
             "a monitor: 3",
             "longs and doubles: 33.0",
             "an array of arrays: 6",
+            "a call that is handed on: 12",
         ]
     );
     let of_the_example: Vec<(&str, usize, usize)> =
@@ -291,7 +294,8 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     assert_eq!(
         of_the_example,
         [
-            ("main([Ljava/lang/String;)V", 53, 53),
+            // every call of `main` is followed by more, but the last: a return comes after it
+            ("main([Ljava/lang/String;)V", 56, 55),
             ("straight(II)I", 1, 1),
             ("branch(I)I", 3, 1),
             ("twoWays(II)I", 4, 1),
@@ -300,12 +304,17 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
             ("testAtTheEnd(I)I", 3, 2),
             ("tableSwitch(I)Ljava/lang/String;", 5, 1),
             ("lookupSwitch(I)Ljava/lang/String;", 4, 1),
-            ("calls(I)I", 6, 6),
-            ("handler(I)Ljava/lang/String;", 3, 3),
+            // the last call of each of these two is followed by its return
+            ("calls(I)I", 6, 5),
+            ("handler(I)Ljava/lang/String;", 3, 2),
             ("finallyBlock(I)Ljava/lang/String;", 4, 4),
             ("monitor(Ljava/lang/Object;I)I", 2, 2),
             ("wide(JD)D", 4, 1),
             ("arrays(I)I", 4, 2),
+            // its start and the instruction after its first call: the second is handed on
+            ("handsOn(I)I", 3, 2),
+            // a return and nothing else: the interpreter does it, and does not enter the code
+            ("nothing()V", 1, 0),
         ]
     );
 
@@ -350,7 +359,8 @@ fn run_three_ways(entry: &str, expected: &[&str]) -> (Vec<String>, Vec<String>) 
 }
 
 /// Asserts what holds of each method of `compiled`, whatever the compiler makes of its
-/// instructions: it has an instruction for each of its blocks at the least, and a way in.
+/// instructions: it has an instruction for each of its blocks at the least, and no more ways
+/// in than blocks.
 #[cfg(feature = "jit")]
 fn assert_in_machine_code_or_by_the_handler(compiled: &[(&str, Compiled)]) {
     for (method, compiled) in compiled {
@@ -358,10 +368,8 @@ fn assert_in_machine_code_or_by_the_handler(compiled: &[(&str, Compiled)]) {
         let instructions =
             compiled.in_machine_code + compiled.by_a_function + compiled.by_the_handler;
         assert!(instructions >= compiled.blocks, "{method}");
-        assert!(
-            compiled.ways_in >= 1 && compiled.ways_in <= compiled.blocks,
-            "{method}"
-        );
+        // a way in starts a block, and a method that only returns has none
+        assert!(compiled.ways_in <= compiled.blocks, "{method}");
     }
 }
 

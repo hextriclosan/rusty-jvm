@@ -3,8 +3,9 @@ package samples.jit;
 /**
  * Methods whose code has each of the shapes that the just-in-time compiler cuts into blocks:
  * straight code, a branch, an expression with two ways, loops, a switch of each kind, calls,
- * exception handlers and a monitor. The compiler finds the blocks of each, the instructions
- * where the interpreter can enter its code, and the depth of the operand stack on every way.
+ * exception handlers, a monitor, a method that does nothing and one that returns what its last
+ * call gave. The compiler finds the blocks of each, the instructions where the interpreter can
+ * enter its code, and the depth of the operand stack on every way.
  */
 public class BlocksExample {
     private static int counter;
@@ -24,6 +25,7 @@ public class BlocksExample {
         System.out.println("a monitor: " + monitor(new Object(), 6));
         System.out.println("longs and doubles: " + wide(3, 2.5));
         System.out.println("an array of arrays: " + arrays(3));
+        System.out.println("a call that is handed on: " + handsOn(4));
     }
 
     static int straight(int a, int b) {
@@ -132,6 +134,16 @@ public class BlocksExample {
         long shifted = a << 2;
         double product = shifted * b;
         return product > 10 ? product + a : product - a;
+    }
+
+    // nothing to enter: its code would only leave
+    static void nothing() {
+    }
+
+    // after its last call the method only returns: the interpreter does not come back to the code
+    static int handsOn(int x) {
+        nothing();
+        return straight(x, 2);
     }
 
     static int arrays(int size) {

@@ -58,12 +58,7 @@ impl Compiled {
     /// with an operand stack of `depth` slots, if `pc` is a way in. The code goes by the depth
     /// that the blocks have for the instruction: a frame with another is not entered.
     pub(super) fn way_in_at(&self, pc: usize, depth: usize) -> Option<u64> {
-        if !self.blocks.is_a_way_in(pc) || self.blocks.depth_at(pc) != Some(depth) {
-            return None;
-        }
-        self.blocks
-            .number_of_block_at(pc)
-            .map(|number| number as u64)
+        self.blocks.way_in_at(pc, depth).map(|number| number as u64)
     }
 }
 

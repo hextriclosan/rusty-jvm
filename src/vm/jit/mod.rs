@@ -10,6 +10,9 @@
 //! that asks whether it is on. A build without it has the same door, and behind it neither
 //! the code generator nor the translation: its compiler is never on, and no method has code.
 
+// A build without the feature has nothing that makes code, so nothing there asks for the depth
+// of the operand stack at an instruction.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 mod blocks;
 #[cfg(all(test, feature = "jit"))]
 mod both_ways;
