@@ -15,6 +15,10 @@ mod blocks;
 mod both_ways;
 #[cfg(feature = "jit")]
 mod code;
+// A build without the feature has nothing that makes code, so nothing there asks where a slot
+// of a frame is.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+mod frame;
 mod log;
 mod policy;
 // A build without the feature has nothing that makes code, so nothing there calls what keeps
@@ -119,34 +123,29 @@ fn compile(method: &FrameMethod) {
     let started = std::time::Instant::now();
     let compiled = blocks_of(method).and_then(|blocks| {
         let found = (blocks.blocks().len(), blocks.ways_in().len());
-        translated(method, blocks).map(|translated| (found, translated))
+        let slots = frame::Slots::new(method.locals());
+        translated(method, blocks, slots).map(|translated| (found, translated))
     });
     match compiled {
-        Ok(((blocks, ways_in), (compiled, bytes, by_the_handler))) => {
+        Ok(((blocks, ways_in), (compiled, made))) => {
             method.jit().keep(compiled);
-            log::compiled(
-                method,
-                blocks,
-                ways_in,
-                by_the_handler,
-                bytes,
-                started.elapsed(),
-            );
+            log::compiled(method, blocks, ways_in, made, started.elapsed());
         }
         Err(reason) => log::not_compiled(method, &reason),
     }
 }
 
-/// The machine code of `method`, whose code is cut into `blocks`: the code, how many bytes it
-/// is, and how many instructions of the method it does by the handler of the interpreter.
+/// The machine code of `method`, whose code is cut into `blocks` and whose frames have the
+/// slots `slots`, and what the compiler made of the method.
 #[cfg(feature = "jit")]
 fn translated(
     method: &FrameMethod,
     blocks: Blocks,
-) -> std::result::Result<(runtime::Compiled, usize, usize), String> {
-    let translated = translate::translate(generator()?, method.code(), &blocks)?;
+    slots: frame::Slots,
+) -> std::result::Result<(runtime::Compiled, log::Made), String> {
+    let translated = translate::translate(generator()?, method.code(), &blocks, slots)?;
     let compiled = runtime::Compiled::new(translated.entry, blocks);
-    Ok((compiled, translated.bytes, translated.by_the_handler))
+    Ok((compiled, translated.made))
 }
 
 /// A build without the feature `jit` compiles nothing. It never gets here: its compiler is
@@ -155,7 +154,8 @@ fn translated(
 fn translated(
     _method: &FrameMethod,
     _blocks: Blocks,
-) -> std::result::Result<(runtime::Compiled, usize, usize), String> {
+    _slots: frame::Slots,
+) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     Err("this build has no just-in-time compiler".to_string())
 }
 

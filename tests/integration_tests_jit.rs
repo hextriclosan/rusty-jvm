@@ -257,8 +257,7 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
     // call and at a handler. The fixture has a method of each shape: straight code, a branch,
     // an expression whose two ways meet with a value on the operand stack, loops, switches,
     // calls, handlers, a monitor, and values of two slots. -Xcomp has each method compiled at
-    // its first call, and -Xlog:jit tells what was found of it. The first compiler has machine
-    // code for no instruction: each one is done by the handler of the interpreter.
+    // its first call, and -Xlog:jit tells what was found of it.
     let (logged, written) =
         run_with_log(&["-Xjit", "-Xcomp", "-Xlog:jit", "samples.jit.BlocksExample"]);
     assert_eq!(
@@ -284,12 +283,7 @@ fn should_cut_the_code_of_each_method_into_blocks_with_its_ways_in() {
         compiled_of_the_class(&logged, "samples.jit.BlocksExample")
             .iter()
             .map(|(method, compiled)| {
-                assert_eq!(
-                    (compiled.in_machine_code, compiled.by_a_function),
-                    (0, 0),
-                    "{method}"
-                );
-                assert!(compiled.by_the_handler >= compiled.blocks, "{method}");
+                assert_eq!(compiled.by_a_function, 0, "{method}");
                 (*method, compiled.blocks, compiled.ways_in)
             })
             .collect();
@@ -354,18 +348,18 @@ fn run_three_ways(entry: &str, expected: &[&str]) -> (Vec<String>, Vec<String>) 
     (before_it_ran, after_it_ran)
 }
 
-/// Asserts what the first compiler makes of each method of `compiled`: machine code that does
-/// every instruction by the handler of the interpreter, and none by itself.
+/// Asserts what the compiler makes of each method of `compiled` for now: machine code for
+/// some of its instructions, the handler of the interpreter for the others, and no function of
+/// the VM for any.
 #[cfg(feature = "jit")]
-fn assert_all_by_the_handler(compiled: &[(&str, Compiled)]) {
+fn assert_in_machine_code_or_by_the_handler(compiled: &[(&str, Compiled)]) {
     for (method, compiled) in compiled {
-        assert_eq!(
-            (compiled.in_machine_code, compiled.by_a_function),
-            (0, 0),
-            "{method}"
-        );
-        // a block has an instruction at the least
-        assert!(compiled.by_the_handler >= compiled.blocks, "{method}");
+        assert_eq!(compiled.by_a_function, 0, "{method}");
+        // a block has an instruction at the least, and a method one that is no machine code
+        // yet: its return
+        let instructions = compiled.in_machine_code + compiled.by_the_handler;
+        assert!(instructions >= compiled.blocks, "{method}");
+        assert!(compiled.by_the_handler >= 1, "{method}");
         assert!(
             compiled.ways_in >= 1 && compiled.ways_in <= compiled.blocks,
             "{method}"
@@ -404,6 +398,83 @@ fn assert_compiled(compiled: &[(&str, Compiled)], methods: &[&str]) {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_run_constants_locals_and_the_stack_in_machine_code() {
+    // The compiler has machine code for the constants that an instruction has in itself, for
+    // the loads and the stores of a local, and for the instructions that move what is on the
+    // operand stack: they read and write the slots of the frame where they lie, and call
+    // nothing. The fixture has every such constant, a load and a store of each type in the
+    // first four locals and beyond, a value stored twice (`dup`, `dup2`), a value stored in a
+    // field or in an array and used (`dup_x1`, `dup_x2`, `dup2_x1`, `dup2_x2`), and results
+    // that nobody takes (`pop`, `pop2`). The three ways write what the reference JVM writes,
+    // and the log tells of each method how many of its instructions are in machine code: all
+    // of these groups, and none of them by the handler.
+    const CLASS: &str = "samples.jit.ConstantsLocalsAndStackExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "constants: 17",
+            "constants of a push: 1098",
+            "constants of two slots: 0 1 0.0 1.0",
+            "loads and stores: 3 1099511627776 2.5 -0.125 an object, not 0 0 0.0 0.0 null",
+            "many locals: 4 3 2 1 6 5 7.0 8.0 nine",
+            "a value stored twice: 7 7 1 1",
+            "a value stored and used: 5 1 5 1",
+            "an element stored and used: 4 1 4 1",
+            "results that nobody takes: 3 after 3 calls",
+            "a null: null",
+        ],
+    );
+
+    // Of each method: the instructions of the four groups, which are machine code, and the
+    // others, which are done by the handler, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 10, 55),
+        ("constants()I", 30, 11),
+        ("pushed()I", 18, 6),
+        ("twoSlots()Ljava/lang/String;", 12, 2),
+        ("moved(IJFDLjava/lang/Object;)Ljava/lang/String;", 30, 4),
+        (
+            "manyLocals(IIIIJJDFLjava/lang/String;)Ljava/lang/String;",
+            27,
+            2,
+        ),
+        ("storedTwice()Ljava/lang/String;", 12, 2),
+        ("storedAndUsed()Ljava/lang/String;", 10, 4),
+        ("elementStoredAndUsed()Ljava/lang/String;", 20, 8),
+        ("counted()I", 2, 4),
+        ("countedWide()J", 2, 5),
+        ("dropped()I", 3, 5),
+        ("aNull()Ljava/lang/String;", 5, 3),
+    ];
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    for (method, in_machine_code, by_the_handler) in methods {
+        let (_, of_the_method) = compiled
+            .iter()
+            .find(|(name, _)| *name == method)
+            .unwrap_or_else(|| panic!("{method} is not compiled"));
+        assert_eq!(
+            (of_the_method.in_machine_code, of_the_method.by_the_handler),
+            (in_machine_code, by_the_handler),
+            "{method}"
+        );
+    }
+    // and the constructor of the fixture, which no line above is of
+    assert_eq!(
+        compiled.len(),
+        methods.len() + 1,
+        "{:?}",
+        names_of(&compiled)
+    );
+
+    // with a threshold of 2 the two methods that are called twice are compiled the same
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_compiled(&compiled, &["counted()I"]);
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
@@ -433,7 +504,7 @@ fn should_run_loops_calls_and_recursion_as_compiled_code() {
 
     // every method of the fixture is compiled before its first call, and each once
     let compiled = compiled_of_the_class(&before_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     let mut methods = [
         "main([Ljava/lang/String;)V",
         "sumTo(I)J",
@@ -471,7 +542,7 @@ fn should_run_loops_calls_and_recursion_as_compiled_code() {
 
     // with a threshold of 2: the methods that are called twice, and those with a loop
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     assert_compiled(
         &compiled,
         &[
@@ -521,7 +592,7 @@ fn should_throw_and_catch_exceptions_in_compiled_code() {
     );
 
     let compiled = compiled_of_the_class(&before_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     let mut methods = [
         "main([Ljava/lang/String;)V",
         "caughtHere(I)Ljava/lang/String;",
@@ -548,7 +619,7 @@ fn should_throw_and_catch_exceptions_in_compiled_code() {
     assert!(ways_in >= 3, "{ways_in} ways in");
 
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     assert_compiled(
         &compiled,
         &[
@@ -594,7 +665,7 @@ fn should_run_synchronized_and_native_methods_from_compiled_code() {
     // Two threads run the methods of the fixture, and either can be the one that compiles a
     // method: the log has them in no order that the test could tell.
     let compiled = compiled_of_the_class(&before_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     let mut methods = [
         "main([Ljava/lang/String;)V",
         "<init>()V",
@@ -645,7 +716,7 @@ fn should_run_synchronized_and_native_methods_from_compiled_code() {
     }
 
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
-    assert_all_by_the_handler(&compiled);
+    assert_in_machine_code_or_by_the_handler(&compiled);
     assert_compiled(
         &compiled,
         &[

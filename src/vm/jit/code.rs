@@ -162,16 +162,17 @@ impl Generator {
     }
 
     /// Generates the code of a method: a function of what the VM hands to the calls of the
-    /// code, and of the number of the block to start at, which returns nothing. `body` writes
-    /// its instructions, as for [`Self::generate`]. Returns the code as a function that can
-    /// be called, and how many bytes of machine code it is.
+    /// code, of where the slots of the frame are, and of the number of the block to start at,
+    /// which returns nothing. `body` writes its instructions, as for [`Self::generate`].
+    /// Returns the code as a function that can be called, and how many bytes of machine code
+    /// it is.
     pub(super) fn method(
         &self,
         body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value], CallConv) -> Result<(), String>,
     ) -> Result<(Entry, usize), String> {
-        let generated = self.generate(2, 0, body)?;
+        let generated = self.generate(3, 0, body)?;
         // SAFETY: `generated.code` is where the machine code of a function begins that was
-        // generated with two parameters of 64 bits and no result, in the calling convention
+        // generated with three parameters of 64 bits and no result, in the calling convention
         // of C on this machine: a pointer is 64 bits on every machine the generator has. Its
         // memory was made to run, and is never freed.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(generated.code) };

@@ -300,9 +300,7 @@ impl Blocks {
     /// How many slots the operand stack has when the method is about to run the instruction
     /// at `pc`. `None` if no instruction starts there, or the method does not get to it.
     ///
-    /// Machine code for an instruction goes by it, to know the slot of each value: the
-    /// translation of the plan's 1.3 is the first to ask.
-    #[allow(dead_code)]
+    /// Machine code for an instruction goes by it, to know the slot of each value.
     pub(crate) fn depth_at(&self, pc: usize) -> Option<usize> {
         let depth = *self.depths.get(self.instructions.index_of(pc)?)?;
         (depth != NOT_REACHED).then_some(depth as usize)

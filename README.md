@@ -181,7 +181,7 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xms<size>` | Size the heap starts with |
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
-| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code that still does each instruction by the interpreter. A program gives the same results, and is not faster with it yet |
+| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code. The code does a part of the instructions by itself, and the others still by the interpreter. A program gives the same results, and is not faster with it yet |
 | `-Xint` | Turn the just-in-time compiler off, which it is by default |
 | `-Xcomp` | With `-Xjit`: compile every method before its first call |
 | `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 1,000 by default |

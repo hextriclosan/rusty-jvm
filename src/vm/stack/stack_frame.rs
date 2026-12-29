@@ -172,6 +172,11 @@ impl FrameMethod {
         &self.exception_table
     }
 
+    /// How many locals a frame of the method has.
+    pub(crate) fn locals(&self) -> usize {
+        self.locals
+    }
+
     /// How many slots of operand stack a frame of the method has.
     pub(crate) fn operand_stack_slots(&self) -> usize {
         self.operand_stack
@@ -602,6 +607,25 @@ impl StackFrame {
             top: locals,
             at_a_way_in: true,
         }
+    }
+
+    /// Where the slots of the frame are, its locals first and its operand stack after them:
+    /// for compiled code, which reads and writes them there. They do not move while the frame
+    /// lives.
+    pub(crate) fn slots_for_compiled_code(&mut self) -> *mut Slot {
+        self.slots.as_mut_ptr()
+    }
+
+    /// How many slots the operand stack has.
+    pub(crate) fn operand_stack_depth(&self) -> usize {
+        self.top - self.locals
+    }
+
+    /// Makes the operand stack `depth` slots deep, with what is in its slots: compiled code
+    /// puts values there by itself, and tells the depth when it calls the VM.
+    pub(crate) fn set_operand_stack_depth(&mut self, depth: usize) {
+        debug_assert!(self.locals + depth <= self.slots.len());
+        self.top = self.locals + depth;
     }
 
     /// Whether the frame is at a way in, with the note of it taken away: it is at one once
