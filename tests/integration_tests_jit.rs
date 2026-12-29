@@ -622,6 +622,66 @@ fn should_branch_in_machine_code_and_poll_at_a_branch_backward() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_switch_count_and_take_a_far_local_in_machine_code() {
+    // The compiler has machine code for the switches, for `iinc`, for the forms of an
+    // instruction that take a local by two bytes, and for the branches on `null`. The fixture
+    // has a switch by a table and one by pairs, with keys below zero and the least and the
+    // largest number among them, a switch on a string, a switch in a loop, counts by one and
+    // by more than a byte holds, a method with more than 255 locals, and branches on `null`.
+    // The three ways write what the reference JVM writes, and the log tells of each method
+    // how many of its instructions are in machine code.
+    const CLASS: &str = "samples.jit.SwitchesAndWideFormsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "by a table: other zero one two more more other",
+            "by pairs: 1 2 3 0 4 5 6 0",
+            "on a string: 1 2 -1",
+            "in a loop: 100706",
+            "counts: 70100",
+            "many locals: 1008 2.5 1.5 124 wide 1500",
+            "null or not: nothing/nothing something/something",
+        ],
+    );
+
+    // Of each method: the instructions of the groups that are machine code, which have all
+    // of its switches, its `iinc`s and its wide forms among them, and the others, as
+    // `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 60, 65),
+        ("byATable(I)Ljava/lang/String;", 2, 10),
+        ("byPairs(I)I", 9, 7),
+        ("onAString(Ljava/lang/String;)I", 20, 8),
+        ("inALoop(I)I", 34, 1),
+        ("counts(I)I", 21, 1),
+        (
+            "manyLocals(IFDLjava/lang/String;)Ljava/lang/String;",
+            207,
+            125,
+        ),
+        ("nullOrNot(Ljava/lang/Object;)Ljava/lang/String;", 10, 6),
+    ];
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &methods);
+    assert_eq!(compiled.len(), methods.len(), "{:?}", names_of(&compiled));
+
+    // with a threshold of 2: the methods that are called twice, and those with a loop
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(
+        &compiled,
+        &[
+            ("byATable(I)Ljava/lang/String;", 2, 10),
+            ("byPairs(I)I", 9, 7),
+            ("inALoop(I)I", 34, 1),
+            ("counts(I)I", 21, 1),
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

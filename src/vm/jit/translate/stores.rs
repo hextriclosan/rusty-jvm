@@ -4,7 +4,8 @@
 //!
 //! A store of a number takes the value off the operand stack and puts it in the local as a
 //! value that is no reference, as the interpreter does. `astore` moves the slot whole, with
-//! its tag. The stores to an array element go by the handler, and so do the `wide` forms.
+//! its tag. The `wide` forms, in `extended.rs`, store the same way. The stores to an array
+//! element go by the handler.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
@@ -21,6 +22,14 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth:
         }
         _ => return false,
     };
+    store(code, kind, local, depth)
+}
+
+/// Writes the machine code of a store to the local `local` by the instruction `kind`, one of
+/// `istore`, `lstore`, `fstore`, `dstore` and `astore`, for an operand stack of `depth`
+/// slots. Returns whether it did: a store to a local that the frame does not have is left to
+/// the handler.
+pub(super) fn store(code: &mut Code<'_, '_>, kind: u8, local: usize, depth: usize) -> bool {
     let two_slots = matches!(kind, LSTORE | DSTORE);
     // a store to a local that the frame does not have is left to the handler
     let Some(local) = code.locals(local, if two_slots { 2 } else { 1 }) else {

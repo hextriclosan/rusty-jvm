@@ -34,6 +34,7 @@
 mod comparisons;
 mod constants;
 mod control;
+mod extended;
 mod loads;
 mod math;
 mod stack;
@@ -101,6 +102,11 @@ struct Code<'a, 'b> {
     /// Where the code of each block of the method is. A block that the method does not get
     /// to has none.
     of_blocks: Vec<Option<Block>>,
+    /// The blocks that poll before a branch that does not go forward gets where it goes,
+    /// each with the instruction that it goes to: given out, and not written yet.
+    polls: Vec<(Block, usize)>,
+    /// The code of the method.
+    bytecode: &'a [u8],
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -248,53 +254,67 @@ impl Code<'_, '_> {
     ///
     /// A branch that does not go forward polls first (`docs/jit.md` §4.5): a loop of machine
     /// code that never asks could not be stopped, and a collection would wait for it for
-    /// good. The code looks at two flags, that of the thread and that of the heap, and calls
-    /// the VM only when one is set.
+    /// good.
     fn branch_to(&mut self, taken: Option<(Value, Block)>, target: usize, from: usize) {
-        let to = self.block_at(target).expect("a block starts at the target");
-        let backward = target <= from;
-        let first = match backward {
-            true => self.builder.create_block(),
-            false => to,
-        };
+        let first = self.way_to(target, from);
         match taken {
             Some((taken, otherwise)) => self.builder.ins().brif(taken, first, &[], otherwise, &[]),
             None => self.builder.ins().jump(first, &[]),
         };
-        if !backward {
-            return;
-        }
+        self.write_the_polls();
+    }
 
-        self.builder.switch_to_block(first);
-        let polling = match self.stress {
-            true => first,
-            false => {
+    /// Where a branch of the instruction at `from` to the instruction at `target` goes in the
+    /// code: the code of the block that starts at `target`, or, for a branch that does not go
+    /// forward, a block that polls first. Such a block is written by
+    /// [`Self::write_the_polls`], which whoever asks calls when the branch itself is written.
+    fn way_to(&mut self, target: usize, from: usize) -> Block {
+        let to = self.block_at(target).expect("a block starts at the target");
+        if target > from {
+            return to;
+        }
+        if let Some((polls, _)) = self.polls.iter().find(|(_, of)| *of == target) {
+            return *polls;
+        }
+        let polls = self.builder.create_block();
+        self.polls.push((polls, target));
+        polls
+    }
+
+    /// Writes the blocks that [`Self::way_to`] gave out for branches that do not go forward:
+    /// each polls, and goes on to the code of the block that its branch goes to.
+    ///
+    /// The code looks at two flags, that of the thread and that of the heap, and calls the
+    /// VM only when one is set. With a collection at every poll, it calls with no look.
+    fn write_the_polls(&mut self) {
+        for (polls, target) in std::mem::take(&mut self.polls) {
+            let to = self.block_at(target).expect("a block starts at the target");
+            self.builder.switch_to_block(polls);
+            if !self.stress {
                 let flags = Self::flags();
                 let asked = self.builder.ins().load(types::I8, flags, self.stop_flag, 0);
                 let overfull_flag = overfull_flag() as usize;
                 let overfull_flag = self.builder.ins().iconst(types::I64, overfull_flag as i64);
                 let overfull = self.builder.ins().load(types::I8, flags, overfull_flag, 0);
                 let either = self.builder.ins().bor(asked, overfull);
-                let polling = self.builder.create_block();
-                self.builder.set_cold_block(polling);
-                self.builder.ins().brif(either, polling, &[], to, &[]);
-                self.builder.switch_to_block(polling);
-                polling
+                let calls = self.builder.create_block();
+                self.builder.set_cold_block(calls);
+                self.builder.ins().brif(either, calls, &[], to, &[]);
+                self.builder.switch_to_block(calls);
             }
-        };
-        debug_assert_eq!(self.builder.current_block(), Some(polling));
-        let depth = self.blocks.depth_at(target).expect("a depth at the target");
-        let (signature, address) = self.poll;
-        let poll = self.builder.ins().iconst(types::I64, address as i64);
-        let at = self.builder.ins().iconst(types::I64, target as i64);
-        let deep = self.builder.ins().iconst(types::I64, depth as i64);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, poll, &[self.context, at, deep]);
-        let polled = self.builder.inst_results(call)[0];
-        let goes_on = self.builder.ins().icmp_imm_s(IntCC::Equal, polled, GOES_ON);
-        self.builder.ins().brif(goes_on, to, &[], self.leave, &[]);
+            let depth = self.blocks.depth_at(target).expect("a depth at the target");
+            let (signature, address) = self.poll;
+            let poll = self.builder.ins().iconst(types::I64, address as i64);
+            let at = self.builder.ins().iconst(types::I64, target as i64);
+            let deep = self.builder.ins().iconst(types::I64, depth as i64);
+            let call =
+                self.builder
+                    .ins()
+                    .call_indirect(signature, poll, &[self.context, at, deep]);
+            let polled = self.builder.inst_results(call)[0];
+            let goes_on = self.builder.ins().icmp_imm_s(IntCC::Equal, polled, GOES_ON);
+            self.builder.ins().brif(goes_on, to, &[], self.leave, &[]);
+        }
     }
 
     /// Reads the slot `slot` whole: its tag and its value.
@@ -332,12 +352,13 @@ fn in_machine_code(
         || loads::translate(code, op, operands, depth)
         || stores::translate(code, op, operands, depth)
         || stack::translate(code, op, depth)
-        || math::translate(code, op, pc, depth);
+        || math::translate(code, op, operands, pc, depth);
     if goes_on {
         return Some(Flow::On);
     }
     comparisons::translate(code, op, operands, pc, depth, otherwise)
-        .or_else(|| control::translate(code, op, operands, pc))
+        .or_else(|| control::translate(code, op, operands, pc, depth))
+        .or_else(|| extended::translate(code, op, operands, pc, depth, otherwise))
 }
 
 /// Where a branch of the instruction at `pc` goes, whose operand is two bytes: so far from
@@ -429,6 +450,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             stress: gc::stress(),
             blocks,
             of_blocks,
+            polls: Vec::new(),
+            bytecode: code,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

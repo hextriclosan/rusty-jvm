@@ -1,5 +1,5 @@
 //! The arithmetic of `int` and `long`, in machine code: `iadd`, `isub`, `imul`, `idiv`, `irem`,
-//! `ineg`, the shifts and `iand`, `ior`, `ixor`, and the same of `long`. Their handlers are in
+//! `ineg`, the shifts and `iand`, `ior`, `ixor`, the same of `long`, and `iinc`. Their handlers are in
 //! `execution_engine/ops_math_processor.rs`.
 //!
 //! Where Java and the machine differ, the code is told (`docs/jit.md`, phase 1):
@@ -12,17 +12,28 @@
 //! - A shift takes its count by its low five bits, six for a `long`. So does the shift of the
 //!   code generator.
 //!
-//! The arithmetic of `float` and `double` goes by the handler, and so does `iinc`.
+//! `iinc` adds a number that the instruction has in itself to a local. Its `wide` form is in
+//! `extended.rs`. The arithmetic of `float` and `double` goes by the handler.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Type, Value};
 
-/// Writes the machine code of the instruction `op` at `pc`, for an operand stack of `depth`
-/// slots, if it is one of this file. Returns whether it is.
-pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize) -> bool {
+/// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
+/// an operand stack of `depth` slots, if it is one of this file. Returns whether it is.
+pub(super) fn translate(
+    code: &mut Code<'_, '_>,
+    op: u8,
+    operands: &[u8],
+    pc: usize,
+    depth: usize,
+) -> bool {
     match op {
+        IINC => {
+            let (local, by) = (usize::from(operands[0]), i32::from(operands[1] as i8));
+            return increment(code, local, by);
+        }
         IADD | ISUB | IMUL | IAND | IOR | IXOR | ISHL | ISHR | IUSHR => {
             let (a, b) = two_ints(code, depth);
             let result = of_two(code, op, a, b);
@@ -62,6 +73,20 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize
         }
         _ => return false,
     }
+    true
+}
+
+/// Writes the machine code that adds `by` to the `int` in the local `local`, as `iinc` and its
+/// `wide` form do: the sum wraps, and the local holds a value that is no reference after it.
+/// Returns whether it did: an `iinc` of a local that the frame does not have is left to the
+/// handler.
+pub(super) fn increment(code: &mut Code<'_, '_>, local: usize, by: i32) -> bool {
+    let Some(local) = code.locals(local, 1) else {
+        return false;
+    };
+    let value = code.value_of(local);
+    let sum = code.builder.ins().iadd_imm_s(value, i64::from(by));
+    code.put_value(local, sum);
     true
 }
 
@@ -384,5 +409,45 @@ mod tests {
         });
         assert_eq!(at, 3);
         assert_eq!(stack, slots_of(1 << 8));
+    }
+}
+
+#[cfg(test)]
+mod tests_of_iinc {
+    use crate::vm::execution_engine::opcode::*;
+    use crate::vm::jit::both_ways::{made_of, BothWays};
+    use crate::vm::stack::slot::Slot;
+
+    #[test]
+    fn should_add_the_number_of_the_instruction_to_a_local() {
+        for by in [1i8, -1, 5, 127, -128] {
+            let both_ways = BothWays::of(&[IINC, 3, by as u8, RETURN]);
+            let made = both_ways.made;
+            assert_eq!((made.in_machine_code, made.by_the_handler), (1, 1));
+            for start in [0, 7, -7, i32::MAX, i32::MIN] {
+                let (_, locals, stack) = both_ways.run(|frame| frame.set_local(3, start));
+                // the sum wraps, as a sum of `iadd` does
+                let expected = start.wrapping_add(i32::from(by));
+                assert_eq!(locals[3], Slot::Value(expected), "{start} by {by}");
+                assert_eq!(stack, []);
+            }
+        }
+    }
+
+    #[test]
+    fn should_leave_a_value_that_is_no_reference_in_the_local() {
+        // code that no compiler of Java writes: the interpreter takes the bits of whatever
+        // the local holds, and so does the code
+        let both_ways = BothWays::of(&[IINC, 0, 2, RETURN]);
+        let (_, locals, _) = both_ways.run(|frame| frame.set_local(0, Slot::Ref(40)));
+        assert_eq!(locals[0], Slot::Value(42));
+    }
+
+    #[test]
+    fn should_leave_an_iinc_of_a_local_that_the_frame_does_not_have_to_the_handler() {
+        let made = made_of(&[IINC, 8, 1, RETURN]);
+        assert_eq!((made.in_machine_code, made.by_the_handler), (0, 2));
+        let made = made_of(&[IINC, 7, 1, RETURN]);
+        assert_eq!((made.in_machine_code, made.by_the_handler), (1, 1));
     }
 }
