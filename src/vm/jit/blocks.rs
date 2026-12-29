@@ -7,7 +7,9 @@
 //!   handler starts, and after a call.
 //! - **A way in** is an instruction where the interpreter loop can enter the compiled code of
 //!   the method, as the frame alone tells everything there: the first instruction, the head of
-//!   a loop, the instruction after a call, and the first instruction of a handler.
+//!   a loop, the instruction after a call, and the first instruction of a handler. A return
+//!   and an `athrow` are none, wherever they are: code that is entered there does nothing but
+//!   leave, and the loop does that one instruction for less.
 //! - **The depth** is how many slots the operand stack has when the method is about to run an
 //!   instruction. It is the same on every way to the instruction, or the method is not
 //!   compiled: compiled code knows of each value where its slot is.
@@ -103,6 +105,8 @@ pub(crate) struct Blocks {
     blocks: Vec<Block>,
     /// Where the instructions start that are ways in, in the order of the code.
     ways_in: Vec<usize>,
+    /// The number of the block that starts at each of `ways_in`, in the same order.
+    blocks_of_ways_in: Vec<usize>,
     instructions: Instructions,
     /// The depth of the operand stack at each instruction, by the number of the instruction,
     /// or [`NOT_REACHED`].
@@ -215,6 +219,14 @@ impl Blocks {
             }
         }
 
+        // Code that is entered at a return or at an `athrow` does nothing but leave: the loop
+        // does that instruction itself, for less than it takes to enter the code and leave.
+        for (index, &pc) in instructions.starts().iter().enumerate() {
+            if matches!(code[pc], IRETURN..=RETURN | ATHROW) {
+                is_a_way_in[index] = false;
+            }
+        }
+
         // The depth of the operand stack at each instruction, on every way to it.
         let mut ways = Ways {
             depths: vec![NOT_REACHED; count],
@@ -248,7 +260,7 @@ impl Blocks {
         let depths = ways.depths;
 
         let block_starts: Vec<usize> = (0..count).filter(|index| starts_a_block[*index]).collect();
-        let blocks = block_starts
+        let blocks: Vec<Block> = block_starts
             .iter()
             .enumerate()
             .map(|(number, &index)| Block {
@@ -259,13 +271,23 @@ impl Blocks {
                 depth: (depths[index] != NOT_REACHED).then_some(depths[index] as usize),
             })
             .collect();
-        let ways_in = (0..count)
+        let ways_in: Vec<usize> = (0..count)
             .filter(|index| is_a_way_in[*index])
             .map(|index| instructions.starts()[index])
+            .collect();
+        // a way in starts a block: the code is cut at each of them
+        let blocks_of_ways_in = ways_in
+            .iter()
+            .map(|pc| {
+                blocks
+                    .binary_search_by_key(pc, |block| block.start)
+                    .expect("a way in starts a block")
+            })
             .collect();
         Ok(Self {
             blocks,
             ways_in,
+            blocks_of_ways_in,
             instructions,
             depths,
         })
@@ -282,9 +304,16 @@ impl Blocks {
         &self.ways_in
     }
 
-    /// Whether the loop can enter the code at the instruction at `pc`.
-    pub(crate) fn is_a_way_in(&self, pc: usize) -> bool {
-        self.ways_in.binary_search(&pc).is_ok()
+    /// The number of the block that the loop enters the code at for a frame that is at `pc`
+    /// with an operand stack of `depth` slots. `None` if `pc` is no way in, and for a frame
+    /// with another depth than the code goes by at that instruction.
+    ///
+    /// The loop asks at every call and at every return, so the answer is one search among the
+    /// ways in, which are few.
+    pub(crate) fn way_in_at(&self, pc: usize, depth: usize) -> Option<usize> {
+        let way = self.ways_in.binary_search(&pc).ok()?;
+        let number = self.blocks_of_ways_in[way];
+        (self.blocks[number].depth == Some(depth)).then_some(number)
     }
 
     /// The number of the block that starts at `pc`, among the blocks in the order of the
@@ -505,9 +534,73 @@ mod tests {
 
         // the start of the method and the head of its loop are one instruction here
         assert_eq!(blocks.ways_in(), [0]);
-        assert!(blocks.is_a_way_in(0));
+        assert_eq!(blocks.way_in_at(0, 0), Some(0));
         for pc in [1, 4, 7, 10, 11, 12] {
-            assert!(!blocks.is_a_way_in(pc), "{pc}");
+            assert_eq!(blocks.way_in_at(pc, 0), None, "{pc}");
+        }
+    }
+
+    #[test]
+    fn should_find_the_block_of_a_way_in_for_a_frame_with_the_depth_of_the_code() {
+        //  0 invokestatic #0x0001       ()I
+        //  3 istore_0                   ← after the call, with its value on the operand stack
+        //  4 iload_0
+        //  5 ifle 8                     → 8
+        //  8 return
+        let code = [INVOKESTATIC, 0, 1, ISTORE_0, ILOAD_0, IFLE, 0, 3, RETURN];
+        let blocks = Blocks::of(&code, &[], 8, &ByIndex).unwrap();
+        assert_eq!(starts(&blocks), [0, 3, 8]);
+        assert_eq!(blocks.ways_in(), [0, 3]);
+        // the loop enters at the block that starts at the way in
+        assert_eq!(blocks.way_in_at(0, 0), Some(0));
+        assert_eq!(blocks.way_in_at(3, 1), Some(1));
+        // a frame with another depth than the code goes by is not entered
+        assert_eq!(blocks.way_in_at(0, 1), None);
+        assert_eq!(blocks.way_in_at(3, 0), None);
+        assert_eq!(blocks.way_in_at(3, 2), None);
+        // and none is where a block starts that is no way in, or where no block starts
+        for pc in [1, 4, 5, 8, 9, 100] {
+            assert_eq!(blocks.way_in_at(pc, 0), None, "{pc}");
+        }
+    }
+
+    #[test]
+    fn should_take_no_return_and_no_athrow_for_a_way_in() {
+        // a method that returns at once has no way in: its code would be entered to leave
+        let returns_at_once = blocks_of(&[RETURN]);
+        assert_eq!(starts(&returns_at_once), [0]);
+        assert!(returns_at_once.ways_in().is_empty());
+        assert_eq!(returns_at_once.way_in_at(0, 0), None);
+
+        //  0 nop
+        //  1 return
+        //  2 athrow                     ← a handler that throws on what it caught
+        let throws_on = blocks(&[NOP, RETURN, ATHROW], &[2]);
+        assert_eq!(starts(&throws_on), [0, 2]);
+        assert_eq!(throws_on.ways_in(), [0]);
+        assert_eq!(throws_on.way_in_at(2, 1), None);
+
+        //  0 invokestatic #0x0001       ()I
+        //  3 ireturn                    ← after the call: the method hands on what it got
+        let code = [INVOKESTATIC, 0, 1, IRETURN];
+        let hands_on = Blocks::of(&code, &[], 8, &ByIndex).unwrap();
+        // the code is cut after the call as after any other, and a branch could go there
+        assert_eq!(starts(&hands_on), [0, 3]);
+        assert_eq!(hands_on.number_of_block_at(3), Some(1));
+        assert_eq!(hands_on.ways_in(), [0]);
+        assert_eq!(hands_on.way_in_at(3, 1), None);
+
+        // each kind of return, after a call that gives a value of its slots
+        for (op, slots) in [
+            (IRETURN, 1),
+            (LRETURN, 2),
+            (FRETURN, 1),
+            (DRETURN, 2),
+            (ARETURN, 1),
+        ] {
+            let code = [INVOKESTATIC, 0, slots, op];
+            let blocks = Blocks::of(&code, &[], 8, &ByIndex).unwrap();
+            assert_eq!(blocks.ways_in(), [0], "{op}");
         }
     }
 
@@ -663,7 +756,7 @@ mod tests {
         //  6 invokedynamic #0x0200 0 0  (J)V
         // 11 aconst_null
         // 12 invokeinterface #0x0001 1 0   ()I on the object
-        // 17 ireturn
+        // 17 ireturn                    after a call as well, and no way in: it only leaves
         let code = [
             INVOKESTATIC,
             0,
@@ -686,7 +779,7 @@ mod tests {
         ];
         let blocks = Blocks::of(&code, &[], 8, &ByIndex).unwrap();
         assert_eq!(starts(&blocks), [0, 3, 6, 11, 17]);
-        assert_eq!(blocks.ways_in(), [0, 3, 6, 11, 17]);
+        assert_eq!(blocks.ways_in(), [0, 3, 6, 11]);
         assert_eq!(
             depths(&blocks, &code),
             [Some(0), Some(1), Some(2), Some(0), Some(1), Some(1)]
