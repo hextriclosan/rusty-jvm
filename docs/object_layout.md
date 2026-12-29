@@ -476,8 +476,44 @@ flowchart TD
 
 The element goes to the operand stack and comes off it as a value, with no memory taken for
 it on the way. What is smaller than an `int` gets its sign as it is loaded, and a `char` none;
-what is stored is cut to the size of an element. `aastore` first asks whether the array may
-take the object, by the type of the array and the class of the object.
+what is stored is cut to the size of an element.
+
+### A reference as an element: `aastore`
+
+An array of references takes an object only if the object is of the class of its elements:
+of that class, of a class below it, or of a class that implements it (JVMS §6.5, `aastore`).
+The array is of the type it was made with, whatever the type of the variable that holds it:
+a `String[]` is still one when the program has it as an `Object[]`. So a store of a
+reference asks first, and throws an `ArrayStoreException` for an object the array does not
+take.
+
+The class of the object tells, and it tells the same every time. So the answer is found
+once and kept with the `ArrayType`, by the class of the object
+(`InstanceChecker::can_store_in_array`):
+
+| What is stored | What a store looks at |
+|---|---|
+| `null` | nothing |
+| any object, into an `Object[]` | nothing: the type takes every object |
+| an object of a class the type was asked of before | the class of the object, and the answer the type keeps for it |
+| an object of a class that is new to the type | the names of the two classes and of the classes above them, once |
+
+```mermaid
+flowchart TD
+    S["aastore<br/>array, index, object"] --> L["one look at the array:<br/>the element at the index, and the ArrayType"]
+    L -- "no such element" --> A["ArrayIndexOutOfBoundsException"]
+    L --> N{"null, or an<br/>array of Object?"}
+    N -- yes --> ST["store the reference"]
+    N -- no --> K{"an answer kept for<br/>the class of the object?"}
+    K -- "taken" --> ST
+    K -- "not taken" --> E["ArrayStoreException<br/>java.lang.Integer"]
+    K -- "none: the first object<br/>of its class" --> F["compare the names of the classes,<br/>keep the answer with the type"]
+    F --> K
+```
+
+The answers are kept as those of a cast are ([architecture.md](architecture.md) §4.1): for
+the first two classes at hand, for the later ones in a map. A copy of an array that goes
+element by element (below), and `SetObjectArrayElement` of JNI, ask in the same way.
 
 ### A value of another size
 

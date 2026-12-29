@@ -112,19 +112,16 @@ pub(super) fn set_object_array_element(
 
     let value_ref = handles::resolve(value);
     if value_ref != 0 {
-        let array_class = HEAP
-            .get_instance_name(array_ref)
-            .expect("Failed to get array class");
-        let element_type = array_class
-            .strip_prefix('[')
-            .expect("Object array class must start with '['");
-        let storable = InstanceChecker::can_store_in_array(value_ref, element_type)
+        let of_array = HEAP
+            .array_type(array_ref)
+            .expect("Failed to get the type of the array");
+        let storable = InstanceChecker::can_store_in_array(value_ref, of_array)
             .expect("Failed to check array element type");
         if !storable {
             let value_class = HEAP
                 .get_instance_name(value_ref)
                 .expect("Failed to get value class");
-            set_pending_array_store_exception(&value_class, &array_class, index);
+            set_pending_array_store_exception(&value_class, of_array.name(), index);
             return;
         }
     }

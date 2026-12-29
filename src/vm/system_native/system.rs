@@ -194,7 +194,7 @@ pub(crate) fn arraycopy(
     // The others go one by one, each as far as the first that the type of the destination
     // does not take: those before it are copied.
     let overlapping = src_ref == dest_ref && dest_pos > src_pos && dest_pos < src_pos + length;
-    let dest_element_type = undecorate(&dest_name[1..]);
+    let of_dest = HEAP.array_type(dest_ref)?;
 
     let (mut i, end, step): (i32, i32, i32) = if overlapping {
         (length - 1, -1, -1)
@@ -210,11 +210,11 @@ pub(crate) fn arraycopy(
             )));
         };
 
-        if !InstanceChecker::can_store_in_array(value_to_set, dest_element_type)? {
+        if !InstanceChecker::can_store_in_array(value_to_set, of_dest)? {
             set_pending_array_store_exception(&format!(
                 "arraycopy: element type mismatch: can not cast one of the elements of {}[] to the type of the destination array, {}",
                 to_external(undecorate(&src_name[1..])),
-                to_external(dest_element_type),
+                to_external(undecorate(of_dest.element_type_name())),
             ))?;
             return Ok(());
         }

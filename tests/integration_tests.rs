@@ -282,6 +282,62 @@ Array.newInstance(int.class, 0): an array of 0
 }
 
 #[test]
+fn should_take_into_an_array_what_the_class_of_the_object_tells() {
+    // What an array takes as an element is asked of the class of the object, for each type of
+    // arrays: twenty types of arrays (of a class, of a class above it, of interfaces, of
+    // arrays) and objects of twenty-two kinds, a `+` for an object that is taken and a `-` for
+    // an `ArrayStoreException`. The answers are the same in each of five later rounds. Then
+    // which fault of a store comes first, arrays made by reflection, by a copy and by a clone,
+    // a list made an array, a copy of an array that stops at the element the target does not
+    // take, and four threads that store at once into arrays of types that are new to all of
+    // them. Output matches the reference JVM.
+    assert_success(
+        "samples.arrays.storebyclass.ArrayStoreByClassExample",
+        r#"Object[]: ++++++++++++++++++++++
+Shape[]: +++++--+---------+----
+Round[]: ++---------------+----
+Circle[]: ++---------------+----
+Ball[]: -+---------------+----
+Square[]: --++-------------+----
+Line[]: ----+------------+----
+Comparable[]: ----+-+-+++------+-+-+
+Serializable[]: ---+--+-+++++++--+-+++
+Cloneable[]: -----------++++--+----
+CharSequence[]: --------+--------+-+--
+Number[]: ---------++------+----
+Enum[]: ------+----------+----
+Record[]: -------+---------+----
+Runnable[]: ---------------+-+----
+Class[]: -----------------+--+-
+Object[][]: ------------+++--+----
+Shape[][]: -------------+---+----
+int[][]: -----------+-----+----
+Circle[][][]: --------------+--+----
+the same in each of 5 rounds: true
+a wrong class: ArrayStoreException: java.lang.String
+a wrong class at a wrong index: ArrayIndexOutOfBoundsException: Index 2 out of bounds for length 2
+a wrong class at an index below zero: ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 2
+a right class at a wrong index: ArrayIndexOutOfBoundsException: Index 5 out of bounds for length 2
+no array: NullPointerException
+null at a wrong index: ArrayIndexOutOfBoundsException: Index 2 out of bounds for length 2
+null: taken
+an array for a shape: ArrayStoreException: [Lsamples.arrays.storebyclass.ArrayStoreByClassExample$Shape;
+an array of ints for an array of objects: ArrayStoreException: [I
+what the array holds after these: [null, null]
+an array made by reflection: taken, ArrayStoreException: samples.arrays.storebyclass.ArrayStoreByClassExample$Square
+an array made by a copy: taken, ArrayStoreException: java.lang.Integer, CharSequence[]
+a clone of an array: taken, ArrayStoreException: samples.arrays.storebyclass.ArrayStoreByClassExample$Line
+a list to an array of strings: ArrayStoreException
+the list without its number: [x, y]
+a copy of objects into shapes: ArrayStoreException, after 3 elements
+a copy of the first two into rounds: Circle Ball
+a hundred copies: 100
+stores of four threads: 340 taken, 2300 refused
+"#,
+    );
+}
+
+#[test]
 fn should_throw_for_incompatible_array_store() {
     assert_success(
         "samples.arrays.store.ArrayStoreCheck",

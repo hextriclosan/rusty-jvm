@@ -466,6 +466,32 @@ impl Heap {
             .ok_or_else(|| Error::new_execution("error setting array value"))
     }
 
+    /// The type of the array `arrayref`: what all the arrays of its type have in common.
+    pub(crate) fn array_type(&self, arrayref: i32) -> Result<&'static ArrayType> {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) => Ok(array.array_type()),
+            _ => Err(Error::new_execution(&format!(
+                "error getting the type of an array by ref={arrayref}"
+            ))),
+        }
+    }
+
+    /// The type of the array `arrayref`, for an instruction that stores a reference at `index`
+    /// and has to ask the type first whether it takes the object. `None` inside if the array
+    /// has no such element.
+    pub(crate) fn array_type_for_element(
+        &self,
+        arrayref: i32,
+        index: i32,
+    ) -> Result<Option<&'static ArrayType>> {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) => Ok(array.has_element(index).then(|| array.array_type())),
+            _ => Err(Error::new_execution(&format!(
+                "error getting the type of an array by ref={arrayref}"
+            ))),
+        }
+    }
+
     pub(crate) fn get_array_len(&self, arrayref: i32) -> Result<i32> {
         self.objects
             .get(arrayref)
@@ -723,6 +749,34 @@ mod tests {
         assert!(heap.get_array_element(instance, 0).is_err());
         assert!(heap.set_array_element(instance, 0, 1).is_err());
         assert!(heap.get_array_element(longs + 100, 0).is_err());
+    }
+
+    #[test]
+    fn should_give_the_type_of_an_array_for_an_element_it_has() {
+        use crate::vm::heap::layout::testing::layout;
+        let heap = Heap::default();
+        let texts = heap.create_array("[Ljava/lang/String;", 2);
+        let of_texts = ArrayType::of("[Ljava/lang/String;");
+
+        assert!(std::ptr::eq(heap.array_type(texts).unwrap(), of_texts));
+        for index in [0, 1] {
+            let of_array = heap.array_type_for_element(texts, index).unwrap();
+            assert!(of_array.is_some_and(|of_array| std::ptr::eq(of_array, of_texts)));
+        }
+        // no such element: that is no error of the VM, and for an exception of Java to tell
+        for index in [2, -1, i32::MAX, i32::MIN] {
+            assert!(heap.array_type_for_element(texts, index).unwrap().is_none());
+        }
+        let empty = heap.create_array("[Ljava/lang/String;", 0);
+        assert!(heap.array_type_for_element(empty, 0).unwrap().is_none());
+        assert!(std::ptr::eq(heap.array_type(empty).unwrap(), of_texts));
+
+        // of null, of an object that is no array, of no object
+        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        for reference in [0, instance, texts + 100] {
+            assert!(heap.array_type(reference).is_err());
+            assert!(heap.array_type_for_element(reference, 0).is_err());
+        }
     }
 
     #[test]
