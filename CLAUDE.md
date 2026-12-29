@@ -42,6 +42,7 @@ cargo test --lib <filter>                      # unit tests of the VM
 cargo test -p jclassfile                       # tests of a sub-crate
 cargo nextest run <test_name>                  # one integration test
 cargo nextest run --release <test_name>        # the same on a release build, as CI runs it
+cargo test --lib --no-default-features jit::   # the VM without the just-in-time compiler
 cargo fmt --all                                # the tree is clean: keep it clean
 
 # one integration test with a collection at every safepoint poll
@@ -120,7 +121,9 @@ cd target/java_classes_for_tests
 ### CI
 
 - A pull request runs only the job `build-and-test`: the suite on Ubuntu, Windows and macOS
-  with JDK 25. It uses a release build that keeps debug assertions and overflow checks.
+  with JDK 25. It uses a release build that keeps debug assertions and overflow checks. On
+  Ubuntu it also builds the VM without the feature `jit`, and runs the tests of the compiler
+  on that build.
 - The other jobs run each night, and when someone starts the workflow by hand: JDK 26 and 27,
   s390x in an emulator, GC stress, performance, and coverage on an unoptimized build.
 - Do not start the whole workflow by habit: it takes hours of runners. For most changes the
@@ -204,6 +207,7 @@ and `HEAP`. The state of a thread is a `thread_local!` `JavaThread`.
 | Collector | `gc/`, `safepoint.rs` | A precise mark and sweep that does not move objects. Threads stop at safepoint polls, and each thread gives its own roots. |
 | Natives | `system_native/`, `jni/` | Built-in natives and library natives go through one `libffi` path. `jni/` is the function table of `JNIEnv`. A small C file reads `va_list`. |
 | Threads | `threads.rs`, `monitor.rs` | One OS thread for each Java thread. Monitors are in a table by reference. |
+| Compiler | `jit/` | The just-in-time compiler, which is in work and which `-Xjit` turns on: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` names Cranelift. |
 
 The sub-crates `jclassfile`, `jclassmodel`, `jdescriptor`, `jimage-rs` and `jniname` are in
 this workspace. The VM uses their published versions from crates.io, not these sources. A

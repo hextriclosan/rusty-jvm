@@ -1,10 +1,12 @@
-//! `-Xlog:jit`: a line on the standard output for each method the compiler has to do with.
+//! `-Xlog:jit`: a line on the standard output for the machine that the compiler generates
+//! code for, as the VM starts, and then one for each method the compiler has to do with.
 //!
 //! ```text
+//! [jit] compiles for aarch64-apple-darwin
 //! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: hot
 //! ```
 //!
-//! The method is named as a stack trace names it, with its descriptor after it: a class can
+//! A method is named as a stack trace names it, with its descriptor after it: a class can
 //! have more than one method of a name.
 
 use crate::vm::stack::stack_frame::FrameMethod;
@@ -23,6 +25,19 @@ pub(super) fn init(jvm_options: &[String]) {
 /// of what `-Xlog` takes on HotSpot is read, as for `-Xlog:gc`.
 fn asked_for(jvm_options: &[String]) -> bool {
     jvm_options.iter().any(|option| option == "-Xlog:jit")
+}
+
+/// Logs the machine that the compiler generates code for, as Cranelift names it.
+pub(super) fn machine(machine: &str) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    // a standard output that is gone is no reason to end the program
+    let _ = writeln!(std::io::stdout(), "{}", machine_line(machine));
+}
+
+fn machine_line(machine: &str) -> String {
+    format!("[jit] compiles for {machine}")
 }
 
 /// Logs that `method` is hot: its count got to the threshold.
@@ -81,6 +96,18 @@ mod tests {
             "[jit] java.lang.String.<init>([BB)V: hot"
         );
         assert_eq!(hot_line("Sum", "sum:(I)J"), "[jit] Sum.sum(I)J: hot");
+    }
+
+    #[test]
+    fn should_tell_the_machine_that_code_is_generated_for() {
+        assert_eq!(
+            machine_line("aarch64-apple-darwin"),
+            "[jit] compiles for aarch64-apple-darwin"
+        );
+        assert_eq!(
+            machine_line("s390x-unknown-linux-gnu"),
+            "[jit] compiles for s390x-unknown-linux-gnu"
+        );
     }
 
     #[test]

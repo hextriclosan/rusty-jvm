@@ -27,8 +27,25 @@ fn run_with_log(args: &[&str]) -> (Vec<String>, Vec<String>) {
     (logged, written)
 }
 
+/// What a VM tells on its standard error when it is asked for a compiler that its build does
+/// not have.
+#[cfg(not(feature = "jit"))]
+const NO_COMPILER: &str =
+    "rusty-jvm warning: -Xjit: this build has no just-in-time compiler. The program is interpreted.\n";
+
+/// The lines of `logged` about methods: all but the one about the machine, which is the first
+/// if the compiler is on.
+#[cfg(feature = "jit")]
+fn of_methods(logged: &[String]) -> &[String] {
+    match logged.first() {
+        Some(first) if first.starts_with("compiles for ") => &logged[1..],
+        _ => logged,
+    }
+}
+
 /// The methods of `HotMethodsExample` that `logged` names as hot, by their names and
 /// descriptors, in the order of the alphabet. A method named twice is there twice.
+#[cfg(feature = "jit")]
 fn hot_methods_of_the_example(logged: &[String]) -> Vec<String> {
     let mut methods: Vec<String> = logged
         .iter()
@@ -51,6 +68,67 @@ fn compiler_is_on_for_every_test() -> bool {
 }
 
 #[test]
+#[cfg(feature = "jit")]
+fn should_tell_the_machine_that_it_generates_code_for() {
+    // With -Xjit the VM makes its code generator ready and has it try itself: it generates a
+    // small function and runs it. -Xlog:jit then tells, before anything else, the machine that
+    // the code is for, as Cranelift names it: the one that the VM was built for.
+    let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
+    assert_eq!(written, HOT_METHODS_OUTPUT);
+    let machine = logged
+        .first()
+        .and_then(|line| line.strip_prefix("compiles for "))
+        .unwrap_or_else(|| panic!("no line of the machine first: {logged:?}"));
+    assert!(
+        machine.starts_with(std::env::consts::ARCH),
+        "{machine} on {}",
+        std::env::consts::ARCH
+    );
+    // and tells it once
+    let machines = logged
+        .iter()
+        .filter(|line| line.starts_with("compiles for "))
+        .count();
+    assert_eq!(machines, 1, "{logged:?}");
+}
+
+#[test]
+#[cfg(not(feature = "jit"))]
+fn should_run_the_program_interpreted_in_a_build_without_the_compiler() {
+    // A build without the feature `jit` has no compiler. Asked for one, the VM tells so on its
+    // standard error, counts nothing and logs nothing, and runs the program.
+    let output = format!("{}\n", HOT_METHODS_OUTPUT.join("\n"));
+    for jvm_options in [
+        &["-Xjit", "-Xlog:jit"][..],
+        &["-Xjit"],
+        &["-Xjit", "-Xcomp", "-XX:CompileThreshold=2", "-Xlog:jit"],
+    ] {
+        utils::assert_with_all_args(
+            jvm_options,
+            HOT_METHODS_EXAMPLE,
+            &[],
+            &output,
+            NO_COMPILER,
+            utils::ExecutionResult::Success,
+            0,
+            HashMap::default(),
+        );
+    }
+    // and says nothing when it is not asked for one
+    utils::assert_with_all_args(
+        &["-Xint", "-Xlog:jit"],
+        HOT_METHODS_EXAMPLE,
+        &[],
+        &output,
+        "",
+        utils::ExecutionResult::Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
     // With -Xjit the VM counts the calls of a method and the rounds of its loops, and
     // -Xlog:jit names a method when its count gets to the threshold of 1,000. One method of
@@ -70,15 +148,16 @@ fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
         ]
     );
 
-    let mut named = logged.clone();
+    let of_methods = of_methods(&logged);
+    let mut named = of_methods.to_vec();
     named.sort();
     named.dedup();
     assert_eq!(
         named.len(),
-        logged.len(),
+        of_methods.len(),
         "a method is named twice: {logged:?}"
     );
-    for line in &logged {
+    for line in of_methods {
         assert!(
             line.ends_with(": hot"),
             "not a line of a hot method: {line}"
@@ -95,6 +174,7 @@ fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
 #[case::one_more_than_the_calls(1_501, &["main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
 #[case::the_rounds_and_the_one_call(5_001, &["withALongLoop(I)J"])]
 #[case::one_more_than_the_rounds_and_the_one_call(5_002, &[])]
+#[cfg(feature = "jit")]
 fn should_count_each_call_and_each_loop_round_up_to_the_threshold_of_the_option(
     #[case] threshold: u32,
     #[case] hot: &[&str],
@@ -110,6 +190,7 @@ fn should_count_each_call_and_each_loop_round_up_to_the_threshold_of_the_option(
 }
 
 #[test]
+#[cfg(feature = "jit")]
 fn should_make_every_method_hot_at_its_first_call_when_asked() {
     // -Xcomp makes a method hot before it has run, whatever the threshold says: the five
     // methods of the fixture are named, each once, the one that is called ten times as well.
@@ -156,6 +237,7 @@ fn should_log_nothing_while_the_compiler_is_off(#[case] jvm_options: &[&str]) {
 }
 
 #[test]
+#[cfg(feature = "jit")]
 fn should_write_no_log_that_nobody_asked_for() {
     // -Xjit alone counts, and writes nothing of it.
     let (logged, written) = run_with_log(&["-Xjit", HOT_METHODS_EXAMPLE]);

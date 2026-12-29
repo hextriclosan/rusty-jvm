@@ -2,7 +2,7 @@
 name = "rusty-jvm"
 version = "0.7.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.98"
 description = "A Java Virtual Machine (JVM) implemented from scratch in Rust — interprets Java bytecode with no dependency on existing JVMs."
 documentation = "https://docs.rs/rusty-jvm"
 homepage = "https://github.com/hextriclosan/rusty-jvm"
@@ -52,6 +52,24 @@ lru = "0.19.0"
 jni-sys = "0.4.1"
 whoami = "2.1.2"
 cesu8 = "1.1.0"
+# the just-in-time compiler: only with the feature `jit`
+cranelift-codegen = { version = "0.139.1", optional = true }
+cranelift-frontend = { version = "0.139.1", optional = true }
+cranelift-jit = { version = "0.139.1", optional = true }
+cranelift-module = { version = "0.139.1", optional = true }
+cranelift-native = { version = "0.139.1", optional = true }
+
+[features]
+default = ["jit"]
+# The just-in-time compiler, which `-Xjit` turns on. A build without it has no code of the
+# compiler and none of its crates: `-Xjit` then tells so, and the program is interpreted.
+jit = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-jit",
+    "dep:cranelift-module",
+    "dep:cranelift-native",
+]
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3.9", features = ["winbase", "processenv", "minwindef", "fileapi", "winnt", "minwinbase", "securitybaseapi", "processthreadsapi", "sysinfoapi", "winerror", "handleapi", "errhandlingapi", "ntdef", "winnls", "consoleapi", "stringapiset", "netioapi", "ifdef", "ipifcons", "nldef", "ws2def", "ws2ipdef", "inaddr", "in6addr", "shlobj", "knownfolders", "combaseapi"] }

@@ -117,6 +117,13 @@ jobs:
       - name: Run tests
         run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release
 
+      - name: Test a build without the compiler
+        # The just-in-time compiler is a feature of the crate. A build without it has to
+        # compile, which tells that the rest of the VM gets to the compiler by its door alone
+        # (docs/jit.md), and has to run a program that asks for the compiler.
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo nextest run --locked --no-fail-fast --jobs 16 --release --no-default-features -E 'binary(integration_tests_jit) | test(/jit::/)'
+
   test-on-newer-jdks:
     needs:
       - should-run

@@ -1,9 +1,15 @@
 //! The just-in-time compiler, and the door to it: the functions here are the only ones of this
 //! folder that the rest of the VM calls. `docs/jit.md` tells the design and the plan.
 //!
-//! Nothing is compiled yet. With `-Xjit` the VM counts the calls and the loop rounds of each
-//! method, and a method whose count gets to the threshold is hot: `-Xlog:jit` names it.
+//! Nothing of a program is compiled yet. With `-Xjit` the VM makes its code generator ready
+//! and has it try itself, and then counts the calls and the loop rounds of each method: a
+//! method whose count gets to the threshold is hot, and `-Xlog:jit` names it.
+//!
+//! The compiler is a feature of the crate, `jit`, which is on by default. This is the one file
+//! that asks whether it is on: a build without it has the same door, and nothing behind it.
 
+#[cfg(feature = "jit")]
+mod code;
 mod log;
 mod policy;
 
@@ -16,10 +22,51 @@ use crate::vm::stack::stack_frame::FrameMethod;
 /// `-Xlog:jit` among `jvm_options`, those after `-X`, and `-XX:CompileThreshold` among
 /// `advanced_jvm_options`, those after `-XX:`. Fails for a threshold that is no number, or
 /// one that is out of range.
+///
+/// If the options turn the compiler on, its code generator is made ready and tries itself.
+/// A VM that has no generator, or a machine that does not run what it generates, is no reason
+/// not to run the program: the VM tells so on the standard error, and interprets.
 pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> Result<()> {
     policy::init(jvm_options, advanced_jvm_options)?;
     log::init(jvm_options);
+    if policy::on() {
+        match start() {
+            Ok(machine) => log::machine(machine),
+            Err(reason) => {
+                policy::turn_off();
+                eprintln!("rusty-jvm warning: -Xjit: {reason}. The program is interpreted.");
+            }
+        }
+    }
     Ok(())
+}
+
+/// Makes the code generator of this run of the VM ready, and has it try itself: it generates
+/// a small function and runs it. Returns the machine that it generates code for, or the reason
+/// that the VM has no compiler to turn on.
+#[cfg(feature = "jit")]
+fn start() -> std::result::Result<&'static str, String> {
+    use code::Generator;
+    use std::sync::OnceLock;
+
+    /// The code generator, for as long as the VM runs: the code it makes is never freed.
+    static GENERATOR: OnceLock<Generator> = OnceLock::new();
+
+    if let Some(generator) = GENERATOR.get() {
+        return Ok(generator.machine());
+    }
+    let generator = Generator::for_this_machine()
+        .map_err(|reason| format!("there is no code generator for this machine ({reason})"))?;
+    generator
+        .tries_itself()
+        .map_err(|reason| format!("this machine does not run generated code ({reason})"))?;
+    Ok(GENERATOR.get_or_init(|| generator).machine())
+}
+
+/// A build without the feature `jit` has no compiler to turn on.
+#[cfg(not(feature = "jit"))]
+fn start() -> std::result::Result<&'static str, String> {
+    Err("this build has no just-in-time compiler".to_string())
 }
 
 /// Counts a call of `method`: a frame of it starts. Without `-Xjit` it counts nothing, and
@@ -58,6 +105,28 @@ mod tests {
             Arc::new(ExceptionTable::new(Vec::new())),
         )
         .kept()
+    }
+
+    #[test]
+    #[cfg(feature = "jit")]
+    fn should_have_a_code_generator_that_tried_itself_for_this_machine() {
+        let machine = super::start().unwrap();
+        assert!(
+            machine.starts_with(std::env::consts::ARCH),
+            "{machine} on {}",
+            std::env::consts::ARCH
+        );
+        // and the same one the next time it is asked for
+        assert_eq!(super::start().unwrap(), machine);
+    }
+
+    #[test]
+    #[cfg(not(feature = "jit"))]
+    fn should_have_no_compiler_to_turn_on_in_a_build_without_the_feature() {
+        assert_eq!(
+            super::start().unwrap_err(),
+            "this build has no just-in-time compiler"
+        );
     }
 
     #[test]

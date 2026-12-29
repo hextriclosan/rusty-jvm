@@ -113,7 +113,7 @@ To run the Java code, you must have **JDK 25 or newer** installed on your machin
 Ensure the following are set up:
 
 - A machine running **Windows**, **MacOS**, or **Linux**
-- **Rust** installed
+- **Rust** 1.98 or newer installed
 - **JDK 25 or newer** installed with the `JAVA_HOME` environment variable set
 
 ### Installation
@@ -121,6 +121,12 @@ Ensure the following are set up:
 Install the latest release from [crates.io][crate-link]:
 ```sh
 cargo install rusty-jvm
+```
+
+The just-in-time compiler, which is in work, is a feature of the crate that is on by default.
+A build without it has none of the crates of its code generator:
+```sh
+cargo install rusty-jvm --no-default-features
 ```
 
 ### Example Program: Count Fruits
@@ -175,11 +181,11 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xms<size>` | Size the heap starts with |
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
-| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles nothing yet |
+| `-Xjit` | Turn the just-in-time compiler on. It is in work: it makes its code generator ready, counts the calls and the loop rounds of each method, and compiles nothing of a program yet |
 | `-Xint` | Turn the just-in-time compiler off, which it is by default |
 | `-Xcomp` | With `-Xjit`: take every method as hot at its first call |
 | `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 1,000 by default |
-| `-Xlog:jit` | With `-Xjit`: log every method that gets hot |
+| `-Xlog:jit` | With `-Xjit`: log the machine that code is generated for, and every method that gets hot |
 | `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |
 | `-da`, `-da:<package>...`, `-da:<class>`, `-disableassertions` | Disable assertions, optionally for a package or class only |
