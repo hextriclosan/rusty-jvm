@@ -698,11 +698,13 @@ A test program of 90 lines, on the laptop (macOS, Apple silicon), with `cranelif
 | Which Rust does it need? | 1.98. `Cargo.toml` says 1.80 today, and CI builds with the stable toolchain. |
 | Has it the backends? | **Yes**: the features `x86`, `arm64`, `s390x` and `riscv64`. |
 
-What was not tried, and what 0.5 tries on CI:
+What 0.5 tried on CI, with the code generator in the VM:
 
-- Windows, and Linux on x86-64.
-- s390x under QEMU, as the big-endian job of CI runs.
-- One thread that compiles while others run code that was compiled before.
+| Question | Answer |
+|---|---|
+| Does generated code run on Windows, and on Linux on x86-64? | **Yes.** The VM generates its small function and runs it there, in the unit tests and when a program turns the compiler on, with JDK 25, 26 and 27. |
+| Does it run on s390x under QEMU, as the big-endian job of CI runs? | **Yes.** The image of that job has to have the Rust that Cranelift needs, and says so (`RUST_AT_LEAST` in its Dockerfile). |
+| Can one thread compile while others run code that was compiled before? | **Yes.** A unit test has two threads generate functions while three run one that was generated before. It passes on every machine of CI, the emulated one among them. |
 
 ---
 
@@ -1106,8 +1108,8 @@ flowchart TD
 
 | Risk or question | How we find out | If it goes wrong |
 |---|---|---|
-| Cranelift on Windows, on Linux, on s390x under QEMU | 0.5, on CI | the feature is off on that platform, and the VM interprets there |
-| One thread compiles while others run code | 0.5 | compiling with the world stopped, as a collection runs |
+| Cranelift on Windows, on Linux, on s390x under QEMU | **answered by 0.5**: it generates code that runs on each of them (§9.2) | the feature is off on that platform, and the VM interprets there |
+| One thread compiles while others run code | **answered by 0.5**: it does, on each of them (§9.2) | compiling with the world stopped, as a collection runs |
 | The interpreter gets slower by its part of the compiler: the count, the question before an instruction | the interpreted column of the performance tests, before and after 0.3, 0.4 and 1.2 | both go behind one test of whether the compiler is on |
 | The handlers are most of the time after phase 1 | the performance tests of 1.9 | that is expected: phases 2 and 3 are for it, and 0.2 before them |
 | A write-back is missing | the runs with GC stress, from phase 4 | |
