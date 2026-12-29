@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! [jit] compiles for aarch64-apple-darwin
-//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in, 0 in machine code, 0 by a function, 16 by the handler, 212 bytes, 0.3 ms
+//! [jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in, 11 in machine code, 0 by a function, 8 by the handler, 852 bytes, 0.3 ms
 //! [jit] samples.jit.OldCode.subroutine()V: not compiled: a subroutine at 12
 //! ```
 //!
@@ -42,15 +42,27 @@ fn machine_line(machine: &str) -> String {
     format!("[jit] compiles for {machine}")
 }
 
+/// What the compiler made of a method: how many of its instructions are done each way, and
+/// how many bytes of machine code the method is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Made {
+    /// Instructions that are machine code, and call nothing.
+    pub(super) in_machine_code: usize,
+    /// Instructions that call a small function of the VM, with what the interpreter found.
+    pub(super) by_a_function: usize,
+    /// Instructions that the handler of the interpreter does.
+    pub(super) by_the_handler: usize,
+    /// The bytes of machine code of the method.
+    pub(super) bytes: usize,
+}
+
 /// Logs what became of `method`, which was compiled: how many blocks its code is cut into, how
-/// many ways in it has, how its instructions are done, how many bytes of machine code it is,
-/// and how long it took to compile.
+/// many ways in it has, what the compiler made of it, and how long it took to compile.
 pub(super) fn compiled(
     method: &FrameMethod,
     blocks: usize,
     ways_in: usize,
-    by_the_handler: usize,
-    bytes: usize,
+    made: Made,
     took: Duration,
 ) {
     if !ENABLED.load(Ordering::Relaxed) {
@@ -65,8 +77,7 @@ pub(super) fn compiled(
             method.method_name(),
             blocks,
             ways_in,
-            by_the_handler,
-            bytes,
+            made,
             took
         )
     );
@@ -89,16 +100,19 @@ fn compiled_line(
     method_name: &str,
     blocks: usize,
     ways_in: usize,
-    by_the_handler: usize,
-    bytes: usize,
+    made: Made,
     took: Duration,
 ) -> String {
     format!(
-        "[jit] {}: {blocks} {}, {ways_in} {} in, 0 in machine code, 0 by a function, \
-         {by_the_handler} by the handler, {bytes} bytes, {:.1} ms",
+        "[jit] {}: {blocks} {}, {ways_in} {} in, {} in machine code, {} by a function, \
+         {} by the handler, {} bytes, {:.1} ms",
         name_of(class_name, method_name),
         if blocks == 1 { "block" } else { "blocks" },
         if ways_in == 1 { "way" } else { "ways" },
+        made.in_machine_code,
+        made.by_a_function,
+        made.by_the_handler,
+        made.bytes,
         took.as_secs_f64() * 1000.0,
     )
 }
@@ -140,31 +154,41 @@ mod tests {
 
     #[test]
     fn should_tell_what_became_of_a_method_that_was_compiled() {
+        let made = Made {
+            in_machine_code: 14,
+            by_a_function: 0,
+            by_the_handler: 2,
+            bytes: 212,
+        };
         assert_eq!(
             compiled_line(
                 "samples/jit/HotMethodsExample",
                 "withALongLoop:(I)J",
                 4,
                 2,
-                16,
-                212,
+                made,
                 Duration::from_micros(340)
             ),
             "[jit] samples.jit.HotMethodsExample.withALongLoop(I)J: 4 blocks, 2 ways in, \
-             0 in machine code, 0 by a function, 16 by the handler, 212 bytes, 0.3 ms"
+             14 in machine code, 0 by a function, 2 by the handler, 212 bytes, 0.3 ms"
         );
+        let made = Made {
+            in_machine_code: 0,
+            by_a_function: 3,
+            by_the_handler: 7,
+            bytes: 96,
+        };
         assert_eq!(
             compiled_line(
                 "java/lang/String",
                 "<init>:([BB)V",
                 1,
                 1,
-                7,
-                96,
+                made,
                 Duration::from_millis(12)
             ),
             "[jit] java.lang.String.<init>([BB)V: 1 block, 1 way in, 0 in machine code, \
-             0 by a function, 7 by the handler, 96 bytes, 12.0 ms"
+             3 by a function, 7 by the handler, 96 bytes, 12.0 ms"
         );
     }
 

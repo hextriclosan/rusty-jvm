@@ -7,7 +7,10 @@
 //! the tests with the feature `jit`.
 
 use super::blocks::{Blocks, Constants};
-use super::runtime::{enter, Compiled, ENTERED};
+use super::frame::Slots;
+use super::log::Made;
+use super::runtime::{enter, step_up_to, Compiled, ENTERED, STOPS_AT};
+use crate::vm::execution_engine::bytecode::Instructions;
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::heap::HEAP;
@@ -29,7 +32,7 @@ struct EachCallGivesAnInt;
 
 impl Constants for EachCallGivesAnInt {
     fn field_slots(&self, _: u16) -> Option<usize> {
-        None
+        Some(1)
     }
 
     fn call_slots(&self, _: u16) -> Option<(usize, usize)> {
@@ -41,16 +44,15 @@ impl Constants for EachCallGivesAnInt {
     }
 }
 
-const LOCALS: usize = 4;
-const STACK: usize = 4;
+/// How many locals a method of these tests has.
+pub(super) const LOCALS: usize = 8;
+/// How many slots of operand stack a method of these tests has room for.
+pub(super) const STACK: usize = 8;
 
-/// A method of the code `bytecode` with the handlers `handlers`, compiled.
-fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
-    let starts: Vec<usize> = handlers
-        .iter()
-        .map(|handler| handler.handler_pc() as usize)
-        .collect();
-    let method = FrameMethod::new(
+/// A method of the code `bytecode` with the handlers `handlers`, with [`LOCALS`] locals and
+/// room for [`STACK`] slots on its operand stack. It has no code yet.
+fn method_of(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
+    FrameMethod::new(
         Arc::new("test:()V".to_string()),
         Arc::new("Test".to_string()),
         LOCALS,
@@ -59,12 +61,84 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
         Arc::new(BTreeMap::new()),
         Arc::new(ExceptionTable::new(handlers)),
     )
-    .kept();
-    let blocks = Blocks::of(bytecode, &starts, STACK, &EachCallGivesAnInt).unwrap();
+    .kept()
+}
+
+/// The blocks of `method`.
+fn blocks_of(method: &FrameMethod) -> Blocks {
+    let handlers: Vec<usize> = method
+        .exception_table()
+        .records()
+        .iter()
+        .map(|record| record.handler_pc() as usize)
+        .collect();
+    Blocks::of(method.code(), &handlers, STACK, &EachCallGivesAnInt).unwrap()
+}
+
+/// A method of the code `bytecode` with the handlers `handlers`, compiled.
+fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
+    let method = method_of(bytecode, handlers);
+    let blocks = blocks_of(method);
     let generator = super::generator().unwrap();
-    let translated = super::translate::translate(generator, bytecode, &blocks).unwrap();
+    let translated =
+        super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS)).unwrap();
     method.jit().keep(Compiled::new(translated.entry, blocks));
     method
+}
+
+/// What the compiler makes of a method of the code `bytecode`: how many of its instructions
+/// are done each way. The method is not run.
+pub(super) fn made_of(bytecode: &[u8]) -> Made {
+    let blocks = blocks_of(method_of(bytecode, Vec::new()));
+    let generator = super::generator().unwrap();
+    super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS))
+        .unwrap()
+        .made
+}
+
+/// A frame as a test compares it with another: where it is, its locals, and what is on its
+/// operand stack, each slot with its tag.
+pub(super) type Frame = (usize, Vec<Slot>, Vec<Slot>);
+
+/// Runs the instructions of `bytecode` but the last both ways, and returns the frame after
+/// them, with what the compiler made of the method.
+///
+/// `bytecode` is straight code: the instructions that the test is about, and a last one that
+/// is not run, a return. A frame of it, as `set_up` leaves its locals, is run by the
+/// interpreter, one instruction at a time. Another one is entered as compiled code, which is
+/// stopped before the last instruction with the frame written back. The two frames have to
+/// be the same: the pc, the values, and their tags.
+pub(super) fn run_both_ways(bytecode: &[u8], set_up: impl Fn(&mut StackFrame)) -> (Frame, Made) {
+    let instructions = Instructions::of(bytecode).expect("the code of a test can be followed");
+    let last = *instructions.starts().last().expect("a test has code");
+    let method = method_of(bytecode, Vec::new());
+    let blocks = blocks_of(method);
+    let generator = super::generator().unwrap();
+    let slots = Slots::new(LOCALS);
+    let translated =
+        super::translate::translate_to_call(generator, bytecode, &blocks, slots, step_up_to)
+            .unwrap();
+    let made = translated.made;
+    method.jit().keep(Compiled::new(translated.entry, blocks));
+    let frame = || {
+        let mut frame = StackFrame::new(method);
+        set_up(&mut frame);
+        frame
+    };
+
+    let mut by_the_interpreter = StackFrames::new(vec![frame()]);
+    interpreted(&mut by_the_interpreter, instructions.starts().len() - 1).unwrap();
+    let mut by_the_code = StackFrames::new(vec![frame()]);
+    STOPS_AT.with(|stops_at| stops_at.set(Some(last as u64)));
+    let ended = entered_once(&mut by_the_code);
+    STOPS_AT.with(|stops_at| stops_at.set(None));
+    ended.unwrap();
+
+    let (by_the_interpreter, by_the_code) = (state(&by_the_interpreter), state(&by_the_code));
+    assert_eq!(by_the_code, by_the_interpreter, "{bytecode:?}");
+    let [frame] = <[Frame; 1]>::try_from(by_the_code).expect("the one frame of the test");
+    assert_eq!(frame.0, last);
+    (frame, made)
 }
 
 /// A handler for every exception that the instructions from `start_pc` to `end_pc` throw.
@@ -80,7 +154,7 @@ fn thrown() -> i32 {
 
 /// What tells one state of the frames of a run from another: of each frame, where it is,
 /// its locals and its operand stack, each slot with its tag.
-fn state(frames: &StackFrames) -> Vec<(usize, Vec<Slot>, Vec<Slot>)> {
+fn state(frames: &StackFrames) -> Vec<Frame> {
     frames
         .iter()
         .map(|frame| {
@@ -132,7 +206,7 @@ fn entered_once(frames: &mut StackFrames) -> Ended {
     let frame = frames.last().unwrap();
     let compiled = frame.method().jit().compiled().unwrap();
     let block = compiled
-        .way_in_at(frame.pc())
+        .way_in_at(frame.pc(), frame.operand_stack_depth())
         .unwrap_or_else(|| panic!("no way in at {}", frame.pc()));
     let in_flight = JavaThread::in_flight();
     let (mut last_value, mut span) = (vec![], None);
@@ -187,10 +261,12 @@ fn should_enter_a_method_at_the_head_of_its_loop() {
     let method = compiled_method(&SUM_DOWN, Vec::new());
     let compiled = method.jit().compiled().unwrap();
     // the start and the head of the loop, and nowhere else
-    assert_eq!(compiled.way_in_at(0), Some(0));
-    assert_eq!(compiled.way_in_at(2), Some(1));
+    assert_eq!(compiled.way_in_at(0, 0), Some(0));
+    assert_eq!(compiled.way_in_at(2, 0), Some(1));
+    // and with the operand stack as deep as the code has it there, and no other
+    assert_eq!(compiled.way_in_at(2, 1), None);
     for pc in [1, 3, 6, 10, 13, 16, 17, 18] {
-        assert_eq!(compiled.way_in_at(pc), None, "{pc}");
+        assert_eq!(compiled.way_in_at(pc, 0), None, "{pc}");
     }
 
     // Three rounds by the interpreter: the frame is at the head of the loop again, by its
@@ -219,7 +295,8 @@ fn should_leave_when_the_method_returns_with_the_frame_of_the_caller_on_top() {
     //  0 iconst_5, 1 invokestatic #1, 4 iadd, ireturn
     let code = [ICONST_5, INVOKESTATIC, 0, 1, IADD, IRETURN];
     let caller = compiled_method(&code, Vec::new());
-    assert!(caller.jit().compiled().unwrap().way_in_at(4).is_some());
+    // after the call, with the value on the stack and the one that the call returns
+    assert!(caller.jit().compiled().unwrap().way_in_at(4, 2).is_some());
     let frames = || {
         let mut below = StackFrame::new(caller);
         below.push(5i32).unwrap();
@@ -277,7 +354,7 @@ fn should_go_on_at_a_handler_of_the_frame_that_catches_what_an_instruction_throw
     let (_, locals, operand_stack) = &state(&one)[0];
     assert_eq!(operand_stack.as_slice(), [Slot::Ref(exception)]);
     assert_eq!(locals[0], Slot::Ref(exception));
-    assert!(method.jit().compiled().unwrap().way_in_at(4).is_some());
+    assert!(method.jit().compiled().unwrap().way_in_at(4, 1).is_some());
     assert_eq!(entered_once(&mut one), Ok(vec![2]));
 }
 

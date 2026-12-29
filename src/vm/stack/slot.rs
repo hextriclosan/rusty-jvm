@@ -22,12 +22,24 @@ use std::fmt::{Debug, Display, Formatter};
 #[repr(C, u32)]
 pub(crate) enum Slot {
     /// Non-reference bits: an `int`, a `float`'s bit pattern, or half of a `long`/`double`.
-    Value(i32) = 0,
+    Value(i32) = Slot::TAG_OF_A_VALUE,
     /// A heap reference (`0` for `null`), and so a root for a collector.
-    Ref(i32) = 1,
+    Ref(i32) = Slot::TAG_OF_A_REFERENCE,
 }
 
 impl Slot {
+    /// How many bytes a slot takes: the layout that `#[repr(C, u32)]` gives it, as generated
+    /// code goes by it.
+    pub(crate) const BYTES: usize = 8;
+    /// Where the tag of a slot is, from where the slot starts.
+    pub(crate) const TAG_AT: usize = 0;
+    /// Where the value of a slot is, from where the slot starts.
+    pub(crate) const VALUE_AT: usize = 4;
+    /// The tag of a slot whose bits are no reference.
+    pub(crate) const TAG_OF_A_VALUE: u32 = 0;
+    /// The tag of a slot that holds a reference.
+    pub(crate) const TAG_OF_A_REFERENCE: u32 = 1;
+
     /// The raw 32 bits, whatever they mean.
     pub(crate) fn value(&self) -> i32 {
         match self {
@@ -65,8 +77,10 @@ mod tests {
     #[test]
     fn should_have_the_layout_that_generated_code_goes_by() {
         // the tag in the first word and the value in the second, whatever the slot holds
-        assert_eq!(size_of::<Slot>(), 8);
+        assert_eq!(size_of::<Slot>(), Slot::BYTES);
         assert_eq!(align_of::<Slot>(), 4);
+        assert_eq!((Slot::TAG_AT, Slot::VALUE_AT), (0, 4));
+        assert_eq!((Slot::TAG_OF_A_VALUE, Slot::TAG_OF_A_REFERENCE), (0, 1));
         let words = |slot: Slot| -> [u32; 2] {
             // SAFETY: a slot is two words of 32 bits, both of them written, by its layout.
             unsafe { std::mem::transmute::<Slot, [u32; 2]>(slot) }
