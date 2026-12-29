@@ -168,6 +168,12 @@ impl JavaInstance {
         self.layout.has_class(class_name)
     }
 
+    /// The name of the class of the instance that is `depth` classes below `java.lang.Object`
+    /// ([`Layout::class_at`]).
+    pub(crate) fn class_at(&self, depth: usize) -> Option<&'static str> {
+        self.layout.class_at(depth)
+    }
+
     /// The word of the field `field_name` that the class `class_name` declares itself; `None`
     /// if the instance has no such field.
     pub(crate) fn field_word(&self, class_name: &str, field_name: &str) -> Option<usize> {

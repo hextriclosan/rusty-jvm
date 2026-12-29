@@ -15,6 +15,7 @@ use crate::vm::error::Result;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::stack::stack_value::StackValueKind;
 use tracing::warn;
 
@@ -27,6 +28,41 @@ pub(crate) fn set_pending_null_pointer_exception() -> Result<()> {
 pub(crate) fn set_pending_null_pointer_exception_with_message(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/lang/NullPointerException", message)
 }
+
+/// Sets a pending `NullPointerException` with no message at all, for code of the VM that
+/// stands for Java code of the JDK and has no frame of its own: a call through a method
+/// handle, an access through a var handle.
+///
+/// The newest frame of such an exception is that of the caller, at the instruction that
+/// called the handle. For an exception with no message the JDK asks the VM what was null at
+/// that instruction (JEP 358), and the answer would be about the handle, which was there. On
+/// the reference JVM the exception is made by Java code of the JDK, and has no such message.
+/// So the exception is told that its message was looked for, and that there is none.
+pub(crate) fn set_pending_null_pointer_exception_of_no_instruction() -> Result<()> {
+    if let Some(pending_ref) = JavaThread::get_pending_exception() {
+        warn!(
+            "Dropping a NullPointerException: an exception (ref={pending_ref}) is already pending"
+        );
+        return Ok(());
+    }
+
+    let throwable_ref =
+        Executor::invoke_args_constructor(NULL_POINTER_EXCEPTION, "<init>:()V", &[], None)?;
+    EXTENDED_MESSAGE_STATE.set_int(throwable_ref, MESSAGE_LOOKED_FOR)?;
+
+    if let Err(e) = JavaThread::try_set_pending_exception(throwable_ref) {
+        warn!("Dropping a NullPointerException: {e}");
+    }
+    Ok(())
+}
+
+const NULL_POINTER_EXCEPTION: &str = "java/lang/NullPointerException";
+/// Where a `NullPointerException` keeps how far the look for its message came.
+static EXTENDED_MESSAGE_STATE: KnownField =
+    KnownField::new(NULL_POINTER_EXCEPTION, "extendedMessageState");
+/// The state of a `NullPointerException` whose message was looked for: what is in its
+/// `extendedMessage` then is its message, and null is none.
+const MESSAGE_LOOKED_FOR: i32 = 2;
 
 /// Sets a pending `InternalError` (no message).
 pub(crate) fn set_pending_internal_error() -> Result<()> {

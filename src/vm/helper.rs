@@ -126,43 +126,30 @@ pub fn receiver_only_chunks(has_this: bool) -> Vec<bool> {
 /// The fallback also catches a descriptor that does not fit the arguments, though the provenance
 /// check is what makes this sound — a placeholder whose chunk count happens to match would
 /// otherwise be accepted, and its `Object` parameters would tag primitives as references.
-pub fn polymorphic_arg_slots(
-    call_site_references: Option<&[bool]>,
+///
+/// The slots are given one by one, for whoever holds them to put where it holds them: nothing
+/// is made for them on the way.
+pub fn polymorphic_arg_slots<'a>(
+    call_site_references: Option<&'a [bool]>,
     has_this: bool,
-    fallback_chunks: &[bool],
-    method_args: &[i32],
-) -> Vec<Slot> {
+    fallback_chunks: &'a [bool],
+    method_args: &'a [i32],
+) -> impl Iterator<Item = Slot> + 'a {
     let receiver = usize::from(has_this);
-    let from_call_site = call_site_references
-        .filter(|references| references.len() + receiver == method_args.len())
-        .map(|references| {
-            // the receiver is a reference whatever the descriptor says of the arguments
-            let of_all = [true]
-                .into_iter()
-                .take(receiver)
-                .chain(references.iter().copied());
-            let slot = |(&value, is_ref)| {
-                if is_ref {
-                    Slot::Ref(value)
-                } else {
-                    Slot::Value(value)
-                }
-            };
-            method_args.iter().zip(of_all).map(slot).collect()
-        });
+    let of_call_site =
+        call_site_references.filter(|references| references.len() + receiver == method_args.len());
 
-    from_call_site.unwrap_or_else(|| {
-        method_args
-            .iter()
-            .enumerate()
-            .map(|(index, &value)| {
-                if fallback_chunks.get(index) == Some(&true) {
-                    Slot::Ref(value)
-                } else {
-                    Slot::Value(value)
-                }
-            })
-            .collect()
+    method_args.iter().enumerate().map(move |(index, &value)| {
+        let is_ref = match of_call_site {
+            // the receiver is a reference whatever the descriptor says of the arguments
+            Some(references) => index < receiver || references[index - receiver],
+            None => fallback_chunks.get(index) == Some(&true),
+        };
+        if is_ref {
+            Slot::Ref(value)
+        } else {
+            Slot::Value(value)
+        }
     })
 }
 
@@ -363,13 +350,13 @@ mod tests {
     fn should_classify_polymorphic_arguments_from_the_call_site() {
         let call_site = of_call_site("(Ljava/lang/Object;I)Ljava/lang/Object;");
         assert_eq!(
-            polymorphic_arg_slots(Some(&call_site), true, RECEIVER_ONLY, &[4, 9, 2]),
+            slots_of(Some(&call_site), true, RECEIVER_ONLY, &[4, 9, 2]),
             vec![Slot::Ref(4), Slot::Ref(9), Slot::Value(2)]
         );
         // a long and a double take two chunks each, and neither is a reference
         let wide = of_call_site("(J[ID)V");
         assert_eq!(
-            polymorphic_arg_slots(Some(&wide), true, RECEIVER_ONLY, &[4, 0, 5, 9, 0, 7]),
+            slots_of(Some(&wide), true, RECEIVER_ONLY, &[4, 0, 5, 9, 0, 7]),
             vec![
                 Slot::Ref(4),
                 Slot::Value(0),
@@ -381,13 +368,24 @@ mod tests {
         );
         // a static method has no receiver, and one of no arguments only its receiver
         assert_eq!(
-            polymorphic_arg_slots(Some(&call_site), false, &[], &[9, 2]),
+            slots_of(Some(&call_site), false, &[], &[9, 2]),
             vec![Slot::Ref(9), Slot::Value(2)]
         );
         assert_eq!(
-            polymorphic_arg_slots(Some(&of_call_site("()V")), true, RECEIVER_ONLY, &[4]),
+            slots_of(Some(&of_call_site("()V")), true, RECEIVER_ONLY, &[4]),
             vec![Slot::Ref(4)]
         );
+    }
+
+    /// The slots that [`polymorphic_arg_slots`] gives, together.
+    fn slots_of(
+        call_site_references: Option<&[bool]>,
+        has_this: bool,
+        fallback_chunks: &[bool],
+        method_args: &[i32],
+    ) -> Vec<Slot> {
+        polymorphic_arg_slots(call_site_references, has_this, fallback_chunks, method_args)
+            .collect()
     }
 
     /// What a call site keeps of its descriptor: which chunks of the arguments are references.
@@ -400,11 +398,11 @@ mod tests {
     #[test]
     fn should_fall_back_to_the_receiver_without_a_call_site_descriptor() {
         assert_eq!(
-            polymorphic_arg_slots(None, true, RECEIVER_ONLY, &[4, 9, 2]),
+            slots_of(None, true, RECEIVER_ONLY, &[4, 9, 2]),
             vec![Slot::Ref(4), Slot::Value(9), Slot::Value(2)]
         );
         assert_eq!(
-            polymorphic_arg_slots(None, false, &[], &[4, 9]),
+            slots_of(None, false, &[], &[4, 9]),
             vec![Slot::Value(4), Slot::Value(9)]
         );
     }
@@ -418,11 +416,11 @@ mod tests {
         let placeholder = of_call_site("([Ljava/lang/Object;)Ljava/lang/Object;");
 
         assert_eq!(
-            polymorphic_arg_slots(Some(&placeholder), true, RECEIVER_ONLY, &[4, 7]),
+            slots_of(Some(&placeholder), true, RECEIVER_ONLY, &[4, 7]),
             vec![Slot::Ref(4), Slot::Ref(7)] // the 7 is really an int
         );
         assert_eq!(
-            polymorphic_arg_slots(None, true, RECEIVER_ONLY, &[4, 7]),
+            slots_of(None, true, RECEIVER_ONLY, &[4, 7]),
             vec![Slot::Ref(4), Slot::Value(7)]
         );
     }
@@ -433,17 +431,17 @@ mod tests {
     fn should_fall_back_when_the_descriptor_does_not_fit() {
         // one argument too few, and one too many
         assert_eq!(
-            polymorphic_arg_slots(Some(&of_call_site("(I)V")), true, RECEIVER_ONLY, &[4, 9, 2]),
+            slots_of(Some(&of_call_site("(I)V")), true, RECEIVER_ONLY, &[4, 9, 2]),
             vec![Slot::Ref(4), Slot::Value(9), Slot::Value(2)]
         );
         let two_objects = of_call_site("(Ljava/lang/Object;Ljava/lang/Object;)V");
         assert_eq!(
-            polymorphic_arg_slots(Some(&two_objects), true, RECEIVER_ONLY, &[4, 9]),
+            slots_of(Some(&two_objects), true, RECEIVER_ONLY, &[4, 9]),
             vec![Slot::Ref(4), Slot::Value(9)]
         );
         // a receiver that the call has and the caller did not say
         assert_eq!(
-            polymorphic_arg_slots(Some(&of_call_site("(I)V")), false, &[], &[4, 9]),
+            slots_of(Some(&of_call_site("(I)V")), false, &[], &[4, 9]),
             vec![Slot::Value(4), Slot::Value(9)]
         );
     }

@@ -560,9 +560,9 @@ made, and `MethodHandleNatives.resolve` put the method in.
 
 ```mermaid
 flowchart LR
-    CALL["invokeExact, invokeBasic,<br/>invokedynamic"] --> KIND{"the class of<br/>the handle"}
+    CALL["invokeExact, invokeBasic,<br/>invokedynamic"] --> KIND{"the class the handle has<br/>below MethodHandle"}
     KIND -- "DirectMethodHandle" --> MEMBER["member<br/>(a MemberName)"]
-    KIND -- "a handle with a form" --> FORM["form<br/>(a LambdaForm)"]
+    KIND -- "any other: a handle<br/>with a form" --> FORM["form<br/>(a LambdaForm)"]
     FORM --> VMENTRY["vmentry<br/>(a MemberName)"]
     MEMBER --> RESOLVED["method<br/>(a ResolvedMethodName)"]
     VMENTRY --> RESOLVED
@@ -570,28 +570,37 @@ flowchart LR
     METHOD --> INVOKE["a frame, as for any call"]
 ```
 
+The kind of a handle is what its class tells. A class has the classes above it for good, each
+at its place below `java.lang.Object`, and a layout has their names in that order. So the
+class that a handle has two places below `Object` tells its kind with one look
+(`Layout::class_at`): no name of a class is copied, and none is looked up.
+
 - **A direct handle** is of a member of a class, and the VM does what the kind of the member
   says, without the form of the handle:
 
   | Kind of the member | What is called |
   |---|---|
-  | a static method | the method, after its class is initialized |
+  | a static method | the method, after its class is initialized; a class that is initialized says so by itself ([class_static_initialization.md](class_static_initialization.md)) |
   | a method called as `invokespecial` calls it | the method |
-  | a virtual method, or a method of an interface | what the class of the receiver has for the method (§5.2); the method itself if it is private or final, which nothing overrides |
+  | a virtual method, or a method of an interface | what the class of the receiver has for the method (§5.2): the class is at the place of its id (§2), with its table of methods. The method itself if it is private or final, which nothing overrides |
   | a constructor | the constructor, on a new instance of its class, which is initialized first |
   | a field | the field is read or written, found by its offset |
 
-- **A handle with a form**, a bound one for example, is called by the method its form was
-  compiled to, with the handle itself as the first argument. That method does the rest in
-  bytecode.
+  A member of an object that is called on `null` throws a `NullPointerException`, as the
+  Java code of the JDK does that the VM stands for. It has no message, but for a method of
+  an interface, where the JDK names the member.
+- **A handle with a form** is every other handle: a bound one, one that collects its last
+  arguments, one that stands for another. It is called by the method its form was compiled
+  to, with the handle itself as the first argument. That method does the rest in bytecode.
 - **A `MutableCallSite`** is asked for its target, which is called in its place.
 
 A call reads these objects by where their fields are, not by the names of the fields. Each
 field is a `KnownField` (`vm/method_area/known_field.rs`), which finds its word in the layout
-of its class the first time it is read ([object_layout.md](object_layout.md) §4). So a call
-through a handle reads a few words and takes the method by its number: no name is looked up
-and no string is made. Nothing is kept of a handle outside the handle, so nothing has to be
-forgotten when a handle is collected or its form is changed.
+of its class the first time it is read ([object_layout.md](object_layout.md) §4). The class
+and the method are looked at where they are, and the arguments go on as they came. So a call
+through a handle reads a few words and takes the method by its number: no name is looked up,
+no string is made, and nothing is copied. Nothing is kept of a handle outside the handle, so
+nothing has to be forgotten when a handle is collected or its form is changed.
 
 Two calls read their member as a whole, with its names: a call of a field, and a virtual
 call of a method of a polymorphic signature, which looks for what the member names and not
@@ -911,6 +920,9 @@ a class loader of the JDK and the version of a module of the JDK:
 ## 9. What is not there yet
 
 - **`Class.isHidden()` is false for a hidden class.**
+- **`MethodHandle.invoke` calls a handle as `invokeExact` does.** It does not convert its
+  arguments to the types of the handle, and does not collect them for a method of a varying
+  number of arguments: `handle.invoke("a", "b")` for `join(String, Object...)` stops the VM.
 - **`Array.newInstance(Class, int...)` stops the VM:** the native that makes an array of many
   dimensions by reflection is not there. `Array.newInstance(Class, int)` is.
 - **`Class.forName` finds no class of arrays by its name:** `Class.forName("[I")` throws a

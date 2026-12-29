@@ -377,7 +377,10 @@ impl JavaThread {
     ///
     /// For VM operations that hold references with no frame to put them in; see the `temp_roots`
     /// field. Guards must be dropped in LIFO order, which holding them as locals gives naturally.
-    pub(crate) fn hold_temp_roots(slots: Vec<Slot>) -> TempRootsGuard {
+    ///
+    /// The slots go straight to where the thread holds them: whoever has them one by one need
+    /// not put them together first.
+    pub(crate) fn hold_temp_roots(slots: impl IntoIterator<Item = Slot>) -> TempRootsGuard {
         JAVA_THREAD.with(|t| {
             let mut temp_roots = t.temp_roots.borrow_mut();
             let restore_to = temp_roots.len();

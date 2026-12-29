@@ -73,7 +73,7 @@ impl MemberName {
     /// with its names, each time a handle of it is called.
     pub(crate) fn resolved_method_of(
         member_name_ref: i32,
-    ) -> Result<Option<(Arc<JavaClass>, Arc<JavaMethod>)>> {
+    ) -> Result<Option<(&'static Arc<JavaClass>, &'static Arc<JavaMethod>)>> {
         match METHOD.reference(member_name_ref)? {
             0 => Ok(None),
             resolved => ResolvedMethodName::method_of(resolved).map(Some),
