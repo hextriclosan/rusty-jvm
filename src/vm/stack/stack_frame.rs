@@ -634,6 +634,11 @@ impl StackFrame {
         std::mem::take(&mut self.at_a_way_in)
     }
 
+    /// Whether the frame has the note that it is at a way in, which stays with it.
+    pub(crate) fn is_at_a_way_in(&self) -> bool {
+        self.at_a_way_in
+    }
+
     /// Notes that the frame is at a way in: at the handler that caught an exception in it.
     pub(crate) fn note_way_in(&mut self) {
         self.at_a_way_in = true;

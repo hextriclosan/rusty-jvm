@@ -333,7 +333,12 @@ which `Engine::interpret_and_enter_code` starts). It works on the same frames:
 | Where the newest frame is | What the loop does |
 |---|---|
 | at a way in, and its method has code | enters the code, which runs until another frame is on top |
-| anywhere else | does one instruction by `Run::step`, as the loop of the interpreter does |
+| anywhere else | interprets up to the next such place: one instruction by `Run::step_out_of_line`, and the rest, if there is more, by one call of `Run::steps_until` |
+
+`Run::steps_until` is a loop of `Run::step`, as the loop of the interpreter is. It looks at
+the frame on top only after an instruction that can go elsewhere: a branch, a call, a return,
+a throw. So code that is not compiled costs about a tenth more with the compiler on than
+without it, which is what the count of its calls and of its loop rounds takes.
 
 A frame notes by itself when it is at a way in: when it starts, when a call returned to it,
 when it caught an exception, and, with the compiler on, when a branch of it went backward.
