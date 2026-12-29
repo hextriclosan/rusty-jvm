@@ -7,15 +7,15 @@
 //! | | |
 //! |---|---|
 //! | the time of a round | a run of some rounds, less a run of none, by the rounds. Starting the VM is not in it. |
-//! | the rounds | as many for each way as make the run a third of a second longer than a run of none: a fast way does more of them |
+//! | the rounds | as many for each way as make the run a second longer than a run of none: a fast way does more of them |
 //! | the clock | wall time. Machine instructions as well on macOS, where `/usr/bin/time -l` counts them. |
 //! | `start` | the whole run of a program that does nothing |
 //!
 //! The measuring test asserts one thing: this VM does no work slower compiled than interpreted
 //! ([`slower_compiled`]). What the reference JVM takes is printed, and nothing is asserted of it.
 //!
-//! The measuring test is ignored in an ordinary run of the tests: it takes two minutes or
-//! three, and wants a machine that does nothing else. It starts one process at a time. By hand:
+//! The measuring test is ignored in an ordinary run of the tests: it takes some minutes, and
+//! wants a machine that does nothing else. It starts one process at a time. By hand:
 //!
 //! ```shell
 //! cargo test --release --test performance -- --ignored --nocapture
@@ -126,7 +126,12 @@ const MOST_TIME_COMPILED: f64 = 1.25;
 
 /// How much longer than a run of no rounds a run has to be for the time of a round to be told
 /// by it.
-const LONG_ENOUGH: Duration = Duration::from_millis(300);
+///
+/// The compiling of the methods of a work is in that time, and a second makes it a small part.
+/// It was a third of a second: of the work with the map, which has 19 methods compiled, a round
+/// compiled then took 1.24 times what it takes interpreted on a runner of CI, where the
+/// compiler is slow for what the interpreter is, and 0.98 times over ten times the rounds.
+const LONG_ENOUGH: Duration = Duration::from_millis(1_000);
 
 /// A run shorter than this tells nothing of how many rounds a longer one needs.
 const TOO_SHORT_TO_TELL: Duration = Duration::from_millis(10);
@@ -237,9 +242,9 @@ fn should_try_more_rounds_until_a_run_is_long_enough() {
     // too short to tell by: sixteen times as many
     assert_eq!(more_rounds(1_000, Duration::from_millis(2)), 16_000);
     // a tenth of what is wanted: as many as make it a quarter over
-    assert_eq!(more_rounds(1_000, Duration::from_millis(30)), 12_500);
+    assert_eq!(more_rounds(1_000, LONG_ENOUGH / 10), 12_500);
     // nearly there: twice as many all the same, so that the next run is over for sure
-    assert_eq!(more_rounds(1_000, Duration::from_millis(290)), 2_000);
+    assert_eq!(more_rounds(1_000, LONG_ENOUGH * 29 / 30), 2_000);
     // never more than the works can count
     assert_eq!(
         more_rounds(MOST_ROUNDS / 2, Duration::from_millis(1)),
@@ -250,7 +255,7 @@ fn should_try_more_rounds_until_a_run_is_long_enough() {
 #[test]
 fn should_tell_when_a_run_is_long_enough_to_go_by() {
     assert_eq!(told(LONG_ENOUGH, 1_000), Told::Yes);
-    assert_eq!(told(Duration::from_millis(290), 1_000), Told::NotYet);
+    assert_eq!(told(LONG_ENOUGH * 29 / 30, 1_000), Told::NotYet);
     assert_eq!(told(Duration::ZERO, 1_000), Told::NotYet);
     // no more rounds to try: a run that took some time is gone by, short as it is
     assert_eq!(told(Duration::from_millis(40), MOST_ROUNDS), Told::Yes);
@@ -444,7 +449,7 @@ fn should_find_the_works_that_are_slower_compiled_than_interpreted() {
 }
 
 #[test]
-#[ignore = "takes two minutes or three and wants a quiet machine: see the top of the file"]
+#[ignore = "takes some minutes and wants a quiet machine: see the top of the file"]
 fn should_tell_what_a_round_of_every_work_takes_every_way() {
     let rows: Vec<Row> = WORKS
         .iter()
