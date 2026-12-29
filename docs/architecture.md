@@ -300,6 +300,8 @@ instruction to do calls the same function, and so does the same:
 | the instruction | runs the handler, which is part of the function for all families but two |
 | after it | an error that is a Java exception is thrown at the instruction, and the frames of the run get their turn to handle it (§4.4); any other error ends the run |
 
+The loop is a function of its own, and what the thread holds in flight is handed to it by
+whoever starts the run: nothing of the thread's own state is looked up in the loop function.
 A `Run` owns nothing that has to be given back: it is a count, a flag and a reference, and
 the loop has them in registers. The value that the last frame returns, and the span of an
 instruction that somebody traces, belong to whoever starts the run and are handed to each
@@ -342,7 +344,8 @@ constants, the loads and the stores of a local, the instructions of the operand 
 the arithmetic of `int` and `long`. It reads and writes the slots where they lie. Where an
 instruction has a check that fails, as a division by zero, the code leaves with the frame as
 it was before the instruction, and the interpreter does the instruction and throws.
-Comparisons and branches are machine code as well. A branch that does not go forward polls:
+Comparisons, branches and switches are machine code as well, and so are `iinc` and the forms
+of an instruction that take a local by two bytes. A branch that does not go forward polls:
 it looks at the flag that asks its thread to stop and at the flag of an overfull heap, and
 calls the VM when one is set ([threading.md](threading.md) §4). Every other instruction it does
 by the same `Run::step`, so a poll, an exception and a stack trace are what they are in the

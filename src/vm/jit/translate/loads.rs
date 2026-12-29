@@ -4,7 +4,8 @@
 //!
 //! A load of a number takes the value of the local and puts it on the operand stack as a
 //! value that is no reference, as the interpreter does. `aload` moves the slot whole, with
-//! its tag. The loads of an array element go by the handler, and so do the `wide` forms.
+//! its tag. The `wide` forms, in `extended.rs`, load the same way. The loads of an array
+//! element go by the handler.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
@@ -12,7 +13,6 @@ use crate::vm::execution_engine::opcode::*;
 /// Writes the machine code of the instruction `op` with the operands `operands`, for an
 /// operand stack of `depth` slots, if it is one of this file. Returns whether it is.
 pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth: usize) -> bool {
-    let top = code.of_the_stack(depth);
     // the local is in the operand, or in the name of the instruction: `iload_2`
     let (kind, local) = match op {
         ILOAD..=ALOAD => (op, usize::from(operands[0])),
@@ -22,6 +22,15 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth:
         }
         _ => return false,
     };
+    load(code, kind, local, depth)
+}
+
+/// Writes the machine code of a load of the local `local` by the instruction `kind`, one of
+/// `iload`, `lload`, `fload`, `dload` and `aload`, for an operand stack of `depth` slots.
+/// Returns whether it did: a load of a local that the frame does not have is left to the
+/// handler.
+pub(super) fn load(code: &mut Code<'_, '_>, kind: u8, local: usize, depth: usize) -> bool {
+    let top = code.of_the_stack(depth);
     let two_slots = matches!(kind, LLOAD | DLOAD);
     // a load of a local that the frame does not have is left to the handler
     let Some(local) = code.locals(local, if two_slots { 2 } else { 1 }) else {

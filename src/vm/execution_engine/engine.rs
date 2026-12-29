@@ -70,13 +70,16 @@ impl Engine {
         // guard pops it on return/unwind, keeping the chain correct across native re-entries.
         let _stack_frames_guard = JavaThread::register_stack_frames(stack_frames);
 
+        // What VM code makes while it handles an instruction is held for it until the instruction
+        // is done: from the next one on, whatever is still needed is in a frame.
+        let in_flight = JavaThread::in_flight();
         let result = last_frame_mut(stack_frames)
             .and_then(|frame| enter_method_monitor(frame, java_method))
             // Whether the just-in-time compiler is on is asked once for the run: the answer is
             // settled when the VM starts.
             .and_then(|()| match jit::on() {
-                true => Self::interpret_and_enter_code(stack_frames),
-                false => Self::interpret(stack_frames),
+                true => Self::interpret_and_enter_code(stack_frames, &in_flight),
+                false => Self::interpret(stack_frames, &in_flight),
             });
         // The run hands an object it returns, or the exception it ended in, to the VM code that
         // started it, which keeps it in a local and may well run more Java before it passes it
@@ -100,14 +103,19 @@ impl Engine {
     }
 
     /// The interpreter loop over `stack_frames`, until its last frame returns or an error, a
-    /// Java exception no frame of the segment handles among them, ends it.
-    fn interpret(stack_frames: &mut StackFrames) -> Result<Vec<i32>> {
-        // What VM code makes while it handles an instruction is held for it until the instruction
-        // is done: from the next one on, whatever is still needed is in a frame.
-        let in_flight = JavaThread::in_flight();
+    /// Java exception no frame of the segment handles among them, ends it. `in_flight` is
+    /// what the thread holds in flight, which the loop forgets at each instruction.
+    ///
+    /// The loop is a function of its own, and gets what it needs of the thread from whoever
+    /// calls it. With the look at the thread's own state in this function, how rustc laid the
+    /// loop out changed with code that the loop does not run: a round of an empty loop took
+    /// 355 machine instructions in one build and 359 in the next, and every instruction a
+    /// hundredth more.
+    #[inline(never)]
+    fn interpret(stack_frames: &mut StackFrames, in_flight: &InFlight) -> Result<Vec<i32>> {
         let mut last_value = vec![];
         let mut span = None;
-        let mut run = Run::start(&in_flight)?;
+        let mut run = Run::start(in_flight)?;
         while !stack_frames.is_empty() {
             run.step(stack_frames, &mut last_value, &mut span)?;
         }
@@ -126,11 +134,13 @@ impl Engine {
     /// the same function, the count was read and written in memory at each instruction, and
     /// an instruction cost 6% more.
     #[inline(never)]
-    fn interpret_and_enter_code(stack_frames: &mut StackFrames) -> Result<Vec<i32>> {
-        let in_flight = JavaThread::in_flight();
+    fn interpret_and_enter_code(
+        stack_frames: &mut StackFrames,
+        in_flight: &InFlight,
+    ) -> Result<Vec<i32>> {
         let mut last_value = vec![];
         let mut span = None;
-        let mut run = Run::start(&in_flight)?;
+        let mut run = Run::start(in_flight)?;
         jit::run(&mut run, stack_frames, &mut last_value, &mut span)?;
 
         in_flight.release();
