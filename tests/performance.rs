@@ -11,8 +11,11 @@
 //! | the clock | wall time. Machine instructions as well on macOS, where `/usr/bin/time -l` counts them. |
 //! | `start` | the whole run of a program that does nothing |
 //!
-//! The measuring test is ignored in an ordinary run of the tests: it takes a minute or two, and
-//! wants a machine that does nothing else. It starts one process at a time. By hand:
+//! The measuring test asserts one thing: this VM does no work slower compiled than interpreted
+//! ([`slower_compiled`]). What the reference JVM takes is printed, and nothing is asserted of it.
+//!
+//! The measuring test is ignored in an ordinary run of the tests: it takes two minutes or
+//! three, and wants a machine that does nothing else. It starts one process at a time. By hand:
 //!
 //! ```shell
 //! cargo test --release --test performance -- --ignored --nocapture
@@ -83,11 +86,16 @@ struct Way {
 }
 
 /// The ways, the one the others are compared with first.
-const WAYS: [Way; 3] = [
+const WAYS: [Way; 4] = [
     Way {
         name: "rusty-jvm, interpreted",
         vm: Vm::UnderTest,
-        options: &[],
+        options: &["-Xint"],
+    },
+    Way {
+        name: "rusty-jvm, compiled",
+        vm: Vm::UnderTest,
+        options: &["-Xjit"],
     },
     Way {
         name: "OpenJDK, interpreted",
@@ -100,6 +108,21 @@ const WAYS: [Way; 3] = [
         options: &[],
     },
 ];
+
+/// Where the two ways of this VM are in [`WAYS`].
+const INTERPRETED: usize = 0;
+const COMPILED: usize = 1;
+
+/// How many times what a round takes interpreted it may take compiled, by the machine
+/// instructions, before the work counts as slower compiled. The instructions of a run are the
+/// same to a hundredth from one run to the next, so the margin is small. It is there for a work
+/// whose round is all calls and instructions of the heap, which the compiler still does by the
+/// handlers of the interpreter: such a work takes the same both ways, a hundredth more or less.
+const MOST_INSTRUCTIONS_COMPILED: f64 = 1.05;
+
+/// The same by the time, where the instructions are not counted: a shared runner of CI gives
+/// two runs of one program times that differ by more than a tenth.
+const MOST_TIME_COMPILED: f64 = 1.25;
 
 /// How much longer than a run of no rounds a run has to be for the time of a round to be told
 /// by it.
@@ -172,6 +195,16 @@ fn should_do_every_work_as_the_reference_jvm_does() {
     // With no arguments the class does a hundred rounds of every work and prints what each comes
     // to. A work that came to something else here would be timed for nothing.
     utils::assert_same_as_reference_jvm(&[], WORKS_CLASS, Success);
+}
+
+#[test]
+fn should_do_every_work_the_same_when_it_is_compiled() {
+    // With every method compiled before it runs, each work comes to what it comes to on the
+    // reference JVM: a work that the compiled code did wrong would be timed for nothing. A
+    // build without the compiler interprets them here, and tells so on its standard error.
+    let compiled = utils::get_output_with_raw_args(&["-Xjit", "-Xcomp", WORKS_CLASS]);
+    let reference = utils::run_reference_jvm(&[], WORKS_CLASS);
+    assert_eq!(compiled, reference.stdout);
 }
 
 #[test]
@@ -299,21 +332,26 @@ fn should_lay_the_rounds_out_in_a_table() {
     let rows = [
         Row {
             work: "loop",
-            ways: vec![round(44.1), round(4.83), round(0.342)],
+            ways: vec![round(44.1), round(5.2), round(4.83), round(0.342)],
         },
         Row {
             work: "fib",
-            ways: vec![round(146_000.0), round(22_900.0), round(810.0)],
+            ways: vec![
+                round(146_000.0),
+                round(137_000.0),
+                round(22_900.0),
+                round(810.0),
+            ],
         },
     ];
 
     assert_eq!(
         table(&WAYS, &rows, |round| Some(show_time(round.nanos)), |round| round.nanos),
         "\
-| Work | rusty-jvm, interpreted | OpenJDK, interpreted | OpenJDK, compiled | OpenJDK, interpreted is ahead by | OpenJDK, compiled is ahead by |
-|---|---:|---:|---:|---:|---:|
-| `loop` | 44.1 ns | 4.83 ns | 0.342 ns | 9.13× | 129× |
-| `fib` | 146 µs | 22.9 µs | 810 ns | 6.38× | 180× |
+| Work | rusty-jvm, interpreted | rusty-jvm, compiled | OpenJDK, interpreted | OpenJDK, compiled | rusty-jvm, compiled is ahead by | OpenJDK, interpreted is ahead by | OpenJDK, compiled is ahead by |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `loop` | 44.1 ns | 5.20 ns | 4.83 ns | 0.342 ns | 8.48× | 9.13× | 129× |
+| `fib` | 146 µs | 137 µs | 22.9 µs | 810 ns | 1.07× | 6.38× | 180× |
 "
     );
 }
@@ -342,7 +380,7 @@ fn should_leave_a_cell_empty_where_nothing_was_counted() {
             |round| round.instructions.unwrap_or(0.0)
         ),
         "\
-| Work | rusty-jvm, interpreted | OpenJDK, interpreted | OpenJDK, interpreted is ahead by |
+| Work | rusty-jvm, interpreted | rusty-jvm, compiled | rusty-jvm, compiled is ahead by |
 |---|---:|---:|---:|
 | `loop` | 1 434 | | |
 "
@@ -363,7 +401,50 @@ fn should_show_a_count_in_three_figures() {
 }
 
 #[test]
-#[ignore = "takes a minute or two and wants a quiet machine: see the top of the file"]
+fn should_find_the_works_that_are_slower_compiled_than_interpreted() {
+    // a work, by what a round of it takes interpreted and compiled: the time and the count
+    let row = |work, interpreted: (f64, Option<f64>), compiled: (f64, Option<f64>)| Row {
+        work,
+        ways: [interpreted, compiled]
+            .iter()
+            .map(|(nanos, instructions)| Round {
+                nanos: *nanos,
+                instructions: *instructions,
+            })
+            .collect(),
+    };
+    let rows = [
+        // by the instructions, where both ways have them: a twentieth more is let by
+        row("faster", (100.0, Some(1_000.0)), (40.0, Some(300.0))),
+        row("the same", (100.0, Some(1_000.0)), (100.0, Some(1_050.0))),
+        row("slower", (100.0, Some(1_000.0)), (100.0, Some(1_060.0))),
+        // and not by the time then, whatever it says
+        row("a slow run", (100.0, Some(1_000.0)), (190.0, Some(990.0))),
+        row("a quick run", (100.0, Some(1_000.0)), (50.0, Some(1_500.0))),
+        // by the time, where one way has no count: a quarter more is let by
+        row("timed", (100.0, None), (125.0, None)),
+        row("timed, slower", (100.0, None), (126.0, Some(10.0))),
+        // a round too quick to tell is compared with nothing
+        row("no time", (0.0, None), (5.0, None)),
+        row("no time compiled", (5.0, None), (0.0, None)),
+    ];
+
+    assert_eq!(
+        slower_compiled(&rows),
+        [
+            ("slower", 1.06),
+            ("a quick run", 1.5),
+            ("timed, slower", 1.26)
+        ]
+    );
+    assert_eq!(
+        told_of_the_slower(&[("slower", 1.06), ("timed, slower", 1.26)]),
+        "`slower` takes 1.06 times what it takes interpreted, `timed, slower` 1.26 times"
+    );
+}
+
+#[test]
+#[ignore = "takes two minutes or three and wants a quiet machine: see the top of the file"]
 fn should_tell_what_a_round_of_every_work_takes_every_way() {
     let rows: Vec<Row> = WORKS
         .iter()
@@ -411,6 +492,55 @@ fn should_tell_what_a_round_of_every_work_takes_every_way() {
             .expect("Failed to open the summary of the job");
         writeln!(summary, "{report}").expect("Failed to write the summary of the job");
     }
+
+    // the tables are written first: they tell more of a work that fails here than its name
+    let slower = slower_compiled(&rows);
+    assert!(
+        slower.is_empty(),
+        "slower compiled than interpreted: {}",
+        told_of_the_slower(&slower)
+    );
+}
+
+/// The works of `rows` that this VM does slower compiled than interpreted, each with how many
+/// times what a round takes interpreted it takes compiled.
+///
+/// A work is compared by its machine instructions where both ways have them counted, and by
+/// its time elsewhere: [`MOST_INSTRUCTIONS_COMPILED`] and [`MOST_TIME_COMPILED`] tell how much
+/// more is let by. A work whose rounds one of the two ways does in no time is not compared.
+fn slower_compiled(rows: &[Row]) -> Vec<(&'static str, f64)> {
+    rows.iter()
+        .filter_map(|row| {
+            let (interpreted, compiled) = (&row.ways[INTERPRETED], &row.ways[COMPILED]);
+            let (times, most) = match (interpreted.instructions, compiled.instructions) {
+                (Some(interpreted), Some(compiled)) if interpreted > 0.0 => {
+                    (compiled / interpreted, MOST_INSTRUCTIONS_COMPILED)
+                }
+                _ if interpreted.nanos > 0.0 && compiled.nanos > 0.0 => {
+                    (compiled.nanos / interpreted.nanos, MOST_TIME_COMPILED)
+                }
+                _ => return None,
+            };
+            (times > most).then_some((row.work, times))
+        })
+        .collect()
+}
+
+/// `slower`, as [`slower_compiled`] gives it, in words for the one who reads why the test
+/// failed.
+fn told_of_the_slower(slower: &[(&str, f64)]) -> String {
+    let mut told = String::new();
+    for (index, (work, times)) in slower.iter().enumerate() {
+        match index {
+            0 => write!(
+                told,
+                "`{work}` takes {times:.2} times what it takes interpreted"
+            ),
+            _ => write!(told, ", `{work}` {times:.2} times"),
+        }
+        .unwrap();
+    }
+    told
 }
 
 /// What a round of `work` takes `way`: from a run of no rounds and a run of as many as make it

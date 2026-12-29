@@ -7,9 +7,9 @@ const HOT_METHODS_EXAMPLE: &str = "samples.jit.HotMethodsExample";
 
 /// What `HotMethodsExample` writes, on the reference JVM as well.
 const HOT_METHODS_OUTPUT: [&str; 4] = [
-    "called often: 5995",
-    "with a long loop: 41654167500",
-    "called and looping: 21333200",
+    "called often: 29994",
+    "with a long loop: 5208020837500",
+    "called and looping: 2666666000",
     "called seldom: 594",
 ];
 
@@ -223,7 +223,7 @@ fn should_run_the_program_interpreted_in_a_build_without_the_compiler() {
 #[cfg(feature = "jit")]
 fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
     // With -Xjit the VM counts the calls of a method and the rounds of its loops, compiles a
-    // method when its count gets to the threshold of 1,000, and -Xlog:jit names it. One
+    // method when its count gets to the threshold of 5,000, and -Xlog:jit names it. One
     // method of the fixture gets there by its calls, one by the rounds of its loop, one by
     // both, where neither is enough alone, and main by the rounds of its own loops. A method
     // with ten calls and a hundred rounds is not named. Each method is named once, those of
@@ -870,9 +870,9 @@ fn should_hand_over_between_the_interpreter_and_compiled_code() {
     // ways and with the threshold of the compiler.
     const CLASS: &str = "samples.jit.InterpretedAndCompiledExample";
     let expected = [
-        "a loop that gets hot: 22105",
-        "caught by the loop: 5",
-        "caught by the method that is called seldom: 95",
+        "a loop that gets hot: 110916",
+        "caught by the loop: 25",
+        "caught by the method that is called seldom: 475",
     ];
     run_three_ways(CLASS, &expected);
 
@@ -883,7 +883,7 @@ fn should_hand_over_between_the_interpreter_and_compiled_code() {
     }
     let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", CLASS]);
     assert_eq!(written, expected);
-    // `seldom`, with its 100 calls and 285 rounds, and `main` are not compiled
+    // `seldom`, with its 500 calls and 1,425 rounds, and `main` are not compiled
     assert_eq!(hot_methods_of(&logged, CLASS), ["hotLoop(I)J", "often(I)I"]);
 }
 
@@ -1149,19 +1149,21 @@ fn should_run_synchronized_and_native_methods_from_compiled_code() {
 #[rstest]
 #[case::every_method_at_its_count(110, &["calledAndLooping(I)J", "calledOften(I)I", "calledSeldom(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
 #[case::one_more_than_ten_calls_of_ten_rounds(111, &["calledAndLooping(I)J", "calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
-#[case::calls_and_rounds_together(1_200, &["calledAndLooping(I)J", "calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
-#[case::one_more_than_calls_and_rounds_together(1_201, &["calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
-#[case::the_calls(1_500, &["calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
-#[case::one_more_than_the_calls(1_501, &["main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
-#[case::the_rounds_and_the_one_call(5_001, &["withALongLoop(I)J"])]
-#[case::one_more_than_the_rounds_and_the_one_call(5_002, &[])]
+#[case::calls_and_rounds_together(6_000, &["calledAndLooping(I)J", "calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
+#[case::one_more_than_calls_and_rounds_together(6_001, &["calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
+#[case::the_calls(7_500, &["calledOften(I)I", "main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
+#[case::one_more_than_the_calls(7_501, &["main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
+#[case::the_rounds_of_main_and_its_one_call(9_511, &["main([Ljava/lang/String;)V", "withALongLoop(I)J"])]
+#[case::one_more_than_the_rounds_of_main_and_its_one_call(9_512, &["withALongLoop(I)J"])]
+#[case::the_rounds_and_the_one_call(25_001, &["withALongLoop(I)J"])]
+#[case::one_more_than_the_rounds_and_the_one_call(25_002, &[])]
 #[cfg(feature = "jit")]
 fn should_count_each_call_and_each_loop_round_up_to_the_threshold_of_the_option(
     #[case] threshold: u32,
     #[case] hot: &[&str],
 ) {
     // -XX:CompileThreshold sets how many calls and loop rounds make a method hot. The fixture
-    // tells how many each of its methods has: 110, 1,200, 1,500, 1,911 and 5,001. A method is
+    // tells how many each of its methods has: 110, 6,000, 7,500, 9,511 and 25,001. A method is
     // hot with a threshold of just its count, and is not with one more: every call and every
     // round is counted, and nothing else is.
     if every_test_is_told_when_to_compile() {
@@ -1181,7 +1183,7 @@ fn should_make_every_method_hot_at_its_first_call_when_asked() {
     let (logged, written) = run_with_log(&[
         "-Xjit",
         "-Xcomp",
-        "-XX:CompileThreshold=5000",
+        "-XX:CompileThreshold=100000",
         "-Xlog:jit",
         HOT_METHODS_EXAMPLE,
     ]);

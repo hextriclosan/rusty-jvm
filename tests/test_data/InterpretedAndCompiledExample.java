@@ -2,14 +2,14 @@ package samples.jit;
 
 /**
  * Code that is compiled and code that is not, in one run. With the threshold that the
- * just-in-time compiler has unless an option says, 1,000, two methods here get hot and one does
+ * just-in-time compiler has unless an option says, 5,000, two methods here get hot and one does
  * not:
  *
  * <pre>
- *             calls   loop rounds   count
- *  hotLoop        1         5,000   5,001   hot by the rounds of its loop, in the middle of it
- *  often      5,285             0   5,285   hot by its calls
- *  seldom       100           285     385   not hot: it stays interpreted
+ *             calls   loop rounds    count
+ *  hotLoop        1        25,000   25,001   hot by the rounds of its loop, in the middle of it
+ *  often     26,425             0   26,425   hot by its calls
+ *  seldom       500         1,425    1,925   not hot: it stays interpreted
  * </pre>
  *
  * The code and the interpreter hand over to each other at every call and return between the
@@ -22,7 +22,7 @@ public class InterpretedAndCompiledExample {
     private static int caughtBySeldom;
 
     public static void main(String[] args) {
-        System.out.println("a loop that gets hot: " + hotLoop(5000));
+        System.out.println("a loop that gets hot: " + hotLoop(25000));
         System.out.println("caught by the loop: " + caughtByTheLoop);
         System.out.println("caught by the method that is called seldom: " + caughtBySeldom);
     }

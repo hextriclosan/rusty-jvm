@@ -10,11 +10,12 @@ on:
   workflow_dispatch:        # Manual trigger support
     inputs:
       only:
-        description: "'all' runs every job. 'compiler' runs the checks of a pull request and the suites with the just-in-time compiler on, and no other job."
+        description: "'all' runs every job. 'compiler' runs the checks of a pull request and the suites with the just-in-time compiler on, and no other job. 'performance' runs the checks of a pull request and the performance tests, and no other job."
         type: choice
         options:
           - all
           - compiler
+          - performance
         default: all
 
 env:
@@ -141,6 +142,7 @@ jobs:
       always() &&
       needs.build-and-test.result == 'success' &&
       inputs.only != 'compiler' &&
+      inputs.only != 'performance' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -189,6 +191,7 @@ jobs:
       always() &&
       needs.build-and-test.result == 'success' &&
       inputs.only != 'compiler' &&
+      inputs.only != 'performance' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -269,6 +272,7 @@ jobs:
       always() &&
       needs.build-and-test.result == 'success' &&
       inputs.only != 'compiler' &&
+      inputs.only != 'performance' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -315,6 +319,7 @@ jobs:
     if: |
       always() &&
       needs.build-and-test.result == 'success' &&
+      inputs.only != 'performance' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
@@ -427,6 +432,7 @@ jobs:
       always() &&
       needs.build-and-test.result == 'success' &&
       inputs.only != 'compiler' &&
+      inputs.only != 'performance' &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule'
