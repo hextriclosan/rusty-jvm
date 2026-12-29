@@ -130,9 +130,8 @@ pub(crate) fn invoke(
 
         // JNI spec: if the native method set a pending exception, immediately throw it in Java.
         if let Some(throwable_ref) = JavaThread::take_pending_exception() {
-            let (exception_name, handler_pc) =
-                throw_exception_with_ref(throwable_ref, stack_frames)?;
-            trace!("<JNI pending exception thrown> -> exception_name={exception_name}, handler_pc={handler_pc}");
+            let handler_pc = throw_exception_with_ref(throwable_ref, stack_frames)?;
+            trace!("<JNI pending exception thrown> -> throwable_ref={throwable_ref}, handler_pc={handler_pc}");
             return Ok(());
         }
 

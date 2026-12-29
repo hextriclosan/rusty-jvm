@@ -282,6 +282,43 @@ Array.newInstance(int.class, 0): an array of 0
 }
 
 #[test]
+fn should_find_the_handler_of_an_exception_by_its_class() {
+    // Which handler an exception goes to is asked of the class of the exception, for each
+    // `catch` of a method. Exceptions of sixteen classes go through a try with ten handlers,
+    // and to the same handlers in twenty later rounds. One class of exceptions goes to the
+    // handler of the place where it is thrown, an exception goes through the frames of a
+    // recursion whose handler takes one class only, and the exceptions that the VM throws
+    // itself and that come out of methods of the JDK go to theirs. A method of 44,149 bytes of
+    // code has a try with its handlers behind 44,000 of them, further than a number of 16 bits
+    // with a sign tells, and 4,101 entries in its table. Four threads throw at once in a method
+    // that is new to all of them. Output matches the reference JVM.
+    assert_success(
+        "samples.exceptions.handlersbyclass.ExceptionHandlersByClassExample",
+        r#"the handler of each: Base to Base, Mid to Mid, Leaf to Leaf, Other to Exception, Unchecked to RuntimeException, Failure to Error, IllegalStateException to IllegalArgument|IllegalState, IllegalArgumentException to IllegalArgument|IllegalState, NumberFormatException to NumberFormatException, FileNotFoundException to IOException, UncheckedIOException to RuntimeException, NoSuchElementException to RuntimeException, ArithmeticException to RuntimeException, Throwable to Throwable, Exception to Exception, Error to Error
+the same in each of 20 rounds: true
+by the place: afMid(inner)Fe | abfcMid(outer)Fe | abfcdFBase(last) | abfcdFe
+through six frames: Leaf by 6, Unchecked(from other at 1) by 6, Unchecked(unchecked) by 6, a Throwable: Failure by 6, a Throwable: Throwable by 6
+of the VM, 0: NullPointerException
+of the VM, 1: ArrayIndexOutOfBounds: Index 2 out of bounds for length 2
+of the VM, 2: ClassCastException
+of the VM, 3: ArrayStoreException
+of the VM, 4: ArithmeticException: / by zero
+of the VM, 5: NegativeArraySizeException: -1
+of the VM, 6: NumberFormat
+of the VM, 7: IndexOutOfBounds
+of the VM, 8: RuntimeException: NoSuchElementException
+of the VM, 9: StringIndexOutOfBounds
+of the VM, 10: ReflectiveOperation: ClassNotFoundException
+of the VM, 11: ArithmeticException: / by zero
+of the VM, 12: nothing
+and ten rounds more: 130
+far: 1346 1442 1543 1644 1350
+right handlers in four threads: 640
+"#,
+    );
+}
+
+#[test]
 fn should_take_into_an_array_what_the_class_of_the_object_tells() {
     // What an array takes as an element is asked of the class of the object, for each type of
     // arrays: twenty types of arrays (of a class, of a class above it, of interfaces, of

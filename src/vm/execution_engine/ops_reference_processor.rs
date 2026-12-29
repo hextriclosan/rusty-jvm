@@ -390,9 +390,8 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
                 return Ok(());
             }
 
-            let (exception_name, found_exception_handler) =
-                throw_exception_with_ref(throwable_ref, stack_frames)?;
-            trace!("ATHROW -> throwable_ref={throwable_ref}, exception_name={exception_name}, found_exception_handler={found_exception_handler}");
+            let found_exception_handler = throw_exception_with_ref(throwable_ref, stack_frames)?;
+            trace!("ATHROW -> throwable_ref={throwable_ref}, found_exception_handler={found_exception_handler}");
         }
         CHECKCAST => {
             let (objectref, class_constpool_index) = {

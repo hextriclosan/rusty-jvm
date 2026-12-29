@@ -1,10 +1,11 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::thread_stack;
+use crate::vm::heap::by_class::ByClass;
+use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::constant_refs::ConstantRefs;
 use crate::vm::method_area::field_refs::FieldRefs;
-use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRefs;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
@@ -12,9 +13,9 @@ use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frames_util::SeenByACallerWalk;
 use crate::vm::stack::stack_value::StackValue;
-use derive_new::new;
 use jclassmodel::exception_table::ExceptionTableRecord;
 use jclassmodel::CatchType;
+use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -161,45 +162,83 @@ pub(crate) struct StackFrame {
     top: usize,
 }
 
-#[derive(Debug, new)]
+/// The handlers of a method: which instructions each is for, and which exceptions it catches.
 pub struct ExceptionTable {
     table: Vec<ExceptionTableRecord>,
+    /// For each entry, whether it catches an exception, by the class of the exception. The
+    /// class tells, and tells the same every time, so the names of the classes are compared
+    /// once for a class of exceptions and an entry. Made when the first exception comes by an
+    /// entry that catches a class: to the tables of most methods no exception ever comes.
+    caught: OnceBox<Box<[ByClass]>>,
+}
+
+/// Shows the entries, which are what the table is: not the answers that were found by them.
+impl std::fmt::Debug for ExceptionTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExceptionTable")
+            .field("table", &self.table)
+            .finish()
+    }
 }
 
 impl ExceptionTable {
+    pub fn new(table: Vec<ExceptionTableRecord>) -> Self {
+        Self {
+            table,
+            caught: OnceBox::new(),
+        }
+    }
+
     /// The entries of the table, in the order a handler is looked for.
     pub(crate) fn records(&self) -> &[ExceptionTableRecord] {
         &self.table
     }
 
-    pub fn find_exception_handler(
+    /// Where the method goes on when the instruction at `pc` throws an exception of the class
+    /// `of_exception`: the handler of the first entry that is for the instruction and catches
+    /// the exception (JVMS §2.10). `None` if no entry does, and the exception leaves the
+    /// method.
+    ///
+    /// `is_one_of` tells whether the exception is one of a class, by the name of the class.
+    /// It is asked the first time an exception of its class comes by an entry, and what it
+    /// tells is kept.
+    pub(crate) fn find_exception_handler(
         &self,
-        exception_name: &str,
+        of_exception: ClassKey,
         pc: u16,
-        method_name: &str,
-        current_class_name: &str,
+        mut is_one_of: impl FnMut(&str) -> Result<bool>,
     ) -> Result<Option<u16>> {
-        if self.table.is_empty() {
-            trace!("ATHROW -> exception table is empty: at pc={pc} for exception {exception_name} in method {current_class_name}.{method_name}");
-        }
-        for record in self.table.iter() {
-            trace!("ATHROW -> checking exception table record: {record:?} at pc={pc} for exception {exception_name} in method {current_class_name}.{method_name}");
+        for (number, record) in self.table.iter().enumerate() {
             if pc < record.start_pc() || pc >= record.end_pc() {
                 continue;
             }
-            let eligible = match record.catch_type() {
+            let catches = match record.catch_type() {
                 CatchType::Any => true,
                 CatchType::Class(catch_type) => {
-                    InstanceChecker::checkcast(exception_name, catch_type)?
+                    let caught = &self.caught()[number];
+                    match caught.get(of_exception) {
+                        Some(catches) => catches,
+                        None => {
+                            let catches = is_one_of(catch_type)?;
+                            caught.keep(of_exception, catches);
+                            catches
+                        }
+                    }
                 }
             };
-            if eligible {
-                trace!("ATHROW -> found exception handler: {record:?} at pc={pc} for exception {exception_name} in method {current_class_name}.{method_name}");
+            if catches {
+                trace!("ATHROW -> found exception handler: {record:?} at pc={pc} for an exception of {of_exception:?}");
                 return Ok(Some(record.handler_pc()));
             }
         }
 
         Ok(None)
+    }
+
+    /// What each entry was found to catch.
+    fn caught(&self) -> &[ByClass] {
+        self.caught
+            .get_or_init(|| Box::new(self.table.iter().map(|_| ByClass::new()).collect()))
     }
 }
 
@@ -591,8 +630,8 @@ impl StackFrame {
     }
 
     #[inline(always)]
-    pub fn set_pc(&mut self, pc: i16) {
-        self.pc = pc as usize;
+    pub fn set_pc(&mut self, pc: usize) {
+        self.pc = pc;
     }
 
     /// Stores the current program counter (PC) in the exception PC (ex_pc) field.
@@ -1304,5 +1343,158 @@ mod entered_monitor_tests {
         assert!(frame.forget_monitor_entered(7));
         assert!(!frame.forget_monitor_entered(7));
         assert!(frame.forget_monitor_entered(8));
+    }
+}
+
+#[cfg(test)]
+mod exception_table_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const STATE: ClassKey = ClassKey::Instance(1);
+    const ARGUMENT: ClassKey = ClassKey::Instance(2);
+    const IO: ClassKey = ClassKey::Instance(3);
+
+    fn of_class(start: u16, end: u16, handler: u16, class: &str) -> ExceptionTableRecord {
+        ExceptionTableRecord::new(start, end, handler, CatchType::Class(class.to_string()))
+    }
+
+    fn of_any(start: u16, end: u16, handler: u16) -> ExceptionTableRecord {
+        ExceptionTableRecord::new(start, end, handler, CatchType::Any)
+    }
+
+    /// The handler of `table` for an exception of the class `of_exception` at `pc`, where an
+    /// exception is one of the classes `is_one_of`. Each class that is asked about is noted in
+    /// `asked`.
+    fn handler(
+        table: &ExceptionTable,
+        of_exception: ClassKey,
+        pc: u16,
+        is_one_of: &[&str],
+        asked: &RefCell<Vec<String>>,
+    ) -> Option<u16> {
+        table
+            .find_exception_handler(of_exception, pc, |catch_type| {
+                asked.borrow_mut().push(catch_type.to_string());
+                Ok(is_one_of.contains(&catch_type))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn should_take_the_first_entry_that_is_for_the_instruction_and_the_class() {
+        let table = ExceptionTable::new(vec![
+            of_class(0, 10, 100, "State"),
+            of_class(0, 10, 200, "Runtime"),
+            of_class(10, 20, 300, "Runtime"),
+            of_any(0, 20, 400),
+        ]);
+        let asked = RefCell::new(Vec::new());
+
+        // of both classes: the entry that comes first
+        let state = ["State", "Runtime"];
+        assert_eq!(handler(&table, STATE, 0, &state, &asked), Some(100));
+        assert_eq!(handler(&table, STATE, 9, &state, &asked), Some(100));
+        // the end of an entry is the first instruction it is not for
+        assert_eq!(handler(&table, STATE, 10, &state, &asked), Some(300));
+        // of the second class only
+        assert_eq!(
+            handler(&table, ARGUMENT, 5, &["Runtime"], &asked),
+            Some(200)
+        );
+        // of neither: the entry that catches everything
+        assert_eq!(handler(&table, IO, 5, &[], &asked), Some(400));
+        assert_eq!(handler(&table, IO, 19, &[], &asked), Some(400));
+        // an instruction that no entry is for
+        assert_eq!(handler(&table, STATE, 20, &state, &asked), None);
+        assert_eq!(handler(&table, IO, u16::MAX, &[], &asked), None);
+    }
+
+    #[test]
+    fn should_ask_about_a_class_of_exceptions_once_for_an_entry() {
+        let table = ExceptionTable::new(vec![
+            of_class(0, 10, 100, "State"),
+            of_class(0, 10, 200, "Runtime"),
+        ]);
+        let asked = RefCell::new(Vec::new());
+
+        assert_eq!(
+            handler(&table, ARGUMENT, 5, &["Runtime"], &asked),
+            Some(200)
+        );
+        // both entries were asked about: the first one said no
+        assert_eq!(*asked.borrow(), ["State", "Runtime"]);
+
+        // the same class again: nothing is asked, whatever the answer would be now
+        for _ in 0..3 {
+            assert_eq!(handler(&table, ARGUMENT, 7, &["State"], &asked), Some(200));
+        }
+        assert_eq!(asked.borrow().len(), 2);
+
+        // another class of exceptions is asked about for itself, and only as far as its entry
+        assert_eq!(handler(&table, STATE, 5, &["State"], &asked), Some(100));
+        assert_eq!(*asked.borrow(), ["State", "Runtime", "State"]);
+        // a class that no entry catches: asked about once, and then known not to be caught
+        assert_eq!(handler(&table, IO, 5, &[], &asked), None);
+        assert_eq!(handler(&table, IO, 5, &["State", "Runtime"], &asked), None);
+        assert_eq!(asked.borrow().len(), 5);
+    }
+
+    #[test]
+    fn should_keep_the_answers_of_each_entry_apart() {
+        // two entries for the same class, for instructions of their own
+        let table = ExceptionTable::new(vec![
+            of_class(0, 10, 100, "State"),
+            of_class(10, 20, 200, "State"),
+        ]);
+        let asked = RefCell::new(Vec::new());
+        assert_eq!(handler(&table, STATE, 5, &["State"], &asked), Some(100));
+        // the other entry was not asked about yet
+        assert_eq!(handler(&table, STATE, 15, &["State"], &asked), Some(200));
+        assert_eq!(asked.borrow().len(), 2);
+        assert_eq!(handler(&table, STATE, 15, &[], &asked), Some(200));
+        assert_eq!(asked.borrow().len(), 2);
+    }
+
+    #[test]
+    fn should_ask_nothing_for_an_entry_that_catches_everything() {
+        let table = ExceptionTable::new(vec![of_any(0, 10, 100)]);
+        let asked = RefCell::new(Vec::new());
+        assert_eq!(handler(&table, STATE, 3, &[], &asked), Some(100));
+        assert_eq!(handler(&table, IO, 3, &[], &asked), Some(100));
+        assert!(asked.borrow().is_empty());
+        // and nothing is made to keep answers in
+        assert!(table.caught.get().is_none());
+
+        let empty = ExceptionTable::new(Vec::new());
+        assert_eq!(handler(&empty, STATE, 0, &[], &asked), None);
+        assert!(empty.caught.get().is_none());
+    }
+
+    #[test]
+    fn should_keep_no_answer_that_could_not_be_found() {
+        let table = ExceptionTable::new(vec![of_class(0, 10, 100, "State")]);
+        let failed = table.find_exception_handler(STATE, 5, |_| {
+            Err(Error::new_execution("the class could not be loaded"))
+        });
+        assert!(failed.is_err());
+        // it is asked again the next time
+        let asked = RefCell::new(Vec::new());
+        assert_eq!(handler(&table, STATE, 5, &["State"], &asked), Some(100));
+        assert_eq!(asked.borrow().len(), 1);
+    }
+
+    #[test]
+    fn should_give_a_handler_anywhere_in_the_code_of_a_method() {
+        let table = ExceptionTable::new(vec![
+            of_class(40_000, 40_010, 65_000, "State"),
+            of_any(40_000, 40_010, u16::MAX),
+        ]);
+        let asked = RefCell::new(Vec::new());
+        assert_eq!(
+            handler(&table, STATE, 40_005, &["State"], &asked),
+            Some(65_000)
+        );
+        assert_eq!(handler(&table, IO, 40_005, &[], &asked), Some(u16::MAX));
     }
 }

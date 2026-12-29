@@ -2,6 +2,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValueKind;
@@ -22,19 +23,20 @@ pub fn construct_exception_and_throw(
         )),
     )?;
 
-    let (exception_name, found_exception_handler) =
-        throw_exception_with_ref(exception_instance_ref, stack_frames)?;
+    let found_exception_handler = throw_exception_with_ref(exception_instance_ref, stack_frames)?;
 
-    trace!("<THROWING> -> exception_name={exception_name}, found_exception_handler={found_exception_handler}");
+    trace!("<THROWING> -> exception_class_name={exception_class_name}, found_exception_handler={found_exception_handler}");
     Ok(())
 }
 
+/// Throws the exception `throwable_ref` on the stack of `stack_frames`: leaves each frame that
+/// has no handler for it, and puts the first frame that has one at its handler, whose pc is
+/// returned. An error of an uncaught exception if no frame of the segment has one.
 pub fn throw_exception_with_ref(
     throwable_ref: i32,
     stack_frames: &mut StackFrames,
-) -> Result<(String, i16)> {
-    let exception_name = HEAP.get_instance_name(throwable_ref)?;
-    trace!("<THROWING> -> about to throw: throwable_ref={throwable_ref}, exception_name={exception_name}");
+) -> Result<u16> {
+    trace!("<THROWING> -> about to throw: throwable_ref={throwable_ref}");
     let found_exception_handler = unwind_stack(throwable_ref, stack_frames)?;
 
     enter_handler(
@@ -43,7 +45,7 @@ pub fn throw_exception_with_ref(
         throwable_ref,
     )?;
 
-    Ok((exception_name, found_exception_handler))
+    Ok(found_exception_handler)
 }
 
 /// Positions a frame at its exception handler: pc at the handler, operand stack discarded and
@@ -58,28 +60,47 @@ pub fn throw_exception_with_ref(
 /// everything else, so for as long as the handler runs this slot is the frame's only operand-stack
 /// root, and an untagged one would hide the in-flight exception — and everything it references,
 /// including its backtrace — from a root scan.
-fn enter_handler(stack_frame: &mut StackFrame, handler_pc: i16, throwable_ref: i32) -> Result<()> {
-    stack_frame.set_pc(handler_pc);
+///
+/// The pc of a handler is a number of 16 bits without a sign: a method has up to 65,535 bytes of
+/// code, and a handler can be anywhere in it.
+fn enter_handler(stack_frame: &mut StackFrame, handler_pc: u16, throwable_ref: i32) -> Result<()> {
+    stack_frame.set_pc(usize::from(handler_pc));
     stack_frame.reset_ex_pc();
     stack_frame.clear_stack(); // according to JVM spec
     stack_frame.push(Slot::Ref(throwable_ref))
 }
 
-fn unwind_stack(throwable_ref: i32, stack_frames: &mut StackFrames) -> Result<i16> {
-    let exception_name = HEAP.get_instance_name(throwable_ref)?;
-    while !stack_frames.is_empty() {
-        let stack_frame = last_frame_mut(stack_frames)?;
-        let exception_table = stack_frame.exception_table();
+/// Leaves the frames of `stack_frames` that have no handler for the exception `throwable_ref`,
+/// and gives the pc of the handler of the first frame that has one.
+///
+/// A handler is for an exception by the class of the exception, which the object has at hand.
+/// What an entry of an exception table catches is kept with the entry, so the name of the class
+/// is read, and compared with the names of the classes that the entries catch, only the first
+/// time an exception of the class comes by an entry.
+fn unwind_stack(throwable_ref: i32, stack_frames: &mut StackFrames) -> Result<u16> {
+    let of_exception = HEAP.class_key(throwable_ref).ok_or_else(|| {
+        Error::new_execution(&format!(
+            "no object with reference {throwable_ref} to throw"
+        ))
+    })?;
+    let mut exception_name = None;
+    let mut is_one_of = |catch_type: &str| -> Result<bool> {
+        let exception_name = match &exception_name {
+            Some(read) => read,
+            None => exception_name.insert(HEAP.get_instance_name(throwable_ref)?),
+        };
+        InstanceChecker::checkcast(exception_name, catch_type)
+    };
+
+    while let Some(stack_frame) = stack_frames.last() {
         let pc = stack_frame.ex_pc() as u16;
-        match exception_table.find_exception_handler(
-            &exception_name,
+        let handler = stack_frame.exception_table().find_exception_handler(
+            of_exception,
             pc,
-            stack_frame.method_name(),
-            stack_frame.current_class_name(),
-        )? {
-            Some(exception_handler) => {
-                return Ok(exception_handler as i16);
-            }
+            &mut is_one_of,
+        )?;
+        match handler {
+            Some(exception_handler) => return Ok(exception_handler),
             None => {
                 stack_frames.propagate_exception();
             }
@@ -93,7 +114,7 @@ fn unwind_stack(throwable_ref: i32, stack_frames: &mut StackFrames) -> Result<i1
 mod tests {
     use super::*;
 
-    const HANDLER_PC: i16 = 7;
+    const HANDLER_PC: u16 = 7;
     const THROWABLE: i32 = 42;
 
     fn frame_at_handler() -> StackFrame {
@@ -123,6 +144,16 @@ mod tests {
     #[test]
     fn should_position_the_frame_at_the_handler() {
         assert_eq!(frame_at_handler().pc(), HANDLER_PC as usize);
+    }
+
+    /// A handler can be anywhere in the code of a method, which has up to 65,535 bytes.
+    #[test]
+    fn should_position_the_frame_at_a_handler_past_the_middle_of_the_code() {
+        for handler_pc in [32_767, 32_768, 44_087, u16::MAX] {
+            let mut stack_frame = StackFrame::for_test(0, 4);
+            enter_handler(&mut stack_frame, handler_pc, THROWABLE).unwrap();
+            assert_eq!(stack_frame.pc(), usize::from(handler_pc));
+        }
     }
 
     /// A call site saved for the exception this handler catches must not locate the next
