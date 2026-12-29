@@ -101,7 +101,7 @@ pub(crate) fn register(object: i32) -> Result<()> {
     let Some(Some(class)) = class else {
         return Ok(());
     };
-    if CLASSES.get_by_id(class)?.has_finalizer()? {
+    if CLASSES.by_id(class)?.has_finalizer()? {
         Executor::invoke_static_method(
             "java/lang/ref/Finalizer",
             "register:(Ljava/lang/Object;)V",

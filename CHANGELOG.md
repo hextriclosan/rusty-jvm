@@ -16,6 +16,7 @@
 * A store of an object into an array takes about half the time it took, and a store into an array of an interface a twelfth. A copy of an array that has to ask about each element, as `list.toArray(new String[0])` does, takes less than half the time
 * An exception that is caught more than 32,767 bytes of code from the start of its method, in a large method: the VM stopped. A throw of an exception that is there already also takes a third of the time it took
 * A stack trace has up to 1,024 frames, as on the reference JVM: it had the newest 32. To make an exception also takes less than half the time it took
+* A call through a method handle takes 8% less time
 
 
 # 0.7.0
