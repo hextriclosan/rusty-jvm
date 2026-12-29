@@ -359,6 +359,47 @@ flowchart LR
 An offset is a number of four bytes. A method has up to 65,535 bytes of code, so a case can
 be further from its switch than a number of two bytes tells.
 
+### 4.4 Where an exception goes on
+
+A method has a table of its handlers (`ExceptionTable` in `vm/stack/stack_frame.rs`). An
+entry is for the instructions from one pc to another, for a class of exceptions or for every
+exception (a `finally`), and it has the pc of its handler. An exception goes to the first
+entry that is for the instruction that threw and that catches the class of the exception
+(JVMS §2.10). If the method has none, its frame is left and the method that called it is
+asked, at the pc of the call.
+
+```mermaid
+flowchart TD
+    T["an exception is thrown"] --> F{"a frame left<br/>in this run?"}
+    F -- no --> U["the run ends with the exception:<br/>whoever started it goes on with it"]
+    F -- yes --> E{"the next entry of its table<br/>that is for the instruction"}
+    E -- "none left" --> P["leave the frame,<br/>release its monitor"]
+    P --> F
+    E -- "for every exception" --> H["pc = the handler of the entry,<br/>the operand stack = the exception alone"]
+    E -- "for a class" --> K{"an answer kept for<br/>the class of the exception?"}
+    K -- "caught" --> H
+    K -- "not caught" --> E
+    K -- "none: the first exception<br/>of its class at this entry" --> N["compare the names of the classes,<br/>keep the answer with the entry"]
+    N --> K
+```
+
+Whether an entry catches an exception is what the class of the exception tells, and it tells
+the same every time. So the names of the classes are compared once for an entry and a class
+of exceptions, and the answer is kept with the entry, by the `ClassKey` of the exception, as
+the answer of a cast is kept (§4.1). The name of the class of an exception is read only for
+that first time. A table keeps answers from the first exception that comes to one of its
+entries for a class: most methods never see one.
+
+| Who throws | How |
+|---|---|
+| `athrow` | the object on the operand stack |
+| an instruction that fails: a null object, an index outside an array, a division by zero, a cast, a store into an array | the VM makes the exception by its constructor, and throws it at the instruction |
+| a native method | it leaves the exception pending for its thread; the call throws it when the native returns |
+| a run of the interpreter inside another one (a class initializer, Java code that a native called) that no frame of its own caught the exception in | the exception comes back as the error of that run, and is thrown at the instruction that started the run |
+
+The pc of a handler is a number of 16 bits without a sign: a handler can be anywhere in the
+65,535 bytes that a method can have.
+
 ---
 
 ## 5. Method Dispatch
