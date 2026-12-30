@@ -393,6 +393,11 @@ of its class, and where the method is a native one or a `synchronized` one, the 
 has the handler make the call: the handler throws the `NullPointerException`, or finds the
 method and keeps it.
 
+A return calls `runtime::return_`, which has the handler of the returns pop the frame, and
+the code leaves. The value goes to the operand stack of the frame that made the call. If
+code made that call, its function finds the frame of the caller on top again, and the
+caller goes on.
+
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
 The code does that in one step that no other thread gets into, as the interpreter does, so

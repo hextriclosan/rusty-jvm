@@ -184,6 +184,49 @@ impl Context<'_, '_> {
         }
     }
 
+    /// Where the code goes on after an instruction that the VM did for it, and that could
+    /// leave the frame anywhere: `done` is how the instruction ended, the run had
+    /// `frames_before` frames before it, and the instruction after it is at `next_pc`.
+    ///
+    /// Returns [`ON`] if the frame is still the one on top and at `next_pc`, the number of
+    /// the block that starts where the frame is if it is elsewhere in its method, and
+    /// [`LEFT`] if the code has to leave: another frame is on top, or the run has ended with
+    /// an error, which is kept for [`enter`], as a panic is.
+    fn gone_after(
+        &mut self,
+        done: std::thread::Result<Result<()>>,
+        frames_before: usize,
+        next_pc: u64,
+    ) -> i64 {
+        match done {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.failed = Some(error);
+                return LEFT;
+            }
+            Err(panic) => {
+                self.panicked = Some(panic);
+                return LEFT;
+            }
+        }
+        if self.frames.len() != frames_before {
+            return LEFT;
+        }
+        let Some(frame) = self.frames.last() else {
+            return LEFT;
+        };
+        let pc = frame.pc();
+        if pc as u64 == next_pc {
+            return ON;
+        }
+        frame
+            .method()
+            .jit()
+            .compiled()
+            .and_then(|compiled| compiled.blocks.number_of_block_at(pc))
+            .map_or(LEFT, |number| number as i64)
+    }
+
     /// The method that a call of compiled code on an object calls by the constant `called`,
     /// for [`call_virtual`]: what the interpreter keeps for the class of the object, if it is
     /// a method that the code can call by itself ([`runs_in_a_frame`]). The frame on top has
@@ -610,34 +653,46 @@ pub(super) extern "C" fn step(context: *mut c_void, pc: u64, depth: u64, next_pc
             .run
             .step_out_of_line(context.frames, context.last_value, context.span)
     }));
-    match done {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            context.failed = Some(error);
-            return LEFT;
-        }
-        Err(panic) => {
-            context.panicked = Some(panic);
-            return LEFT;
-        }
-    }
-    if context.frames.len() != frames_before {
-        return LEFT;
-    }
-    let Some(frame) = context.frames.last() else {
-        return LEFT;
-    };
-    let pc = frame.pc();
-    if pc as u64 == next_pc {
-        return ON;
-    }
-    frame
-        .method()
-        .jit()
-        .compiled()
-        .and_then(|compiled| compiled.blocks.number_of_block_at(pc))
-        .map_or(LEFT, |number| number as i64)
+    context.gone_after(done, frames_before, next_pc)
 }
+
+/// A return for compiled code: of the instruction `opcode` at `pc`, one of the six returns,
+/// which the method runs with an operand stack of `depth` slots.
+///
+/// The frame is popped by the handler of the returns, with all that the handler does
+/// (`Run::return_of_compiled_code`). It is not done by [`step`]: the code knows which
+/// instruction it is, where a step reads the instruction and looks for its handler among
+/// all.
+///
+/// Returns what [`step`] returns for a return: [`LEFT`] as a rule, as the frame is no longer
+/// on top, and the number of a block if the frame is still on top, at a handler of what the
+/// return threw.
+pub(super) extern "C" fn return_(context: *mut c_void, pc: u64, depth: u64, opcode: u64) -> i64 {
+    // a unit test stops the code at a return as it stops it at an instruction of the handler
+    #[cfg(test)]
+    if STOPS_AT.with(std::cell::Cell::get) == Some(pc) {
+        return step_up_to(context, pc, depth, NO_NEXT_PC);
+    }
+    // SAFETY: as in `step`.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    if !context.write_back(pc, depth) {
+        return LEFT;
+    }
+    let frames_before = context.frames.len();
+    let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        context.run.return_of_compiled_code(
+            context.frames,
+            context.last_value,
+            pc as usize,
+            opcode as u8,
+        )
+    }));
+    context.gone_after(done, frames_before, NO_NEXT_PC)
+}
+
+/// What [`step`] is told for the place of the next instruction where there is none: no
+/// instruction is there.
+const NO_NEXT_PC: u64 = u64::MAX;
 
 /// Writes back where the frame is, for compiled code that leaves at an instruction it cannot
 /// do: one whose check failed, as a division by zero. The instruction is the one at `pc`, and

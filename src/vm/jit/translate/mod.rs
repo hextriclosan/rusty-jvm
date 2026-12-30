@@ -24,7 +24,9 @@
 //! that the interpreter has read, call a function of the VM that makes the frame of the
 //! method and calls its code, if it has any (`runtime::call_static` and the three beside it).
 //! Every other instruction is done by the function of the interpreter for one instruction
-//! (`runtime::step`), which is what makes the compiler complete.
+//! (`runtime::step`), which is what makes the compiler complete. A return is done by the
+//! handler of the returns alone (`runtime::return_`): it is by the handler as well, without
+//! the step around it.
 //!
 //! Machine code does not keep the pc of the frame, nor the depth of its operand stack: both
 //! are known for every instruction when the method is compiled. `step` gets them with each
@@ -60,7 +62,7 @@ use super::log::Made;
 use super::runtime::{
     array_length, call_interface, call_special, call_static, call_virtual, cast, drem, frem,
     get_element, get_field, leaves_at, new_instance, number_of, overfull_flag, poll, put_element,
-    put_field, step, Entry, GOES_ON, LEFT, ON,
+    put_field, return_, step, Entry, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -834,15 +836,22 @@ pub(in crate::vm::jit) fn translate_to_call(
                 } else {
                     next_block.filter(|_| goes_on).unwrap_or(leave)
                 };
-                let step = builder.ins().iconst(types::I64, step as i64);
+                // A return has the handler of the returns by a function of its own, which
+                // gets the instruction where the step gets the next pc: the step would read
+                // the instruction, and look for its handler among all.
+                let (function, last) = match op {
+                    IRETURN..=RETURN => (return_ as *const () as usize, i64::from(op)),
+                    _ if goes_on => (step, next as i64),
+                    _ => (step, NO_NEXT),
+                };
+                let function = builder.ins().iconst(types::I64, function as i64);
                 let at = builder.ins().iconst(types::I64, pc as i64);
                 let deep = builder.ins().iconst(types::I64, depth as i64);
-                let next_pc = if goes_on { next as i64 } else { NO_NEXT };
-                let next_pc = builder.ins().iconst(types::I64, next_pc);
+                let last = builder.ins().iconst(types::I64, last);
                 let call = builder.ins().call_indirect(
                     step_signature,
-                    step,
-                    &[context, at, deep, next_pc],
+                    function,
+                    &[context, at, deep, last],
                 );
                 let gone = builder.inst_results(call)[0];
                 let is_on = builder.ins().icmp_imm_s(IntCC::Equal, gone, ON);

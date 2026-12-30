@@ -466,6 +466,37 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// A return for compiled code: what [`Self::step`] does for the return instruction
+    /// `opcode` at `pc`, where the frame on top is, but for the reading of the instruction and
+    /// the look for its handler among all, as the code knows the instruction from when it
+    /// was compiled.
+    ///
+    /// The return is counted for the poll of the safepoint as an instruction is, and is made
+    /// by the handler of the returns, with all that it does: the value goes to the frame of
+    /// the caller, or to `last_value` for the first frame of a run, the monitor of a
+    /// `synchronized` method is released, and an object with a finalizer is noted where the
+    /// constructor of `Object` returns. What it fails with is thrown at the instruction.
+    pub(crate) fn return_of_compiled_code(
+        &mut self,
+        stack_frames: &mut StackFrames,
+        last_value: &mut Vec<i32>,
+        pc: usize,
+        opcode: u8,
+    ) -> Result<()> {
+        self.in_flight.release();
+        if self.poll_is_due() {
+            Self::poll(stack_frames)?;
+        }
+        let frame = last_frame_mut(stack_frames)?;
+        frame.set_bci(pc);
+        frame.reset_ex_pc();
+        match ops_control_processor::process(opcode, stack_frames) {
+            Ok(value) => *last_value = value,
+            Err(error) => Self::throw_at_the_instruction(error, stack_frames)?,
+        }
+        Ok(())
+    }
+
     /// The poll between two instructions: stops the thread here if it was asked to stop, and
     /// collects if that is due. It is done seldom, so it finds the safepoint of the thread by
     /// itself each time.
