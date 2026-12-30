@@ -5290,12 +5290,24 @@ fn should_stop_the_world_under_running_and_blocked_threads() {
 
 #[test]
 fn should_capture_another_thread_stack_trace_via_safepoint() {
-    // main dumps a *running* worker's stack with worker.getStackTrace(). This drives the worker to
-    // a cooperative safepoint (the interpreter polls each iteration), where it snapshots its own
-    // frames; main then sees the method the worker is looping in.
+    // main dumps a *running* worker's stack with worker.getStackTrace(). This stops the world, the
+    // worker at a cooperative safepoint (the interpreter polls each iteration), where it puts the
+    // places of its frames on file; main then sees the method the worker is looping in.
     assert_success(
         "samples.concurrency.threads.ThreadDumpDemo",
         "top=samples.concurrency.threads.ThreadDumpDemo$Spinner.spin\n",
+    );
+}
+
+#[test]
+fn should_show_the_state_and_the_stack_of_a_waiting_thread() {
+    // Another thread sees where a thread waits, in park, wait, sleep and join and on a monitor, with
+    // and without a time, and that it is WAITING, TIMED_WAITING or BLOCKED there. A thread that was
+    // unparked is RUNNABLE again, and one that is not up has no stack.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.concurrency.threads.WaitingThreadStacksExample",
+        ExecutionResult::Success,
     );
 }
 

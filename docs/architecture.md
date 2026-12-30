@@ -1117,10 +1117,10 @@ no lock on it, and `CLASSES` and `METHOD_AREA` are behind concurrent maps and
 per-class init locks. Object
 monitors back `synchronized`/`wait`/`notify`/`join`; interrupts, `sleep`,
 `LockSupport`, atomic `Unsafe` CAS, `ThreadLocal`, and `Thread.getState()` are all
-implemented. A cooperative safepoint (polled by the interpreter loop) lets one
-thread pause another to snapshot its stack for `Thread.getStackTrace()`, and lets
-it stop the world: every thread stops and puts its roots on file, which is what a
-garbage collection starts from.
+implemented. A cooperative safepoint (polled by the interpreter loop) lets a thread
+stop the world: every thread stops and puts on file its roots, which is what a
+garbage collection starts from, and where its frames are, which is what
+`Thread.getStackTrace()` of another thread reads.
 
 See [threading.md](threading.md) for the full design.
 
@@ -1273,8 +1273,6 @@ sequenceDiagram
 - **A class of a module of the platform class loader has the bootstrap loader,** `java.sql`
   for one. Its stack trace element has no name of a loader, where the reference JVM has
   `platform`. A printed line is the same.
-- **The stack of a thread that waits or sleeps is empty** for another thread that asks for
-  it ([threading.md](threading.md) §13).
 - **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
   for datagrams, for multicast and for urgent data, none of the options that only some
   systems have, and none for Windows, where the VM has no selectors either. The VM sends no signal to a thread that waits

@@ -1,15 +1,15 @@
 //! Cooperative safepoints: how a thread gets another one, or all of them, to hold still.
 //!
-//! Two things need that. Reading another thread's call stack, which must not happen while that
-//! thread is mid-instruction, changing its frames. And anything that needs the whole heap to keep
-//! still, a garbage collection first of all, for which every thread that runs Java has to stop:
-//! the world, as it is called, is stopped.
+//! Two things need that: a garbage collection, for which the whole heap has to keep still, and
+//! reading another thread's call stack, which must not happen while that thread is
+//! mid-instruction, changing its frames. For both, every thread that runs Java stops: the world,
+//! as it is called, is stopped.
 //!
 //! No thread is ever stopped from outside. Each one stops itself, at a point where its state is
-//! consistent, a safepoint, and tells what the one that asked needs to know: its stack, or the
-//! references it holds, its roots. Only data a thread collected of itself ever crosses threads,
-//! never a pointer into another thread's frames. The one thing the world reads of a thread by
-//! itself is the table of the local references its native code holds, which thread and world
+//! consistent, a safepoint, and puts on file what the one that asked needs to know: the
+//! references it holds, its roots, and where each of its frames is. Only data a thread collected
+//! of itself ever crosses threads, never a pointer into another thread's frames. The one thing
+//! the world reads of a thread by itself is the table of the local references its native code holds, which thread and world
 //! share for that: native code changes it at every call it makes into the VM, far too often to
 //! hand it over each time.
 //!
@@ -20,8 +20,8 @@
 //! | State   | The thread                                  | The heap                          |
 //! |---------|---------------------------------------------|-----------------------------------|
 //! | running | interprets bytecode or runs VM code         | may read and write it             |
-//! | safe    | is blocked, is in native code that is none  | stays away from it, roots on file |
-//! |         | of the VM's, or waits for the world to start |                                   |
+//! | safe    | is blocked, is in native code that is none  | stays away from it; its roots and |
+//! |         | of the VM's, or waits for the world to start | frames are on file                |
 //!
 //! | From    | To      | When                                                              |
 //! |---------|---------|-------------------------------------------------------------------|
@@ -37,9 +37,9 @@
 //!
 //! A running thread reaches a poll every few thousand bytecodes, so it is never long before it
 //! notices that it was asked to stop. A thread that is blocked would not notice at all, and that is
-//! what the safe state is for: it has put its roots on file before blocking and touches nothing
-//! until it is back, so the world counts as stopped with it still blocked. If it comes back while
-//! the world is stopped, it waits for the world to start before it runs again.
+//! what the safe state is for: it has put its roots and its frames on file before blocking and
+//! touches nothing until it is back, so the world counts as stopped with it still blocked. If it
+//! comes back while the world is stopped, it waits for the world to start before it runs again.
 //!
 //! # Stopping the world
 //!
@@ -62,10 +62,10 @@
 //! - **Whatever may block goes in [`blocking`]**: a read from a pipe, a sleep, a join. Whatever
 //!   waits on a condition variable uses [`wait`] or [`wait_for`]. A thread that blocks while
 //!   running keeps the world from ever stopping.
-//! - **A lock whose holder may run Java while holding it is taken with [`lock`]** or
-//!   [`lock_reentrant`]: its holder can be stopped at a poll with the lock still held, and a
-//!   thread that waited for the lock while running would then wait forever, with the world never
-//!   stopped and so never started again.
+//! - **A lock whose holder may run Java while holding it is taken with [`lock`]**: its
+//!   holder can be stopped at a poll with the lock still held, and a thread that waited for the
+//!   lock while running would then wait forever, with the world never stopped and so never
+//!   started again.
 //! - **A safe thread stays away from the heap and runs no Java.** What goes in [`blocking`] is
 //!   host work only: copy what it needs out of the heap before, and put its results in after.
 //! - **Native code that is none of the VM's own runs [`in_native`]**, and every function it can
@@ -75,9 +75,10 @@
 //! - **No lock that whoever stops the world may need is held across any of the above**: not a
 //!   lock on a part of the heap, above all.
 
-use crate::vm::jni::java_thread::{InFlight, JavaThread};
+use crate::vm::error::Result;
+use crate::vm::jni::java_thread::{FramesOnFile, InFlight, JavaThread};
 use crate::vm::jni::local_frames::LocalFrames;
-use crate::vm::stack::stack_frames_util::{StackElement, StackFramesUtil};
+use crate::vm::stack::stack_frames_util::{FramePlace, StackElement, StackFramesUtil};
 use parking_lot::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard, WaitTimeoutResult,
 };
@@ -85,46 +86,21 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
-
-/// Cap on frames captured per dump — a guard against a pathologically deep stack.
-const MAX_DUMP_DEPTH: usize = 1024;
-/// How long a dumper waits for the target to reach the poll before giving up (e.g. it is blocked in
-/// a native and will not reach a safepoint).
-const DUMP_TIMEOUT: Duration = Duration::from_millis(2000);
-
-/// Why a thread is asked to stop at its next poll: for its stack to be dumped, for the world to
-/// stop, or for both.
-const DUMP: u8 = 1;
-const STOP: u8 = 2;
+use std::time::Duration;
 
 /// Per-thread safepoint state. Held both in the thread's `JavaThread`, for polling, and by the
 /// [`World`], for whoever asks the thread to stop.
 pub(crate) struct Safepoint {
-    /// What the thread is asked to stop for, of [`DUMP`] and [`STOP`]; zero for nothing.
-    requested: AtomicU8,
-    rendezvous: Mutex<Rendezvous>,
-    cv: Condvar,
-}
-
-/// Where a thread hands its stack to the one that asked for it.
-#[derive(Default)]
-struct Rendezvous {
-    /// Whether a dumper is waiting for the stack.
-    wanted: bool,
-    /// The stack, once the target has reached the poll and published it (empty on a collection
-    /// error), until the dumper takes it.
-    collected: Option<Vec<StackElement>>,
+    /// Whether the thread is asked to stop at its next poll.
+    requested: AtomicBool,
 }
 
 impl Safepoint {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            requested: AtomicU8::new(0),
-            rendezvous: Mutex::new(Rendezvous::default()),
-            cv: Condvar::new(),
+            requested: AtomicBool::new(false),
         })
     }
 
@@ -133,21 +109,21 @@ impl Safepoint {
     /// [`Self::poll`] reads it for the interpreter. It is there for as long as the thread
     /// holds its safepoint.
     pub(crate) fn requested_flag(&self) -> *const u8 {
-        self.requested.as_ptr()
+        self.requested.as_ptr().cast()
     }
 
     /// Whether the thread was asked to stop, as its flag says now. Compiled code that found a
     /// reason to call the VM at a poll asks for it: a thread that was asked to stop does so
     /// at once.
     pub(crate) fn asked_to_stop(&self) -> bool {
-        self.requested.load(Ordering::Relaxed) != 0
+        self.requested.load(Ordering::Relaxed)
     }
 
     /// Sets the flag of a safepoint that is nobody's, for a unit test of the poll of compiled
     /// code: the code then takes its thread for one that was asked to stop.
     #[cfg(test)]
     pub(crate) fn ask_to_stop_for_a_test(&self) {
-        self.requested.store(STOP, Ordering::Relaxed);
+        self.request();
     }
 
     /// Cheap check run by the interpreter; no-op unless the thread was asked to stop. `Relaxed` is
@@ -155,40 +131,37 @@ impl Safepoint {
     /// slightly delayed observation just means whoever asked waits a touch longer.
     #[inline]
     pub(crate) fn poll(&self) {
-        if self.requested.load(Ordering::Relaxed) != 0 {
+        if self.requested.load(Ordering::Relaxed) {
             self.reach();
         }
     }
 
-    /// Slow path: hand our own stack to a dumper that wants it, and stay safe for as long as the
-    /// world is stopped.
+    /// Slow path: stay safe for as long as the world is stopped. Leaving the state, when it is
+    /// dropped, is what waits for the world to start.
     #[cold]
     fn reach(&self) {
-        let stack = (self.requested.load(Ordering::Relaxed) & DUMP != 0)
-            .then(|| StackFramesUtil::collect_current_stack(MAX_DUMP_DEPTH).unwrap_or_default());
-        // For the dumper as for a stop of the world, the thread holds still by being safe. Leaving
-        // the state, when this is dropped, is what waits for the world to start.
-        let _safe = Safe::enter();
-        if let Some(stack) = stack {
-            let mut r = self.rendezvous.lock();
-            // not if the dumper gave up in the meantime
-            if r.wanted {
-                r.collected = Some(stack);
-                self.cv.notify_all();
-                while r.wanted {
-                    self.cv.wait(&mut r);
-                }
-            }
-        }
+        drop(Safe::enter());
     }
 
-    fn request(&self, reason: u8) {
-        self.requested.fetch_or(reason, Ordering::Relaxed);
+    fn request(&self) {
+        self.requested.store(true, Ordering::Relaxed);
     }
 
-    fn withdraw(&self, reason: u8) {
-        self.requested.fetch_and(!reason, Ordering::Relaxed);
+    fn withdraw(&self) {
+        self.requested.store(false, Ordering::Relaxed);
     }
+}
+
+/// What a thread puts on file when it becomes safe, for whoever stops the world to read.
+#[derive(Default)]
+struct OnFile {
+    /// The references the thread holds, but for the local ones of its native code. Those of its
+    /// frames come first.
+    roots: Vec<i32>,
+    /// How many of the roots are those of its frames.
+    of_frames: usize,
+    /// Where each of its frames is, oldest first.
+    places: Vec<FramePlace>,
 }
 
 /// A thread that runs Java, as the world knows it.
@@ -202,9 +175,8 @@ struct Mutator {
     /// What they refer to is read off them when the world is stopped: the thread changes them
     /// only while it is running.
     locals: Option<Arc<Mutex<LocalFrames>>>,
-    /// The other references the thread held when it became safe; `None` says that it is
-    /// running.
-    roots: Option<Vec<i32>>,
+    /// What the thread put on file when it became safe; `None` says that it is running.
+    on_file: Option<OnFile>,
     /// Whether the thread waits for the world to start, to run again: it found the world
     /// stopped when what made it safe was over. The next stop of the world waits for it to
     /// have gone on.
@@ -228,8 +200,6 @@ struct World {
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(Mutex::default);
 /// Signalled whenever a mutator becomes safe or goes, and when the world starts again.
 static WORLD_CHANGED: Condvar = Condvar::new();
-/// Serializes dumpers so at most one dump request is outstanding at a time.
-static DUMP_GATE: Mutex<()> = Mutex::new(());
 
 thread_local! {
     /// What the world knows the current thread by, once it is attached.
@@ -237,9 +207,6 @@ thread_local! {
     /// Whether the current thread is safe. Only the thread itself changes its state, so this
     /// always agrees with the world, and saves asking it.
     static IS_SAFE: Cell<bool> = const { Cell::new(false) };
-    /// How many of the roots the current thread has on file are those of its frames, which come
-    /// first.
-    static FRAME_ROOTS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Makes a thread that is about to be spawned known to the world, as the thread `thread_ref` is
@@ -256,7 +223,7 @@ pub(crate) fn announce(thread_ref: i32) -> u64 {
             thread_ref,
             safepoint: None,
             locals: None,
-            roots: Some(Vec::new()),
+            on_file: Some(OnFile::default()),
             held_back: false,
         },
     );
@@ -340,7 +307,7 @@ pub(crate) struct Safe {
 }
 
 impl Safe {
-    /// Puts the roots of the current thread on file and makes it safe.
+    /// Puts the roots and the frames of the current thread on file and makes it safe.
     pub(crate) fn enter() -> Self {
         let id = MUTATOR.get().filter(|_| !IS_SAFE.get());
         if let Some(id) = id {
@@ -378,23 +345,28 @@ impl Drop for Safe {
     }
 }
 
-/// Puts the roots of the current thread, `id`, which is running, on file and makes it safe.
+/// Puts the roots and the frames of the current thread, `id`, which is running, on file and makes
+/// it safe.
 fn make_safe(id: u64) {
-    make_safe_with(id, JavaThread::frame_roots());
+    make_safe_with(id, JavaThread::frames_for_file());
 }
 
-/// [`make_safe`] for a thread whose frames hold `of_frames`, as the caller knows without looking.
-fn make_safe_with(id: u64, of_frames: Vec<i32>) {
-    FRAME_ROOTS.set(of_frames.len());
-    let roots = JavaThread::roots(of_frames);
-    mutator_of(&mut WORLD.lock(), id).roots = Some(roots);
+/// [`make_safe`] for a thread whose frames are as `frames` has them, as the caller knows without
+/// looking.
+fn make_safe_with(id: u64, frames: FramesOnFile) {
+    let on_file = OnFile {
+        of_frames: frames.roots.len(),
+        roots: JavaThread::roots(frames.roots),
+        places: frames.places,
+    };
+    mutator_of(&mut WORLD.lock(), id).on_file = Some(on_file);
     IS_SAFE.set(true);
     WORLD_CHANGED.notify_all();
 }
 
-/// Makes the thread `id` running, unless the world is stopped. If it did, returns the roots the
+/// Makes the thread `id` running, unless the world is stopped. If it did, returns what the
 /// thread had on file.
-fn try_leave(id: u64) -> Option<Vec<i32>> {
+fn try_leave(id: u64) -> Option<OnFile> {
     let mut world = WORLD.lock();
     if world.stopped {
         return None;
@@ -402,13 +374,13 @@ fn try_leave(id: u64) -> Option<Vec<i32>> {
     Some(run_again(&mut world, id))
 }
 
-/// Makes the thread `id` running, once the world is not stopped. Returns the roots the thread
+/// Makes the thread `id` running, once the world is not stopped. Returns what the thread
 /// had on file.
 ///
 /// A thread that finds the world stopped is held back, and the world knows it as such until it
 /// runs: it goes on as soon as the world starts, under the lock it woke up with, and no stop
 /// gets in before it ([`stop_the_world`]).
-fn leave(id: u64) -> Vec<i32> {
+fn leave(id: u64) -> OnFile {
     let mut world = WORLD.lock();
     if world.stopped {
         mutator_of(&mut world, id).held_back = true;
@@ -430,12 +402,12 @@ fn mutator_of(world: &mut World, id: u64) -> &mut Mutator {
         .expect("an attached thread is known to the world")
 }
 
-/// Makes the current thread, `id`, running in `world`, which is not stopped. Returns the roots
+/// Makes the current thread, `id`, running in `world`, which is not stopped. Returns what
 /// the thread had on file.
-fn run_again(world: &mut World, id: u64) -> Vec<i32> {
-    let roots = mutator_of(world, id).roots.take();
+fn run_again(world: &mut World, id: u64) -> OnFile {
+    let on_file = mutator_of(world, id).on_file.take();
     IS_SAFE.set(false);
-    roots.unwrap_or_default()
+    on_file.unwrap_or_default()
 }
 
 /// Runs `work`, which may block for as long as it likes, with the current thread safe.
@@ -462,7 +434,7 @@ pub(crate) fn in_native<T>(code: impl FnOnce() -> T) -> T {
 /// [`in_vm`] until this is dropped, which makes it safe as it was, with its roots on file anew.
 ///
 /// Native code calls into the VM all the time, so the end of the stretch does as little as it
-/// can. The roots of the frames are not looked up again: the frames of a thread do not change
+/// can. The frames are not gone through again: the frames of a thread do not change
 /// while it is in native code, whatever that code calls, since the Java it has the VM run
 /// meanwhile runs in frames of its own, which are gone by the time it is back. And what the VM
 /// noted as in flight during the stretch is forgotten, as an interpreter loop forgets it between
@@ -471,9 +443,9 @@ pub(crate) fn in_native<T>(code: impl FnOnce() -> T) -> T {
 ///
 /// For a thread that was running anyway it is nothing at all.
 pub(crate) struct InVm {
-    /// For a thread this made running: the thread, the roots of its frames, and the objects in
-    /// flight on it from here on.
-    resume: Option<(u64, Vec<i32>, InFlight)>,
+    /// For a thread this made running: the thread, its frames as it had them on file, and the
+    /// objects in flight on it from here on.
+    resume: Option<(u64, FramesOnFile, InFlight)>,
     _not_send: PhantomData<Rc<()>>,
 }
 
@@ -489,9 +461,13 @@ impl InVm {
 /// for the world to start, if it is stopped.
 pub(crate) fn in_vm() -> InVm {
     let resume = MUTATOR.get().filter(|_| IS_SAFE.get()).map(|id| {
-        let mut of_frames = leave(id);
-        of_frames.truncate(FRAME_ROOTS.get());
-        (id, of_frames, JavaThread::in_flight())
+        let mut on_file = leave(id);
+        on_file.roots.truncate(on_file.of_frames);
+        let frames = FramesOnFile {
+            roots: on_file.roots,
+            places: on_file.places,
+        };
+        (id, frames, JavaThread::in_flight())
     });
     InVm {
         resume,
@@ -501,9 +477,9 @@ pub(crate) fn in_vm() -> InVm {
 
 impl Drop for InVm {
     fn drop(&mut self) {
-        if let Some((id, of_frames, in_flight)) = self.resume.take() {
+        if let Some((id, frames, in_flight)) = self.resume.take() {
             in_flight.release();
-            make_safe_with(id, of_frames);
+            make_safe_with(id, frames);
         }
     }
 }
@@ -540,30 +516,7 @@ pub(crate) fn wait_for<T>(
 /// the world may need it. It is held back until the world starts, runs, and takes the lock if
 /// it is free then. If another thread has it by then, the thread waits for it anew, safe: it
 /// never waits for the lock while it runs.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    if let Some(guard) = mutex.try_lock() {
-        return guard;
-    }
-    // a thread the world does not know, or one that is safe already, only waits
-    let Some(id) = MUTATOR.get().filter(|_| !IS_SAFE.get()) else {
-        return mutex.lock();
-    };
-    loop {
-        make_safe(id);
-        let guard = mutex.lock();
-        if try_leave(id).is_some() {
-            return guard;
-        }
-        drop(guard);
-        leave(id);
-        if let Some(guard) = mutex.try_lock() {
-            return guard;
-        }
-    }
-}
-
-/// [`lock`] for a reentrant lock.
-pub(crate) fn lock_reentrant<T>(mutex: &ReentrantMutex<T>) -> ReentrantMutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &ReentrantMutex<T>) -> ReentrantMutexGuard<'_, T> {
     // taken at once by the thread that holds it already
     if let Some(guard) = mutex.try_lock() {
         return guard;
@@ -599,6 +552,18 @@ impl StoppedWorld {
     pub(crate) fn roots(&self) -> &[i32] {
         &self.roots
     }
+
+    /// Where each frame of the thread `thread_ref` is the `java.lang.Thread` of is, oldest first:
+    /// none for a thread that is not up yet. `None` if the world has no such thread.
+    fn frames_of(&self, thread_ref: i32) -> Option<Vec<FramePlace>> {
+        let world = WORLD.lock();
+        let mut mutators = world.mutators.values();
+        let mutator = mutators.find(|mutator| mutator.thread_ref == thread_ref)?;
+        mutator
+            .on_file
+            .as_ref()
+            .map(|on_file| on_file.places.clone())
+    }
 }
 
 impl Drop for StoppedWorld {
@@ -607,7 +572,7 @@ impl Drop for StoppedWorld {
         world.stopped = false;
         world.turn += 1;
         for safepoint in world.mutators.values().filter_map(|m| m.safepoint.as_ref()) {
-            safepoint.withdraw(STOP);
+            safepoint.withdraw();
         }
         drop(world);
         WORLD_CHANGED.notify_all();
@@ -636,15 +601,15 @@ pub(crate) fn stop_the_world() -> StoppedWorld {
     }
     world.stopped = true;
     for safepoint in world.mutators.values().filter_map(|m| m.safepoint.as_ref()) {
-        safepoint.request(STOP);
+        safepoint.request();
     }
-    while world.mutators.values().any(|m| m.roots.is_none()) {
+    while world.mutators.values().any(|m| m.on_file.is_none()) {
         WORLD_CHANGED.wait(&mut world);
     }
     let mut roots = Vec::new();
     for mutator in world.mutators.values() {
         roots.push(mutator.thread_ref);
-        roots.extend(mutator.roots.iter().flatten());
+        roots.extend(mutator.on_file.iter().flat_map(|on_file| &on_file.roots));
         if let Some(locals) = &mutator.locals {
             roots.extend(locals.lock().targets());
         }
@@ -654,40 +619,17 @@ pub(crate) fn stop_the_world() -> StoppedWorld {
     StoppedWorld { roots, _safe: safe }
 }
 
-/// Drives `thread_ref` to a safepoint and returns its stack (newest frame first). Returns `None` if
-/// the thread is not running Java, or does not reach a safepoint within [`DUMP_TIMEOUT`] (e.g. it
-/// is blocked in a native and never polls).
-pub(crate) fn dump_stack(thread_ref: i32) -> Option<Vec<StackElement>> {
-    let safepoint = WORLD
-        .lock()
-        .mutators
-        .values()
-        .find(|mutator| mutator.thread_ref == thread_ref)
-        .and_then(|mutator| mutator.safepoint.clone())?;
-    // Whoever holds the gate waits for its target, so the gate is waited for safe, too.
-    let _gate = lock(&DUMP_GATE);
-
-    let mut r = safepoint.rendezvous.lock();
-    r.wanted = true;
-    r.collected = None;
-    safepoint.request(DUMP);
-
-    let start = Instant::now();
-    while r.collected.is_none() {
-        let elapsed = start.elapsed();
-        if elapsed >= DUMP_TIMEOUT {
-            break;
-        }
-        wait_for(&safepoint.cv, &mut r, DUMP_TIMEOUT - elapsed);
-    }
-    let result = r.collected.take();
-
-    // Let the target go if it stopped, and withdraw the request so that a target that never
-    // arrived (timeout) does not stop for it later.
-    r.wanted = false;
-    safepoint.withdraw(DUMP);
-    safepoint.cv.notify_all();
-    result
+/// The stack of the thread `thread_ref` is the `java.lang.Thread` of, newest frame first and
+/// `max_depth` frames at most, whatever the thread does: it runs, or is blocked. `None` if no such
+/// thread runs Java.
+///
+/// The world is stopped only for as long as it takes to copy the places of the frames. What they
+/// are places of is there for as long as the VM runs, and is looked at when the world runs again.
+pub(crate) fn dump_stack(thread_ref: i32, max_depth: usize) -> Result<Option<Vec<StackElement>>> {
+    let places = stop_the_world().frames_of(thread_ref);
+    places
+        .map(|places| StackFramesUtil::elements_at(places.into_iter().rev(), max_depth))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -695,7 +637,9 @@ mod tests {
     use super::*;
     use crate::vm::jni::handles;
     use crate::vm::stack::slot::Slot;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame, StackFrames};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::thread;
 
@@ -790,6 +734,61 @@ mod tests {
         worker.join().unwrap();
     }
 
+    fn frame_of(method_name: &str) -> StackFrame {
+        let method = FrameMethod::new(
+            Arc::new(method_name.to_string()),
+            Arc::new("Test".to_string()),
+            0,
+            0,
+            Arc::new(Vec::new()),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        );
+        StackFrame::new(method.kept())
+    }
+
+    /// Whoever wants the stack of a thread gets it from what the thread put on file, however long
+    /// the thread stays blocked: there is nothing it waits for.
+    #[test]
+    fn should_give_the_stack_of_a_blocked_thread() {
+        let _one = ONE_AT_A_TIME.lock();
+        // no object of the heap has it, and the world only tells its threads apart by it
+        const THREAD: i32 = 4711;
+        let (release, released) = mpsc::channel::<()>();
+        let (blocked, is_blocked) = mpsc::channel();
+        let announced = announce(THREAD);
+        // a thread that is not up yet has a stack, with nothing on it
+        assert_eq!(dump_stack(THREAD, 10).unwrap().map(|s| s.len()), Some(0));
+
+        let worker = thread::spawn(move || {
+            let _attached = attach(Some(announced));
+            let mut frames = StackFrames::new(["outer:()V", "inner:()V"].map(frame_of).into());
+            let _segment = JavaThread::register_stack_frames(&mut frames);
+            blocking(|| {
+                blocked.send(()).unwrap();
+                released.recv().unwrap();
+            });
+        });
+        is_blocked.recv().unwrap();
+
+        let world = stop_the_world();
+        let names = |places: Vec<FramePlace>| {
+            let names = places.iter().map(FramePlace::method_name);
+            names.map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            world.frames_of(THREAD).map(names),
+            Some(vec!["outer:()V".to_string(), "inner:()V".to_string()])
+        );
+        assert!(world.frames_of(THREAD + 1).is_none());
+        drop(world);
+
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        // it is gone, and its stack with it
+        assert!(dump_stack(THREAD, 10).unwrap().is_none());
+    }
+
     #[test]
     fn should_stop_the_world_with_a_thread_in_native_code() {
         let _one = ONE_AT_A_TIME.lock();
@@ -876,7 +875,7 @@ mod tests {
             }
             // the VM called itself: what it noted for the call is its own business still
             assert!(!is_safe());
-            let roots = JavaThread::roots(JavaThread::frame_roots());
+            let roots = JavaThread::roots(Vec::new());
             assert!(roots.contains(&61) && roots.contains(&62));
         })
         .join()
@@ -1107,7 +1106,7 @@ mod tests {
     #[test]
     fn should_wait_for_a_lock_anew_when_another_thread_took_it_while_the_world_was_stopped() {
         let _one = ONE_AT_A_TIME.lock();
-        let mutex = Arc::new(Mutex::new(()));
+        let mutex = Arc::new(ReentrantMutex::new(()));
         let held = mutex.lock();
         let (known_as, is_known_as) = mpsc::channel();
         let (taken, was_taken) = mpsc::channel();
@@ -1146,7 +1145,7 @@ mod tests {
     #[test]
     fn should_wait_safe_for_a_lock_that_is_held() {
         let _one = ONE_AT_A_TIME.lock();
-        let mutex = Arc::new(Mutex::new(()));
+        let mutex = Arc::new(ReentrantMutex::new(()));
         let held = mutex.lock();
         let (taken, was_taken) = mpsc::channel();
         let worker = {

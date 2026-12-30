@@ -5,12 +5,21 @@ use crate::vm::jni::local_frames::LocalFrames;
 use crate::vm::safepoint::{self, Safepoint};
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
+use crate::vm::stack::stack_frames_util::FramePlace;
 use jni_sys::{JNIEnv, JNINativeInterface_};
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// The frames of a thread, as it puts them on file at a safepoint.
+pub(crate) struct FramesOnFile {
+    /// The references they hold.
+    pub(crate) roots: Vec<i32>,
+    /// Where each of them is, oldest first.
+    pub(crate) places: Vec<FramePlace>,
+}
 
 /// Represents a JVM thread for JNI purposes.
 ///
@@ -465,11 +474,11 @@ impl JavaThread {
     /// local references of its native code are not among them: those the world reads by itself,
     /// off the table the thread shares with it ([`jni_locals`](Self::jni_locals)).
     ///
-    /// What its frames hold is `of_frames`, which the caller has from [`frame_roots`] and which
-    /// comes first in what is returned. A caller that has it from earlier, and knows the frames
-    /// not to have changed since, saves the thread going through its stack again.
+    /// What its frames hold is `of_frames`, which the caller has from [`frames_for_file`] and
+    /// which comes first in what is returned. A caller that has it from earlier, and knows the
+    /// frames not to have changed since, saves the thread going through its stack again.
     ///
-    /// [`frame_roots`]: Self::frame_roots
+    /// [`frames_for_file`]: Self::frames_for_file
     pub(crate) fn roots(of_frames: Vec<i32>) -> Vec<i32> {
         let mut roots = of_frames;
         let not_null = |reference: &i32| *reference != 0;
@@ -483,21 +492,27 @@ impl JavaThread {
         roots
     }
 
-    /// What the frames of the calling thread keep alive, in every segment of its stack: the
-    /// first part of its [`roots`](Self::roots).
-    pub(crate) fn frame_roots() -> Vec<i32> {
+    /// What the frames of the calling thread give for whoever stops it, in every segment of its
+    /// stack: what they keep alive, the first part of its [`roots`](Self::roots), and where each
+    /// of them is.
+    pub(crate) fn frames_for_file() -> FramesOnFile {
         let mut roots = Vec::new();
+        let mut places = Vec::new();
         JAVA_THREAD.with(|t| {
             for &segment in t.stack_frames.borrow().iter() {
                 // SAFETY: as in `with_frames`: every pointer is to a live `StackFrames` that an
                 // `Engine::execute` on the call stack owns, and nothing changes any of them while
                 // the thread is here, collecting.
                 let frames = unsafe { &*segment };
-                roots.extend(frames.iter().flat_map(StackFrame::roots));
+                places.reserve(frames.len());
+                for frame in frames.iter() {
+                    roots.extend(frame.roots());
+                    places.push(FramePlace::of(frame));
+                }
             }
         });
         roots.retain(|reference| *reference != 0);
-        roots
+        FramesOnFile { roots, places }
     }
 
     /// Runs `f` on the local references of the calling thread. `f` must not come back here, and so
@@ -674,19 +689,19 @@ mod in_flight_tests {
         let outer = JavaThread::in_flight();
         JavaThread::hold_in_flight(5);
         JavaThread::hold_in_flight(0); // null refers to no object
-        assert_eq!(JavaThread::roots(JavaThread::frame_roots()), vec![5]);
+        assert_eq!(JavaThread::roots(Vec::new()), vec![5]);
 
         // a nested interpreter loop forgets what was noted since it started, and no more
         let inner = JavaThread::in_flight();
         JavaThread::hold_in_flight(6);
-        assert_eq!(JavaThread::roots(JavaThread::frame_roots()), vec![5, 6]);
+        assert_eq!(JavaThread::roots(Vec::new()), vec![5, 6]);
         inner.release();
-        assert_eq!(JavaThread::roots(JavaThread::frame_roots()), vec![5]);
+        assert_eq!(JavaThread::roots(Vec::new()), vec![5]);
         inner.release();
-        assert_eq!(JavaThread::roots(JavaThread::frame_roots()), vec![5]);
+        assert_eq!(JavaThread::roots(Vec::new()), vec![5]);
 
         outer.release();
-        assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+        assert!(JavaThread::roots(Vec::new()).is_empty());
     }
 
     #[test]
@@ -695,19 +710,19 @@ mod in_flight_tests {
         // last one, and one after some was
         let in_flight = JavaThread::in_flight();
         in_flight.release();
-        assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+        assert!(JavaThread::roots(Vec::new()).is_empty());
 
         for instruction in 1..=3 {
             JavaThread::hold_in_flight(instruction);
             JavaThread::hold_in_flight(instruction + 10);
             assert_eq!(
-                JavaThread::roots(JavaThread::frame_roots()),
+                JavaThread::roots(Vec::new()),
                 vec![instruction, instruction + 10]
             );
             in_flight.release();
-            assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+            assert!(JavaThread::roots(Vec::new()).is_empty());
             in_flight.release();
-            assert!(JavaThread::roots(JavaThread::frame_roots()).is_empty());
+            assert!(JavaThread::roots(Vec::new()).is_empty());
         }
     }
 }

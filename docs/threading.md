@@ -143,12 +143,12 @@ using that exact JVMTI bit encoding:
 | `NEW` | `0x00` | field default / spawn rollback |
 | `RUNNABLE` | `0x05` | at `start0` (before spawn) and for the main thread |
 | `BLOCKED` | `0x401` | contending for a monitor (`enter`, and re-entry after `wait`) |
-| `WAITING` | `0x11` | `Object.wait()` with no timeout |
-| `TIMED_WAITING` | `0x21` | `Object.wait(t)` and `Thread.sleep` |
+| `WAITING` | `0x11` | `Object.wait()` and `LockSupport.park()` with no timeout |
+| `TIMED_WAITING` | `0x21` | `Object.wait(t)`, `LockSupport.parkNanos` and `Thread.sleep` |
 | `TERMINATED` | `0x02` | thread exit |
 
 `BLOCKED` is written only when a monitor is actually contended, so the uncontended
-lock path is untouched. A waiter's full sequence is
+lock path is untouched. So is a `park` that finds its permit granted. A waiter's full sequence is
 `RUNNABLE → WAITING/TIMED_WAITING → BLOCKED (re-acquiring) → RUNNABLE`, matching
 HotSpot (since `notify` is usually issued while still holding the lock, the
 re-acquire window is real).
@@ -240,8 +240,8 @@ asserted in `tests/integration_tests.rs`): spawning + per-thread `currentThread`
 per-thread uncaught-exception dispatch, `join`, `synchronized` mutual exclusion,
 `wait`/`notify`, `notifyAll` waking *all* waiters, `sleep`, interrupting a
 sleeping/waiting thread, `getState` transitions, `ThreadLocal` isolation +
-`remove`, current-thread `getStackTrace`, dumping a *running* thread's stack via a
-safepoint, and a bounded `ThreadEdgeCasesDemo`
+`remove`, current-thread `getStackTrace`, the stack of a running thread and
+of one that waits in each way there is (`WaitingThreadStacksExample`), and a bounded `ThreadEdgeCasesDemo`
 covering reentrant `wait` depth restore, interrupt-status semantics, timed-wait
 timeout, `BLOCKED` observation, double-`start` rejection, and atomic CAS under
 contention. Each edge-case scenario is deterministic and bounded — it throws a
@@ -249,10 +249,10 @@ diagnostic on regression rather than hanging.
 
 ## 11. Safepoints, cross-thread stack traces and stopping the world (`vm/safepoint.rs`)
 
-Reading another thread's call stack safely requires that thread to be paused at a
-consistent point, not mid-instruction mutating its frames. Anything that needs the
-whole heap to keep still, a garbage collection first of all, requires that of
-*every* thread. A **cooperative safepoint** provides both: no thread is ever
+A garbage collection needs the whole heap to keep still, and reading another
+thread's call stack needs that thread not to be mid-instruction, changing its
+frames. For both, *every* thread stops, at a point where its state is consistent, a
+**cooperative safepoint**: no thread is ever
 stopped from outside. The interpreter [`poll`](vm/safepoint.rs)s a per-thread flag
 periodically (every ~4096 bytecodes — a local counter test each iteration, so the
 hot loop pays only a register increment; the poll is measurably free), and a
@@ -268,7 +268,7 @@ itself ever crosses threads — never a live pointer into another thread's frame
 - **safe**: it is blocked, is in the native code of a library, or waits for the
   world to start. It stays away from the heap, and has put its *roots* on file —
   every reference it holds: in its frames, its temporary root scopes, its pending
-  exception, its `Thread` object. The local references of its native code it does
+  exception, its `Thread` object — and where each of its frames is. The local references of its native code it does
   not put on file: the world reads them off the table the thread keeps them in.
 
 A thread only ever changes its own state. It becomes safe before it blocks —
@@ -287,7 +287,7 @@ long as it takes (`safepoint::in_vm`), after waiting for the world to start if i
 is stopped, and makes it safe again when it returns.
 
 That happens at every call native code makes, so little is done for it. The roots
-of the frames are kept from the call of the native method: the frames of a thread
+and the places of the frames are kept from the call of the native method: the frames of a thread
 do not change while it is in native code. What the VM noted as in flight for the
 function is forgotten when it returns, so that what native code drops is garbage
 then, not only when the native method is over. And the local references, by which
@@ -340,14 +340,17 @@ whoever stopped the world may need it. When it runs, it takes the lock again:
 | The lock | How the thread takes it again |
 |---|---|
 | of a condition (`safepoint::wait`, `wait_for`) | with a plain `lock()`, as a running thread takes it anywhere. Its holders keep it for a moment only. |
-| one whose holder may run Java (`safepoint::lock`, `lock_reentrant`) | only if it is free. If another thread has it by then, the thread is safe again and waits for it anew: it never waits for such a lock while it runs. |
+| one whose holder may run Java (`safepoint::lock`) | only if it is free. If another thread has it by then, the thread is safe again and waits for it anew: it never waits for such a lock while it runs. |
 
-**Stack traces.** `Thread.getStackTrace()` on another thread raises that thread's
-flag only. The target reaches the poll, **collects its own stack**, hands the
-owned frame data to the dumper via a mutex, and stays safe until the dumper has
-taken it; `getStackTrace0` then turns the frames into `StackTraceElement`s through
-the same backtrace path as `fillInStackTrace`. The dumper is safe while it waits.
-The current thread collects directly.
+**Stack traces.** A thread that becomes safe puts on file, with its roots, **where
+each of its frames is**: the method and the instruction (`FramePlace`), which it
+has at hand as it goes through its frames for the roots anyway.
+`Thread.getStackTrace()` on another thread stops the world, copies the places of
+that thread and starts the world again. So it makes no difference whether the
+thread runs, or is blocked in `park`, `wait`, `sleep`, on a monitor or in a read.
+`getStackTrace0` then finds the lines and turns the frames into
+`StackTraceElement`s through the same backtrace path as `fillInStackTrace`. The
+current thread reads its frames directly.
 
 ## 12. Writing VM code that can be stopped
 
@@ -361,7 +364,7 @@ VM code keeps that true by five rules:
    are only ever held for a moment (rule 2): a thread that comes back from the
    wait while the world is stopped takes it again as it is, when it runs.
 2. **A lock whose holder may run Java while holding it is taken with
-   `safepoint::lock`** (`lock_reentrant` for the class initialization lock). Its
+   `safepoint::lock`**, as the class initialization lock is. Its
    holder can be stopped at a poll with the lock still held; a thread that waited
    for the lock while running would then wait forever, and so would the stop. A
    lock that is only ever held for a moment, with no Java, no blocking and no wait
@@ -387,12 +390,10 @@ there too.
 
 ## 13. Known boundaries
 
-- **Dumping a *blocked* thread.** A stack dump (§11) needs its target to reach a
-  poll. A thread blocked in a native (`Object.wait`, `park`, `sleep`) never does,
-  so a dump of it times out and yields an empty trace: it is safe, but its roots
-  are on file, not its stack. `Thread.getAllStackTraces` / `dumpThreads`
-  (all-thread enumeration) are likewise not wired up yet. Dumping running threads
-  and the current thread works.
+- **`Thread.getAllStackTraces`** / `dumpThreads` (all-thread enumeration) are not
+  wired up yet. The stack of any one thread is there (§11).
+- **The main thread** is not alive for `isAlive()`, so a `join` of it returns at
+  once.
 - **Parallel streams / `ForkJoinPool`** are *correct* (atomic CAS fixed the
   coordination) but too slow to run reliably under interpretation — the pool
   over-provisions one busy-spinning worker per core. The `should_support_java_streams`

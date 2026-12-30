@@ -14,7 +14,7 @@ use crate::vm::{monitor, safepoint, threads};
 use std::time::{Duration, Instant};
 use tracing::error;
 
-/// Cap on frames captured by `getStackTrace0` (matches the safepoint dump cap).
+/// The most frames that `getStackTrace0` gives: HotSpot's `MaxJavaStackTraceDepth`.
 const MAX_STACK_DEPTH: usize = 1024;
 
 /// `java/lang/Thread.registerNatives()V`
@@ -126,16 +126,16 @@ pub(crate) fn interrupt0(this: i32) -> Result<()> {
 /// `java/lang/Thread.getStackTrace0()[Ljava/lang/StackTraceElement;` (JDK 27+)
 ///
 /// Returns this thread's stack as a `StackTraceElement[]` (or null → the caller reports an empty
-/// trace). For another thread, the stack is snapshotted by driving it to a [`safepoint`]; a thread
-/// that never reaches one within the timeout (e.g. blocked in a native) yields null. The collected
+/// trace). For another thread, the stack is read with the world stopped ([`safepoint`]), so it
+/// makes no difference whether that thread runs or is blocked; null if it has ended. The
 /// frames are turned into `StackTraceElement`s via the same backtrace path as `fillInStackTrace`.
 pub(crate) fn get_stack_trace0(this: i32) -> Result<i32> {
     let frames = if JavaThread::current_thread() == Some(this) {
         StackFramesUtil::collect_current_stack(MAX_STACK_DEPTH)?
     } else {
-        match safepoint::dump_stack(this) {
+        match safepoint::dump_stack(this, MAX_STACK_DEPTH)? {
             Some(frames) => frames,
-            None => return Ok(0), // null: the thread didn't reach a safepoint (or isn't registered)
+            None => return Ok(0),
         }
     };
 

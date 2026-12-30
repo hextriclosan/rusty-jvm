@@ -61,6 +61,36 @@ pub(crate) struct SeenByACallerWalk {
     skipped: bool,
 }
 
+/// Where a frame is, as the frame tells it by itself, with nothing looked up: a thread takes it
+/// of each of its frames whenever it stops at a safepoint, and somebody asks for a trace of it
+/// next to never. It becomes a [`StackElement`] then.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FramePlace {
+    method: &'static FrameMethod,
+    /// Of the instruction that called the method of the frame above it, or that threw. The live
+    /// `pc` of a frame that called has already moved past the call, and would give the line
+    /// after it.
+    pc: u16,
+    bci: u16,
+}
+
+impl FramePlace {
+    /// Of `frame`, at the instruction it is at.
+    pub(crate) fn of(frame: &StackFrame) -> Self {
+        Self {
+            method: frame.method(),
+            pc: frame.ex_pc() as u16,
+            bci: frame.bci() as u16,
+        }
+    }
+
+    /// The name and the descriptor of the method the frame is of.
+    #[cfg(test)]
+    pub(crate) fn method_name(&self) -> &'static str {
+        self.method.method_name()
+    }
+}
+
 /// One frame of a stack trace: what is read off the frame when the trace is taken. The rest
 /// of what a `StackTraceElement` tells is found by it when somebody asks for the elements,
 /// which is seldom: most exceptions are caught and never asked.
@@ -79,11 +109,13 @@ impl StackElement {
     /// Of `frame`, at the instruction it is at: the one that called the method of the frame
     /// above it, or that threw.
     fn of(frame: &StackFrame) -> Self {
-        // The pc of the call (`ex_pc`): the live `pc` of a frame that called has already moved
-        // past the call, and would give the line after it.
-        let line_number =
-            StackFramesUtil::extract_line_number(frame.line_numbers(), frame.ex_pc());
-        Self::new(frame.method(), line_number, frame.bci() as u16)
+        Self::at(FramePlace::of(frame))
+    }
+
+    /// Of the frame that is at `place`.
+    fn at(place: FramePlace) -> Self {
+        let line_number = place.method.line_at(place.pc.into());
+        Self::new(place.method, line_number, place.bci)
     }
 
     /// Whether the frame is one of a native method.
@@ -300,24 +332,31 @@ impl StackFramesUtil {
 
     /// Collects the calling thread's full stack, newest frame first (index 0 = the currently
     /// executing method), up to `max_stack_size` frames. Unlike [`Self::collect_stack_trace`] this
-    /// applies no throwable-specific frame skipping — it is used to snapshot an arbitrary thread's
-    /// stack (e.g. `Thread.getStackTrace`) at a safepoint, where the newest frame is wherever the
-    /// thread was paused. The frames that [a stack trace leaves
-    /// out](Self::is_out_of_stack_traces) are not in it either.
+    /// applies no throwable-specific frame skipping: it is what `Thread.getStackTrace` gives.
     pub fn collect_current_stack(max_stack_size: usize) -> Result<Vec<StackElement>> {
         JavaThread::with_frames(|frames| {
-            let mut elements = Vec::new();
-            for frame in frames {
-                if elements.len() >= max_stack_size {
-                    break;
-                }
-                if Self::is_out_of_stack_traces(frame.method())? {
-                    continue;
-                }
-                elements.push(StackElement::of(frame));
-            }
-            Ok::<_, Error>(elements)
+            Self::elements_at(frames.map(FramePlace::of), max_stack_size)
         })?
+    }
+
+    /// The stack trace of a thread whose frames are at `places`, newest first: up to
+    /// `max_stack_size` of them, without those that [a stack trace leaves
+    /// out](Self::is_out_of_stack_traces).
+    pub(crate) fn elements_at(
+        places: impl Iterator<Item = FramePlace>,
+        max_stack_size: usize,
+    ) -> Result<Vec<StackElement>> {
+        let mut elements = Vec::new();
+        for place in places {
+            if elements.len() >= max_stack_size {
+                break;
+            }
+            if Self::is_out_of_stack_traces(place.method)? {
+                continue;
+            }
+            elements.push(StackElement::at(place));
+        }
+        Ok(elements)
     }
 
     pub fn extract_line_number(line_numbers: &BTreeMap<u16, u16>, pc: usize) -> u16 {
