@@ -179,6 +179,7 @@ jni_types! {
     byte_array                : ref   | i32  | jbyteArray   | "[B";
     byte_array_array          : ref   | i32  | jobjectArray | "[[B";
     int_array                 : ref   | i32  | jintArray    | "[I";
+    long_array                : ref   | i32  | jarray       | "[J";
     class_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/Class;";
     object_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Object;";
     stack_trace_element_array : ref   | i32  | jobjectArray | "[Ljava/lang/StackTraceElement;";
@@ -737,6 +738,12 @@ builtin_natives! {
     "sun/nio/ch/UnixFileDispatcherImpl": static fn unmap0(address: long, length: long) -> int => sn::platform_file_dispatcher::unmap0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn isOther0(fd: file_descriptor) -> boolean => sn::platform_file_dispatcher::is_other0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn seek0(fd: file_descriptor, off: long) -> long => sn::platform_file_dispatcher::seek0;
+    "sun/nio/ch/FileKey": static fn init(fd: file_descriptor, file_info: long_array) -> void => sn::platform_file_dispatcher::unix::init_file_key;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn available0(fd: file_descriptor) -> int => sn::platform_file_dispatcher::unix::available0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn pwrite0(fd: file_descriptor, address: long, len: int, pos: long) -> int => sn::platform_file_dispatcher::unix::pwrite0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::unix::force0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn lock0(fd: file_descriptor, blocking: boolean, pos: long, size: long, shared: boolean) -> int => sn::platform_file_dispatcher::unix::lock0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn release0(fd: file_descriptor, pos: long, size: long) -> void => sn::platform_file_dispatcher::unix::release0;
     }
 
     #[cfg(windows)]
@@ -809,6 +816,11 @@ builtin_natives! {
     #[cfg(target_os = "linux")]
     {
     "sun/nio/ch/FileDispatcherImpl": static fn init0() -> void => sn::platform_file_dispatcher::linux::init0;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+    "sun/nio/ch/FileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::unix::force0;
     }
 
     #[cfg(windows)]

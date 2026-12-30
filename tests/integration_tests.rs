@@ -4588,6 +4588,36 @@ fn should_support_file_dispatcher_for_various_os() {
     );
 }
 
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
+fn should_force_and_lock_a_file_channel() {
+    // What a file channel does beside reading and writing at its place. It writes at a place
+    // that is given, from a buffer of the heap and from a direct one, and its own place stays.
+    // It has the system write the file to the device. It locks the whole file and parts of it,
+    // shared or not: a part that meets a lock of this VM is refused, by another channel of the
+    // same file as well, and a lock goes with its release, its close and the close of its
+    // channel. And a stream of the channel tells how much of the file is left to read.
+    let (file_path, _guard) = tmp_file("file_channel_force_and_lock.txt");
+    assert_success_with_args(
+        "samples.nio.filechannelforceandlock.FileChannelForceAndLockExample",
+        &[&file_path],
+        "written at a place: 5, the channel is at 10 of 12\n\
+         forced: 012abc6789XY\n\
+         whole: valid true, shared false, from 0, size all\n\
+         the other channel: OverlappingFileLockException\n\
+         released: valid false\n\
+         first: from 2, size 4, shared false, overlaps 0..3 true, overlaps 6..9 false\n\
+         second: from 6, size 4, shared true\n\
+         a part that meets both: OverlappingFileLockException\n\
+         after the release: false false\n\
+         last: valid true\n\
+         the channel is closed: valid false\n\
+         available: 12, after one byte 11, after eight more 3, at the end 0\n\
+         the file: 012abc6789XY\n",
+    );
+}
+
 #[test]
 fn should_support_exceptions() {
     let expected_error_text = if cfg!(windows) {
