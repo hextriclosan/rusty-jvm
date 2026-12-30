@@ -204,6 +204,29 @@ is no loader, or where it returns null or a class of another name, the VM throws
 No class is found by the letter of a primitive type, `I` or `Z`, as none is by `int`. The VM
 has the classes of the primitive types by those letters, for itself.
 
+### 2.5 Which class loader finds a class
+
+A class that is not loaded is looked for in the modules of the JDK first. Any other class comes
+from a class loader. That is the loader that defined the class which names the new one (JVMS §5.3):
+the program of a launcher in a JAR is where only the loader of the launcher finds it.
+
+Whoever asks the VM for a class gives only its name. The loader comes from where the thread is
+(`vm/method_area/asking_loader.rs`):
+
+| Who asks | The loader |
+|---|---|
+| an instruction | that of the class of the newest frame, whose method has the instruction |
+| a native method of the JDK | that of the newest frame whose class has a loader object: the classes of the bootstrap loader have none |
+| the VM, for the superclass and the interfaces of a class that a loader defines | that loader. They are loaded before the class is in the table, as whoever uses it later may be of another loader |
+| the VM, for the types of a field, a method or a record component that reflection gives | that of the class that declares it |
+| none of them has a loader | the system class loader |
+
+A loader runs Java, which asks for other classes. What the VM said for its own question does not
+count there: the thread keeps with it how many runs of Java it was in.
+
+A class is in the unnamed module of its loader, if it is in no module of the JDK. A class of arrays
+has the loader of its elements.
+
 ---
 
 ## 3. Heap Memory Model
@@ -1254,12 +1277,10 @@ sequenceDiagram
 - **A stack walk has no locals and no operands of a frame** (`LiveStackFrame`, which only
   the JDK itself can ask for), and no frames of a continuation: every thread has a stack
   of its own.
-- **The type of a place that calls a method handle is made with the class loader of the
-  program.** Where a place names a class that only another loader finds, its type is not
-  made, and its calls are not compared with the types of their handles.
-- **A class loader finds more than it has.** The VM finds a class by its name alone, so
-  `Class.forName(name, false, null)` and the platform class loader find a class of the class
-  path, where the reference JVM throws a `ClassNotFoundException`.
+- **There is one class of a name.** The VM has its classes by their names alone. A second class
+  loader that defines a class of a name that is there gets the class that is there, so two
+  versions of a library in one program are one. A class loader that defines a class twice gets
+  no `LinkageError`.
 - **A class in no package that has the letter of a primitive type for its name**, `I` or `Z`,
   is not told from the primitive type: the VM has the classes of the primitive types by those
   names.

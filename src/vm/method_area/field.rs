@@ -4,6 +4,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::layout::{chunks, to_word, Kind};
 use crate::vm::helper::{clazz_ref, default_value};
+use crate::vm::method_area::asking_loader::for_class;
 use getset::{CopyGetters, Getters};
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
@@ -145,13 +146,13 @@ impl FieldInfo {
     }
 
     fn init_reflection_ref(&self) -> Result<i32> {
-        self.construct_field()
+        self.new_reflection_ref()
     }
 
     /// A new `Field` of this field, which nothing else holds, like the one HotSpot's
     /// `Reflection::new_field` makes for `ToReflectedField`.
     pub fn new_reflection_ref(&self) -> Result<i32> {
-        self.construct_field()
+        for_class(&self.class_name, || self.construct_field())
     }
 
     /// Invokes

@@ -27,6 +27,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::execution_engine::thread_stack;
+use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::launcher::resolve_and_execute_main_method;
@@ -299,12 +300,11 @@ fn init() -> Result<()> {
         .get()
         .copied()
         .ok_or_else(|| Error::new_execution("SYSTEM_CLASSLOADER_REF not set"))?;
-    let module_ref = Executor::invoke_args_constructor(
-        "java/lang/Module",
-        "<init>:(Ljava/lang/ClassLoader;)V",
-        &[system_classloader_ref.into()],
-        Some("module for reflection class"),
-    )?;
+    let module_ref = HEAP.get_object_field_value(
+        system_classloader_ref,
+        "java/lang/ClassLoader",
+        "unnamedModule",
+    )?[0];
     UNNAMED_MODULE_REF
         .set(module_ref)
         .map_err(|e| Error::new_execution(&format!("MODULE_REF already set: {e:?}")))?;

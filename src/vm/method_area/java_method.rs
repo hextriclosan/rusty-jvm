@@ -3,6 +3,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
+use crate::vm::method_area::asking_loader::for_class;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod};
@@ -252,9 +253,9 @@ impl JavaMethod {
 
     fn init_reflection_ref(&self) -> Result<i32> {
         if self.name == "<init>" {
-            self.construct_constructor()
+            for_class(self.class_name(), || self.construct_constructor())
         } else {
-            self.construct_method()
+            for_class(self.class_name(), || self.construct_method())
         }
     }
 

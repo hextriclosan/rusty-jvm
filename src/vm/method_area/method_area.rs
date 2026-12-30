@@ -5,6 +5,7 @@ use crate::vm::execution_engine::ldc_resolution_manager::MethodTypes;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::klass;
+use crate::vm::method_area::asking_loader::{asking_loader, for_loader};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::module_helper::Modules;
@@ -12,7 +13,7 @@ use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
 use crate::vm::method_area::raw_attributes::raw_attributes;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::class_loader::SYNTH_CLASS_DELIM;
-use crate::vm::{JAVA_HOME, SYSTEM_CLASSLOADER_REF};
+use crate::vm::JAVA_HOME;
 use indexmap::IndexSet;
 use jclassmodel::{parse, ClassModel};
 use jimage_rs::jimage::JImage;
@@ -143,6 +144,7 @@ impl MethodArea {
         if let Some(nest_host) = nest_host {
             java_class.join_nest_of(nest_host);
         }
+        for_loader(class_loader_ref, || load_supertypes_of(&java_class))?;
         CLASSES.insert_klass(Arc::clone(&java_class), Some(class_loader_ref))?;
         trace!("<META CLASS LOADED> -> {}", java_class.this_class_name());
 
@@ -180,11 +182,7 @@ impl MethodArea {
             let clazz_ref = Executor::invoke_static_method(
                 "java/lang/Class",
                 "forName:(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
-                &[
-                    name_ref.into(),
-                    0.into(),
-                    SYSTEM_CLASSLOADER_REF.get().copied().unwrap_or(0).into(),
-                ],
+                &[name_ref.into(), 0.into(), asking_loader().into()],
             )?[0];
             klass(clazz_ref)
         }
@@ -303,6 +301,16 @@ impl MethodArea {
     pub fn modules_mapping(&self) -> &HashMap<String, String> {
         &self.modules_mapping
     }
+}
+
+/// Loads the superclass and the interfaces of `class`, which its class loader finds (JVMS §5.3.5).
+/// Whoever asks for them later may be a class of another loader, which may not find them.
+fn load_supertypes_of(class: &JavaClass) -> Result<()> {
+    let superclass = class.parent().iter();
+    for name in superclass.chain(class.interfaces()) {
+        CLASSES.get(name)?;
+    }
+    Ok(())
 }
 
 /// Takes a raw name like "my/package/MyClass#0xABCDEF"

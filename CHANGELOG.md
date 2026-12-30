@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A class that a class of a program names is found by the class loader of that class, where the VM always asked the system class loader. A launcher in a JAR that loads its program with a class loader of its own works: `-jar server.jar` starts a Minecraft server. A class loader finds no class that only another loader has, `Class.getModule` gives the unnamed module of the loader, and a class of arrays has the loader of its elements
 * `ProcessBuilder` and `Runtime.exec` start other programs on Linux and macOS, and `ProcessHandle` tells of the processes of the machine, waits for one and ends one. `available()` of a pipe or a terminal gives what is there to read, where it threw an `IOException`. `Thread.setName` gives the thread of the system the name
 * `ThreadMXBean` tells of the threads: how many there are, the state, the stack and the locks of each one, how often it was blocked and waited, the time it had a processor, and which threads are in a deadlock. `HotSpotDiagnosticMXBean.getVMOption` gives the sizes of the heap and of a stack. The first thread after `main` has an id of its own, where it had that of `main`
 * `java.lang.management` tells of the runtime, the classes, the heap and its collector, and the operating system, and the platform `MBeanServer` works. The VM did not have the library of the package, and a Minecraft server logged an error. `ProcessHandle.current()` gives the process

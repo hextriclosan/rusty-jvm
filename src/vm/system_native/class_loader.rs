@@ -25,6 +25,7 @@ const HIDDEN_CLASS: i32 = 0x2;
 /// (`Lookup.ClassOption.NESTMATE`, as `MethodHandleNatives.Constants.NESTMATE_CLASS`).
 const NESTMATE_CLASS: i32 = 0x1;
 
+static LOADER_OF_A_CLASS: KnownField = KnownField::new("java/lang/Class", "classLoader");
 static MODULE_OF_A_CLASS: KnownField = KnownField::new("java/lang/Class", "module");
 
 /// `java/lang/ClassLoader:registerNatives:()V`
@@ -216,8 +217,11 @@ pub(crate) fn define_class2(
 /// `java/lang/ClassLoader:findBootstrapClass:(Ljava/lang/String;)Ljava/lang/Class;`
 pub(crate) fn find_bootstrap_class(name_ref: i32) -> Result<i32> {
     let name = get_utf8_string_by_ref(name_ref)?;
-    let internal_name = &name.replace('.', "/");
+    bootstrap_class(&name.replace('.', "/"))
+}
 
+/// The mirror of the class `internal_name` if the bootstrap loader finds it, or null.
+pub(super) fn bootstrap_class(internal_name: &str) -> Result<i32> {
     let opt_klass = with_method_area(|a| {
         let class_file_path = format!("{internal_name}.class");
         if a.modules_mapping().contains_key(&class_file_path) {
@@ -243,14 +247,27 @@ pub(crate) fn find_bootstrap_class(name_ref: i32) -> Result<i32> {
         CLASSES.insert_klass(klass?, None)?;
     }
 
-    loaded_class(internal_name)
+    class_of_loader(internal_name, 0)
 }
 
 /// `java/lang/ClassLoader:findLoadedClass0:(Ljava/lang/String;)Ljava/lang/Class;`
-pub(crate) fn find_loaded_class0(_this: i32, name_ref: i32) -> Result<i32> {
+///
+/// The class of the name if the loader `this` defined it, or the bootstrap loader. One of another
+/// loader is for its parents to find, or for nobody.
+pub(crate) fn find_loaded_class0(this: i32, name_ref: i32) -> Result<i32> {
     let name = get_utf8_string_by_ref(name_ref)?;
-    let internal_name = &name.replace('.', "/");
-    loaded_class(internal_name)
+    class_of_loader(&name.replace('.', "/"), this)
+}
+
+/// [`loaded_class`], if the loader `loader_ref` defined it, or the bootstrap loader.
+fn class_of_loader(internal_name: &str, loader_ref: i32) -> Result<i32> {
+    let class_ref = loaded_class(internal_name)?;
+    if class_ref == 0 {
+        return Ok(0);
+    }
+    let defined_by = LOADER_OF_A_CLASS.reference(class_ref)?;
+    let is_found = defined_by == 0 || defined_by == loader_ref;
+    Ok(if is_found { class_ref } else { 0 })
 }
 
 /// The mirror of the class `internal_name` if the VM has loaded it, or null.

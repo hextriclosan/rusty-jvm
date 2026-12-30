@@ -8,11 +8,13 @@ use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass};
+use crate::vm::method_area::asking_loader::for_class;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::primitives_helper::{PRIMITIVE_CODE_BY_TYPE, PRIMITIVE_TYPE_BY_CODE};
 use crate::vm::method_area::raw_attributes::RecordComponent;
+use crate::vm::system_native::class_loader::bootstrap_class;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use jclassmodel::modifiers::ClassModifier;
@@ -160,7 +162,8 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
 fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Result<Option<i32>> {
     let primitive = PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name);
     if loader_ref == 0 {
-        return Ok(clazz_ref(internal_name).ok().filter(|_| !primitive));
+        let found = bootstrap_class(internal_name)?;
+        return Ok(Some(found).filter(|found| *found != 0 && !primitive));
     }
     let returned = Executor::invoke_virtual_method(
         "loadClass:(Ljava/lang/String;)Ljava/lang/Class;",
@@ -282,7 +285,7 @@ pub(crate) fn get_declaring_class0(class_ref: i32) -> Result<i32> {
     let declaring_class_ref = klass
         .declaring_class()
         .as_ref()
-        .map(|declaring_class| clazz_ref(declaring_class))
+        .map(|declaring_class| for_class(klass.this_class_name(), || clazz_ref(declaring_class)))
         .unwrap_or(Ok(0));
 
     declaring_class_ref
@@ -356,7 +359,9 @@ pub(crate) fn get_enclosing_method0(class_ref: i32) -> Result<i32> {
         return Ok(0);
     };
 
-    let class_name_ref = clazz_ref(&enclosing_method.class_name)?;
+    let class_name_ref = for_class(klass.this_class_name(), || {
+        clazz_ref(&enclosing_method.class_name)
+    })?;
 
     // JVMS §4.7.7 allows the attribute to name an enclosing class without an enclosing method,
     // for a class declared in an initializer. `Class.EnclosingMethodInfo` accepts a null name and
@@ -522,7 +527,11 @@ pub(crate) fn get_record_components0(class_ref: i32) -> Result<i32> {
 
     let component_refs = components
         .iter()
-        .map(|component| new_record_component(class_ref, &klass, component))
+        .map(|component| {
+            for_class(klass.this_class_name(), || {
+                new_record_component(class_ref, &klass, component)
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
 
     Ok(HEAP.create_array_with_values("[Ljava/lang/reflect/RecordComponent;", &component_refs))

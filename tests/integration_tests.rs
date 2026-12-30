@@ -8326,3 +8326,15 @@ fn should_start_other_programs() {
         ExecutionResult::Success,
     );
 }
+
+#[test]
+fn should_load_a_program_with_a_class_loader_of_its_own() {
+    // A `URLClassLoader` loads a program that the class path does not have, as the launcher in a
+    // JAR does: the classes that its code, its superclasses and its signatures name come from
+    // that loader, and so do those of its lambdas, patterns and method handles
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.loader.ownclassloader.OwnClassLoaderExample",
+        ExecutionResult::Success,
+    );
+}

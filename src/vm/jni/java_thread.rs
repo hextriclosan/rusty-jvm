@@ -588,6 +588,11 @@ impl JavaThread {
     ///
     /// Returns an execution error when no segment is registered (i.e. outside any interpreter
     /// invocation), which should never happen for a native dispatched through the interpreter.
+    /// How many runs of Java code the calling thread is in, one inside another.
+    pub(crate) fn runs_on_the_stack() -> usize {
+        JAVA_THREAD.with(|t| t.stack_frames.borrow().len())
+    }
+
     pub(crate) fn with_frames<R>(
         f: impl FnOnce(&mut dyn Iterator<Item = &StackFrame>) -> R,
     ) -> Result<R> {
