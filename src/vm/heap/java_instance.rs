@@ -1472,6 +1472,8 @@ mod tests {
             assert_eq!(described_by, std::ptr::from_ref(of_a_point).cast());
             let kind = described_by.add(Layout::KIND_AT).read();
             assert_eq!(kind, KIND_OF_AN_INSTANCE);
+            let class = described_by.add(Layout::CLASS_AT).cast::<usize>().read();
+            assert_eq!(ClassKey::Instance(class), instance.class_key());
             let words = described_by.add(Layout::WORDS_AT).cast::<usize>().read();
             assert_eq!(words, of_a_point.words());
             assert_eq!(words, 3);

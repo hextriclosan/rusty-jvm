@@ -728,6 +728,25 @@ impl Calls {
         frame_method
     }
 
+    /// [`Self::method_of_the_class_of`], of a method whose frames have no local but the
+    /// `locals` slots of its arguments, the object that it is called on among them, as a
+    /// small method of a program has.
+    fn small_method_of_the_class_of(
+        &self,
+        locals: usize,
+        object: i32,
+        (index, of_an_interface): (u8, bool),
+        descriptor: &str,
+        bytecode: &[u8],
+    ) -> &'static FrameMethod {
+        let what = Called::OnAnObject;
+        let (method, frame_method) =
+            self.made_with_locals(locals, index, descriptor, bytecode, Vec::new(), what);
+        let called = self.constant(index, descriptor, of_an_interface);
+        called.keep_of_class(HEAP.class_key(object).unwrap(), &method);
+        frame_method
+    }
+
     /// The constant `index` of the class, which names a method with the descriptor
     /// `descriptor`, of an interface if `of_an_interface` is set: read, as an instruction
     /// that calls by it reads it.
@@ -1515,6 +1534,251 @@ fn should_call_the_code_of_the_method_that_the_class_of_the_object_has() {
             assert_eq!((entered, called), (1, 1), "{value}");
         }
     }
+}
+
+#[test]
+fn should_have_the_small_method_of_the_one_class_inside_a_call_on_an_object() {
+    let signature = "(Ljava/lang/Object;)I";
+    let callers: [((u8, bool), &[u8]); 2] = [
+        ((5, false), &VALUE_AND_TEN),
+        ((6, true), &VALUE_BY_THE_INTERFACE_AND_TEN),
+    ];
+    for (constant, bytecode) in callers {
+        let class = Calls::new();
+        let [met, other] = [31, 32].map(object_of_a_class);
+        // the instruction has met objects of one class, whose method is a small one
+        let value = [ICONST_1, IRETURN];
+        class.small_method_of_the_class_of(1, met, constant, "()I", &value);
+        let caller = class.method(1, signature, bytecode, Vec::new(), Called::Static);
+        // the call is counted with those by a function: for another object it is one
+        let made = class.compile(caller);
+        assert_eq!((made.by_a_function, made.by_the_handler), (1, 1));
+
+        // on an object of that class the code has the method in itself: it calls no code
+        let on_it = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(met));
+        let (ended, entered, called) = run_the_calls(caller, on_it);
+        assert_eq!(ended, Ok(vec![11]), "{constant:?}");
+        assert_eq!((entered, called), (1, 0), "{constant:?}");
+
+        // An object of another class, which the instruction meets after the code was made:
+        // the code calls the method of that class, by the function of the VM.
+        let method = class.method_of_the_class_of(
+            other,
+            constant,
+            "()I",
+            &[ICONST_2, IRETURN],
+            Called::OnAnObject,
+        );
+        class.compile(method);
+        let on_the_other = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(other));
+        let (ended, entered, called) = run_the_calls(caller, on_the_other);
+        assert_eq!(ended, Ok(vec![12]), "{constant:?}");
+        assert_eq!((entered, called), (1, 1), "{constant:?}");
+        // and the first object is still served by the code itself
+        let (ended, _, called) = run_the_calls(caller, on_it);
+        assert_eq!((ended, called), (Ok(vec![11]), 0), "{constant:?}");
+    }
+}
+
+#[test]
+fn should_have_the_small_methods_of_two_classes_inside_a_call_on_an_object() {
+    let signature = "(Ljava/lang/Object;)I";
+    let callers: [((u8, bool), &[u8]); 2] = [
+        ((5, false), &VALUE_AND_TEN),
+        ((6, true), &VALUE_BY_THE_INTERFACE_AND_TEN),
+    ];
+    for (constant, bytecode) in callers {
+        let class = Calls::new();
+        let [first, second, third] = [41, 42, 43].map(object_of_a_class);
+        // The instruction has met objects of two classes. The method of the first is a
+        // small one, and so is that of the second, which gives another value.
+        class.small_method_of_the_class_of(1, first, constant, "()I", &[ICONST_1, IRETURN]);
+        class.small_method_of_the_class_of(1, second, constant, "()I", &[ICONST_2, IRETURN]);
+        let caller = class.method(1, signature, bytecode, Vec::new(), Called::Static);
+        class.compile(caller);
+
+        // on an object of either class the code has the method in itself
+        for (object, value) in [(first, 11), (second, 12), (first, 11)] {
+            let on_it = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(object));
+            let (ended, entered, called) = run_the_calls(caller, on_it);
+            assert_eq!(ended, Ok(vec![value]), "{constant:?}");
+            assert_eq!((entered, called), (1, 0), "{constant:?}");
+        }
+
+        // an object of a third class, which the instruction meets after the code was made,
+        // has its method called
+        let method = class.method_of_the_class_of(
+            third,
+            constant,
+            "()I",
+            &[ICONST_3, IRETURN],
+            Called::OnAnObject,
+        );
+        class.compile(method);
+        let on_the_third = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(third));
+        let (ended, entered, called) = run_the_calls(caller, on_the_third);
+        assert_eq!(ended, Ok(vec![13]), "{constant:?}");
+        assert_eq!((entered, called), (1, 1), "{constant:?}");
+
+        // Code that is made when the instruction has met three classes has no method
+        // inside: each call is made.
+        let later = class.method(2, signature, bytecode, Vec::new(), Called::Static);
+        class.compile(later);
+        let on_the_first = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(first));
+        let (ended, _, _) = run_the_calls(later, on_the_first);
+        assert_eq!(ended, Ok(vec![11]), "{constant:?}");
+    }
+}
+
+#[test]
+fn should_take_what_a_call_on_an_object_returns_whichever_way_it_is_made() {
+    let class = Calls::new();
+    let [met, other] = [61, 62].map(object_of_a_class);
+    let (wide, reference, nothing) = ((5, false), (6, false), (7, false));
+    // The methods of the class that the calls have met are small ones: a `long` of its two
+    // arguments, the object itself, and nothing.
+    let sum = [LLOAD_1, ILOAD_3, I2L, LADD, LRETURN];
+    class.small_method_of_the_class_of(4, met, wide, "(JI)J", &sum);
+    let itself = [ALOAD_0, ARETURN];
+    class.small_method_of_the_class_of(1, met, reference, "()Ljava/lang/Object;", &itself);
+    class.small_method_of_the_class_of(1, met, nothing, "()V", &[RETURN]);
+    //  0 iload_3 (below the calls), 1 aload_0, 2 lload_1, 3 iload_3, 4 invokevirtual #5,
+    //  7 l2i, 8 iadd, 9 aload_0, 10 invokevirtual #6, 13 astore 5, 15 aload_0,
+    // 16 invokevirtual #7, 19 aload 5, 21 aload_0, 22 if_acmpne 29, 25 sipush 1000, 28 iadd,
+    // 29 ireturn
+    let caller = class.method(
+        1,
+        "(Ljava/lang/Object;JI)I",
+        &[
+            ILOAD_3,
+            ALOAD_0,
+            LLOAD_1,
+            ILOAD_3,
+            INVOKEVIRTUAL,
+            0,
+            5,
+            L2I,
+            IADD,
+            ALOAD_0,
+            INVOKEVIRTUAL,
+            0,
+            6,
+            ASTORE,
+            5,
+            ALOAD_0,
+            INVOKEVIRTUAL,
+            0,
+            7,
+            ALOAD,
+            5,
+            ALOAD_0,
+            IF_ACMPNE,
+            0,
+            7,
+            SIPUSH,
+            3,
+            232,
+            IADD,
+            IRETURN,
+        ],
+        Vec::new(),
+        Called::Static,
+    );
+    class.compile(caller);
+    let on = |object: i32| {
+        move |frame: &mut StackFrame| {
+            frame.set_local_slot(0, Slot::Ref(object));
+            frame.set_local(1, 5_000_000_000i64);
+            frame.set_local(3, 7);
+            frame.set_local_slot(5, Slot::Ref(0));
+        }
+    };
+
+    // On an object of that class the code calls nothing: 7, the low half of 5,000,000,007,
+    // and 1,000 for the object that came back.
+    let (ended, entered, called) = run_the_calls(caller, on(met));
+    assert_eq!(ended, Ok(vec![7 + 5_000_000_007i64 as i32 + 1_000]));
+    assert_eq!((entered, called), (1, 0));
+
+    // The methods of another class, which the calls meet after the code was made, are
+    // called: the first argument, null, and nothing. What they return is in the frame, and
+    // the code goes on with it as with what a method inside returns.
+    for (constant, descriptor, bytecode) in [
+        (wide, "(JI)J", &[LLOAD_1, LRETURN][..]),
+        (
+            reference,
+            "()Ljava/lang/Object;",
+            &[ACONST_NULL, ARETURN][..],
+        ),
+        (nothing, "()V", &[RETURN][..]),
+    ] {
+        let what = Called::OnAnObject;
+        let method = class.method_of_the_class_of(other, constant, descriptor, bytecode, what);
+        class.compile(method);
+    }
+    let (ended, entered, called) = run_the_calls(caller, on(other));
+    assert_eq!(ended, Ok(vec![7 + 5_000_000_000i64 as i32]));
+    assert_eq!((entered, called), (1, 3));
+    // and the object of the first class is served by the code itself as before
+    let (ended, _, called) = run_the_calls(caller, on(met));
+    assert_eq!(ended, Ok(vec![7 + 5_000_000_007i64 as i32 + 1_000]));
+    assert_eq!(called, 0);
+}
+
+#[test]
+fn should_have_only_the_small_method_inside_where_the_other_class_has_a_large_one() {
+    let class = Calls::new();
+    let [small, large] = [51, 52].map(object_of_a_class);
+    let constant = (5, false);
+    class.small_method_of_the_class_of(1, small, constant, "()I", &[ICONST_1, IRETURN]);
+    // with a branch:  0 aload_0, 1 ifnull 6, 4 iconst_2, 5 ireturn, 6 iconst_0, 7 ireturn
+    let branches = [ALOAD_0, IFNULL, 0, 5, ICONST_2, IRETURN, ICONST_0, IRETURN];
+    let method = class.small_method_of_the_class_of(1, large, constant, "()I", &branches);
+    class.compile(method);
+    let signature = "(Ljava/lang/Object;)I";
+    let caller = class.method(1, signature, &VALUE_AND_TEN, Vec::new(), Called::Static);
+    class.compile(caller);
+
+    let on_the_small = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(small));
+    let (ended, entered, called) = run_the_calls(caller, on_the_small);
+    assert_eq!((ended, entered, called), (Ok(vec![11]), 1, 0));
+    // the method with a branch is called
+    let on_the_large = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(large));
+    let (ended, entered, called) = run_the_calls(caller, on_the_large);
+    assert_eq!((ended, entered, called), (Ok(vec![12]), 1, 1));
+}
+
+#[test]
+fn should_read_a_field_of_the_object_by_a_method_inside_a_call_on_it() {
+    let class = Calls::new();
+    // a class with a field that the interpreter has found, by the constant 9
+    let of_a_class = layout(990_340, 24, &[("Test", &[("number", "I")])]);
+    let number = of_a_class.field("Test", "number").unwrap();
+    class.refs.fields().note(9, number);
+    let object = HEAP.create_instance(JavaInstance::new(of_a_class));
+    HEAP.set_object_field_word(object, number.word, 4_321)
+        .unwrap();
+    //  0 aload_0, 1 getfield #9, 4 ireturn
+    let getter = [ALOAD_0, GETFIELD, 0, 9, IRETURN];
+    class.small_method_of_the_class_of(1, object, (5, false), "()I", &getter);
+
+    //  0 iload_1 (below the call), 1 aload_0, 2 invokevirtual #5, 5 iadd, 6 return
+    let caller = [ILOAD_1, ALOAD_0, INVOKEVIRTUAL, 0, 5, IADD, RETURN];
+    let both_ways = BothWays::of_a_class(&caller, Some(class.refs));
+    let (_, _, stack) = both_ways.run(|frame| {
+        frame.set_local_slot(0, Slot::Ref(object));
+        frame.set_local(1, 9);
+    });
+    assert_eq!(stack, [Slot::Value(4_330)]);
+
+    // A call on null leaves at the call, with the operand stack as it was before it: the
+    // interpreter throws.
+    let (pc, _, stack) = both_ways.run_the_code(|frame| {
+        frame.set_local_slot(0, Slot::Ref(0));
+        frame.set_local(1, 9);
+    });
+    assert_eq!(pc, 2);
+    assert_eq!(stack, [Slot::Value(9), Slot::Ref(0)]);
 }
 
 #[test]

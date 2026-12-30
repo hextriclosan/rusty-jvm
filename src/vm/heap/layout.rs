@@ -100,6 +100,9 @@ impl Layout {
     /// both before it reads a word of it.
     pub(crate) const KIND_AT: usize = std::mem::offset_of!(Layout, kind);
     pub(crate) const WORDS_AT: usize = std::mem::offset_of!(Layout, words);
+    /// Where a layout has the id of its class: the code asks an object for it at a call that
+    /// goes by the class of the object.
+    pub(crate) const CLASS_AT: usize = std::mem::offset_of!(Layout, klass_id);
 
     /// The layout of the class of the id `klass_id`, whose instances take `size` bytes of the
     /// Java heap. `classes` are the classes it has fields of, `java.lang.Object` first and

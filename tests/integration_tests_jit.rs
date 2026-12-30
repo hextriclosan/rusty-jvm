@@ -1777,6 +1777,60 @@ fn should_have_a_small_method_inside_the_code_that_calls_it() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_the_small_method_of_a_class_inside_a_call_on_an_object() {
+    // A call on an object runs the method of the class of the object. Where the call has met
+    // objects of one class or of two, compiled code asks the object for its class, and has
+    // the instructions of the small method of that class in itself. For any other object it
+    // makes the call. The fixture has calls by an interface and by a class, on objects of
+    // one class, of two by turns, of three, and of a class that comes when the code is made;
+    // methods that read and write the fields of their object and return a value of each
+    // kind; a call on null, which throws with no frame of the method; and a method that
+    // throws from inside, with its frame and its line. The three ways write what the
+    // reference JVM writes.
+    const CLASS: &str = "samples.jit.SmallMethodsOfObjectsInsideExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "one class: 4510500",
+            "two classes: 116762",
+            "three classes: 7493505",
+            "a class that comes late: 68250",
+            "fields: 6748500 4500 -8533519100157989412 3374250.0 2249504.5 a counter",
+            "thrown: 1596 | Cannot invoke \"samples.jit.SmallMethodsOfObjectsInsideExample$Shape.corners()\" in thrown:185 from main:117 | Index 9 out of bounds for length 8 in at:106 from thrown:191",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+
+    // With a threshold of 2 a loop gets its code when it has run a round. The methods that
+    // only such a loop calls, on objects of the classes that its call has met by then, are
+    // never called again, and have no code of their own.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    let names = names_of(&compiled);
+    for inside in [
+        "$Line.area(I)J",
+        "$Square.late()I",
+        "$Counter.count()I",
+        "$Counter.add(I)V",
+        "$Counter.keep(J)V",
+        "$Counter.half()D",
+        "$Counter.third()F",
+        "$Counter.label()Ljava/lang/String;",
+    ] {
+        assert!(!names.contains(&inside), "{inside}");
+    }
+    // the methods of the classes that a call met when its loop had its code are called
+    assert_compiled(&compiled, &["$Line.late()I", "$Dot.late()I"]);
+    // and so are those of a call that has met three classes
+    assert_compiled(&compiled, &["$Line.sides()I", "$Dot.sides()I"]);
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
