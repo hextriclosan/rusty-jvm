@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Files.move`, `Files.createLink`, `Files.createSymbolicLink` and `Files.readSymbolicLink` give a file another name, one more name and a symbolic link, and tell what a link names, on Linux and macOS. The VM had no natives for them
 * `Files.newDirectoryStream`, `Files.list` and `Files.walk` give the entries of a directory on Linux and macOS. The VM had no natives for them
 * A file channel writes at a given position, has the system write the file to the device, locks the file or a part of it, and tells how much of the file is left to read: `FileChannel.write(buffer, position)`, `force`, `lock` and `tryLock`, and `available` of the stream of `Files.newInputStream`, on Linux and macOS. The VM had no natives for them
 * A class runs the default method of the most specific of its interfaces, wherever it names that interface. A class that named an interface with only the declaration of the method first, and the interface with the default after it, got the declaration: the call ended its thread with an error (`Code context is missing`)

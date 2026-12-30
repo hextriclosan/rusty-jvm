@@ -765,6 +765,10 @@ builtin_natives! {
     #[cfg(unix)]
     {
     "sun/nio/fs/UnixNativeDispatcher": static fn getcwd() -> byte_array => sn::platform_native_dispatcher::unix::get_cwd;
+    "sun/nio/fs/UnixNativeDispatcher": static fn rename0(from_ptr: long, to_ptr: long) -> void => sn::platform_native_dispatcher::unix::rename0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn link0(existing_ptr: long, new_ptr: long) -> void => sn::platform_native_dispatcher::unix::link0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn symlink0(target_ptr: long, link_ptr: long) -> void => sn::platform_native_dispatcher::unix::symlink0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn readlink0(path_ptr: long) -> byte_array => sn::platform_native_dispatcher::unix::readlink0;
     "sun/nio/fs/UnixNativeDispatcher": static fn opendir0(path_ptr: long) -> long => sn::platform_native_dispatcher::unix::opendir0;
     "sun/nio/fs/UnixNativeDispatcher": static fn fdopendir(dfd: int) -> long => sn::platform_native_dispatcher::unix::fdopendir;
     "sun/nio/fs/UnixNativeDispatcher": static fn readdir0(directory: long) -> byte_array => sn::platform_native_dispatcher::unix::readdir0;
