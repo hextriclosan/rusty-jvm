@@ -757,10 +757,13 @@ fn should_do_the_arithmetic_of_float_and_double_in_machine_code() {
         assert_in_machine_code_or_by_the_handler(&compiled);
         // every method of the fixture is called twice, or has a loop
         assert_made(&compiled, &methods);
-        // the two remainders, and nothing else, call a function of the VM that is no handler
+        // The two remainders call a function of the VM that is no handler. The methods with
+        // no remainder, no field and no array call none: `main` has arrays, whose elements
+        // go by a function as well.
         for (method, made) in &compiled {
             let by_a_function = match *method {
                 "remainders(FFDD)Ljava/lang/String;" => 2,
+                "main([Ljava/lang/String;)V" => continue,
                 _ => 0,
             };
             assert_eq!(made.by_a_function, by_a_function, "{method}");
@@ -928,11 +931,12 @@ fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
     );
 
     // Of each method: its instructions that are machine code, its other instructions, and
-    // how many of those read or write a field, as `javap -c` shows them.
+    // how many of those go by a function, as `javap -c` shows them: those that read or write
+    // a field, and the one of `read` that asks an array for its length.
     let methods = [
         ("main([Ljava/lang/String;)V".to_string(), 31, 34, 1),
         (format!("write({VALUES}I)V"), 49, 20, 12),
-        (format!("read({VALUES})Ljava/lang/String;"), 13, 17, 13),
+        (format!("read({VALUES})Ljava/lang/String;"), 13, 17, 14),
         (format!("writeTheEnds({VALUES}Z)V"), 33, 17, 7),
         (format!("readNumbers({VALUES})Ljava/lang/String;"), 7, 11, 7),
         (format!("ofTheNext({VALUES}I)J"), 18, 17, 16),
@@ -1042,9 +1046,9 @@ fn should_read_and_write_a_static_field_in_machine_code() {
         .iter()
         .map(|(method, of_the_groups, others, _)| (*method, *of_the_groups, *others))
         .collect();
-    let of = |compiled: &[(&str, Compiled)], method: &str| {
+    let in_machine_code = |compiled: &[(&str, Compiled)], method: &str| {
         let (_, made) = compiled.iter().find(|(name, _)| *name == method).unwrap();
-        (made.in_machine_code, made.by_a_function)
+        made.in_machine_code
     };
 
     // With a threshold of 2 a method is compiled when it is called the second time, or in
@@ -1056,7 +1060,8 @@ fn should_read_and_write_a_static_field_in_machine_code() {
     assert_made(&compiled, &made);
     if !every_method_is_compiled_before_it_runs() {
         for (method, of_the_groups, _, kept) in &methods {
-            assert_eq!(of(&compiled, method), (of_the_groups + kept, 0), "{method}");
+            let made = in_machine_code(&compiled, method);
+            assert_eq!(made, of_the_groups + kept, "{method}");
         }
     }
 
@@ -1066,7 +1071,82 @@ fn should_read_and_write_a_static_field_in_machine_code() {
     assert_in_machine_code_or_by_the_handler(&compiled);
     assert_made(&compiled, &made);
     for (method, of_the_groups, _, _) in &methods[..2] {
-        assert_eq!(of(&compiled, method), (*of_the_groups, 0), "{method}");
+        assert_eq!(
+            in_machine_code(&compiled, method),
+            *of_the_groups,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_load_and_store_the_elements_of_an_array_by_a_function() {
+    // For the array loads, the array stores but `aastore`, and `arraylength`, the code calls
+    // a function of the VM that has the null check and the check of the index, and no
+    // handler. The fixture loads and stores an element of each type, with the least and the
+    // largest numbers and with numbers that are too large for the element, elements of arrays
+    // of references and of arrays of arrays, and asks for an element that the array does not
+    // have and for an element and the length of no array: the code leaves there, and the
+    // interpreter throws the exception with its message. The three ways write what the
+    // reference JVM writes.
+    const CLASS: &str = "samples.jit.ArrayElementsByAFunctionExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "round 1: true -2 b -1000 100000 1.5 10000000000 0.3333333333333333 false00000.000.0",
+            "the ends: -128 0 -32768 -2147483648 1 -9223372036854775808 -9223372036854775808",
+            "too large for the element: -25 64281 -15336",
+            "references: c null a round 1 3",
+            "an array of arrays: 26",
+            "a sum in a loop: 4950",
+            "no such element: ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 3; ArrayIndexOutOfBoundsException: Index 3 out of bounds for length 3; loaded 3; ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 3; ArrayIndexOutOfBoundsException: Index 3 out of bounds for length 3; stored",
+            "no array: NullPointerException: Cannot load from int array because \"<parameter1>\" is null; NullPointerException: Cannot store to int array because \"<parameter1>\" is null; Cannot read the array length because \"<parameter1>\" is null; length 3",
+            "round 2: false -1 c -2000 200000 3.0 20000000000 0.6666666666666666 false00000.000.0",
+            "the ends: 127 65535 32767 2147483647 2143289344 9223372036854775807 -4503599627370496",
+            "too large for the element: -49 63281 24664",
+            "references: c null a round 2 3",
+            "an array of arrays: 34",
+            "a sum in a loop: 9900",
+            "no such element: ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 3; ArrayIndexOutOfBoundsException: Index 3 out of bounds for length 3; loaded 3; ArrayIndexOutOfBoundsException: Index -1 out of bounds for length 3; ArrayIndexOutOfBoundsException: Index 3 out of bounds for length 3; stored",
+            "no array: NullPointerException: Cannot load from int array because \"<parameter1>\" is null; NullPointerException: Cannot store to int array because \"<parameter1>\" is null; Cannot read the array length because \"<parameter1>\" is null; length 3",
+        ],
+    );
+
+    // Of each method: its instructions that are machine code whatever the interpreter has
+    // found, its other instructions, and how many of those load or store an element, but a
+    // reference that is stored, or ask for a length, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 62, 52, 3),
+        ("ofEachType(I)Ljava/lang/String;", 93, 38, 24),
+        ("theEnds(Z)Ljava/lang/String;", 68, 34, 14),
+        ("narrowed(I)Ljava/lang/String;", 27, 11, 6),
+        (
+            "references([Ljava/lang/String;I)Ljava/lang/String;",
+            29,
+            18,
+            9,
+        ),
+        ("grid(II)I", 53, 12, 10),
+        ("sum([II)J", 28, 5, 4),
+        ("loadAt([II)Ljava/lang/String;", 5, 8, 1),
+        ("storeAt([II)Ljava/lang/String;", 6, 8, 1),
+        ("lengthOf([I)Ljava/lang/String;", 3, 5, 1),
+    ];
+    let made: Vec<(&str, usize, usize)> = methods
+        .iter()
+        .map(|(method, of_the_groups, others, _)| (*method, *of_the_groups, *others))
+        .collect();
+    // The instructions name no constant, so nothing has to be found for them: they go by the
+    // function when a method is compiled before it has run as well.
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        assert_made(&compiled, &made);
+        for (method, _, _, of_arrays) in &methods {
+            let (_, made) = compiled.iter().find(|(name, _)| name == method).unwrap();
+            assert_eq!(made.by_a_function, *of_arrays, "{method}");
+        }
     }
 }
 

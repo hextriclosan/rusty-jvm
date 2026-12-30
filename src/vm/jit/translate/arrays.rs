@@ -1,0 +1,245 @@
+//! The elements of an array and its length, by a function: the eight array loads, the array
+//! stores but `aastore`, and `arraylength`. Their handlers are in
+//! `execution_engine/ops_load_processor.rs`, `ops_store_processor.rs` and
+//! `ops_reference_processor.rs`.
+//!
+//! The code calls a function of the VM with the place of the operands in the frame and with
+//! what the instruction loads or stores: a value of one slot, a reference, or a value of two
+//! slots (`runtime::get_element`, `runtime::put_element`, `runtime::array_length`). The
+//! function has the null check and the check of the index. Where one fails, the code leaves
+//! with the frame as it was before the instruction, and the interpreter does the
+//! instruction, and throws the exception with its message.
+//!
+//! `aastore` stays with the handler: it asks whether what it stores fits the type of the
+//! elements of the array.
+
+use super::Code;
+use crate::vm::execution_engine::opcode::*;
+use crate::vm::heap::layout::Kind;
+
+/// Writes the machine code of the instruction `op` at `pc`, for an operand stack of `depth`
+/// slots, if it is one of this file. Returns whether it is.
+pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize) -> bool {
+    // how far below the top the reference to the array is, and what the function does
+    let (from_the_top, loaded, stored) = match op {
+        IALOAD | FALOAD | BALOAD | CALOAD | SALOAD => (2, Some(Kind::Narrow), None),
+        LALOAD | DALOAD => (2, Some(Kind::Wide), None),
+        AALOAD => (2, Some(Kind::Reference), None),
+        IASTORE | FASTORE | BASTORE | CASTORE | SASTORE => (3, None, Some(Kind::Narrow)),
+        LASTORE | DASTORE => (4, None, Some(Kind::Wide)),
+        ARRAYLENGTH => (1, None, None),
+        _ => return false,
+    };
+    let Some(below) = depth.checked_sub(from_the_top) else {
+        return false;
+    };
+    let place = code.place_of(code.of_the_stack(below));
+    let left = match (loaded, stored) {
+        (Some(kind), _) => code.element(false, place, kind),
+        (_, Some(kind)) => code.element(true, place, kind),
+        _ => code.length(place),
+    };
+    code.leave_if(left, pc, depth);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vm::execution_engine::opcode::*;
+    use crate::vm::heap::heap::HEAP;
+    use crate::vm::heap::java_instance::Element;
+    use crate::vm::jit::both_ways::BothWays;
+    use crate::vm::stack::slot::Slot;
+    use crate::vm::stack::stack_frame::StackFrame;
+
+    /// An array of the type `type_name` whose elements hold the lowest bytes of `words`.
+    fn array_of(type_name: &str, words: &[u64]) -> i32 {
+        let array = HEAP.create_array(type_name, words.len() as i32);
+        for (index, word) in words.iter().enumerate() {
+            HEAP.set_array_element(array, index as i32, *word)
+                .unwrap()
+                .unwrap();
+        }
+        array
+    }
+
+    fn element(array: i32, index: i32) -> Element {
+        HEAP.get_array_element(array, index).unwrap().unwrap()
+    }
+
+    /// Sets the local 0 to the array `array` and the local 1 to the index `index`.
+    fn at(array: i32, index: i32) -> impl Fn(&mut StackFrame) {
+        move |frame| {
+            frame.set_local(0, Slot::Ref(array));
+            frame.set_local(1, index);
+        }
+    }
+
+    #[test]
+    fn should_load_an_element_of_each_type_by_the_function() {
+        // The instruction, an array with an element at the index 1, and what the element is
+        // on the operand stack, above a value that stays.
+        let object = HEAP.create_array("[I", 0);
+        let cases: [(u8, &str, u64, Vec<Slot>); 10] = [
+            (IALOAD, "[I", 0x8000_0000, vec![Slot::Value(i32::MIN)]),
+            (
+                FALOAD,
+                "[F",
+                u64::from(1.5f32.to_bits()),
+                vec![Slot::Value(1.5f32.to_bits() as i32)],
+            ),
+            // what is smaller than an `int` is widened by its type: with its sign, or with none
+            (BALOAD, "[B", 0xff, vec![Slot::Value(-1)]),
+            (BALOAD, "[Z", 1, vec![Slot::Value(1)]),
+            (CALOAD, "[C", 0xffff, vec![Slot::Value(65_535)]),
+            (SALOAD, "[S", 0xffff, vec![Slot::Value(-1)]),
+            // two slots, the low half first
+            (
+                LALOAD,
+                "[J",
+                0x8000_0000_0000_0001,
+                vec![Slot::Value(1), Slot::Value(i32::MIN)],
+            ),
+            (
+                DALOAD,
+                "[D",
+                (-0.0f64).to_bits(),
+                vec![Slot::Value(0), Slot::Value(i32::MIN)],
+            ),
+            // a reference, tagged as one, and null
+            (
+                AALOAD,
+                "[Ljava/lang/Object;",
+                object as u64,
+                vec![Slot::Ref(object)],
+            ),
+            (AALOAD, "[Ljava/lang/Object;", 0, vec![Slot::Ref(0)]),
+        ];
+        for (op, type_name, word, expected) in cases {
+            let both_ways = BothWays::of(&[ICONST_5, ALOAD_0, ILOAD_1, op, RETURN]);
+            let made = both_ways.made;
+            let instructions = (
+                made.in_machine_code,
+                made.by_a_function,
+                made.by_the_handler,
+            );
+            assert_eq!(instructions, (3, 1, 1), "{op}");
+            let array = array_of(type_name, &[0x55, word, 0x55]);
+            let (_, _, stack) = both_ways.run(at(array, 1));
+            assert_eq!(
+                stack,
+                [vec![Slot::Value(5)], expected].concat(),
+                "{op} {type_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_store_an_element_of_each_type_by_the_function() {
+        // The instruction, the load of its value from the local 2, the array, the value, and
+        // what the element holds after it: an array takes as many bytes as its element has.
+        let cases: [(u8, u8, &str, i64, Element); 8] = [
+            (
+                IASTORE,
+                ILOAD_2,
+                "[I",
+                i64::from(i32::MIN),
+                Element::Narrow(i32::MIN),
+            ),
+            (
+                FASTORE,
+                ILOAD_2,
+                "[F",
+                0x7fc0_0000,
+                Element::Narrow(0x7fc0_0000),
+            ),
+            (BASTORE, ILOAD_2, "[B", 0x1ff, Element::Narrow(-1)),
+            (BASTORE, ILOAD_2, "[Z", 1, Element::Narrow(1)),
+            (CASTORE, ILOAD_2, "[C", 0x1_ffff, Element::Narrow(65_535)),
+            (SASTORE, ILOAD_2, "[S", 0x1_8000, Element::Narrow(-32_768)),
+            (
+                LASTORE,
+                LLOAD_2,
+                "[J",
+                i64::MIN + 1,
+                Element::Wide(i64::MIN + 1),
+            ),
+            (DASTORE, LLOAD_2, "[D", -1, Element::Wide(-1)),
+        ];
+        for (op, load, type_name, value, expected) in cases {
+            let both_ways = BothWays::of(&[ICONST_5, ALOAD_0, ILOAD_1, load, op, RETURN]);
+            assert_eq!(both_ways.made.by_a_function, 1, "{op}");
+            let set_up = |array: i32| {
+                move |frame: &mut StackFrame| {
+                    at(array, 1)(frame);
+                    match load {
+                        LLOAD_2 => frame.set_local(2, value),
+                        _ => frame.set_local(2, value as i32),
+                    }
+                }
+            };
+            // both ways into one array, and by the code alone into another
+            let (by_both, by_the_code) =
+                (array_of(type_name, &[0; 3]), array_of(type_name, &[0; 3]));
+            let (_, _, stack) = both_ways.run(set_up(by_both));
+            assert_eq!(stack, [Slot::Value(5)], "{op}");
+            let (_, _, stack) = both_ways.run_the_code(set_up(by_the_code));
+            assert_eq!(stack, [Slot::Value(5)], "{op}");
+            for array in [by_both, by_the_code] {
+                assert_eq!(element(array, 1), expected, "{op} {type_name}");
+                // and the elements next to it are as they were
+                assert_eq!(element(array, 0), element(array, 2), "{op} {type_name}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_tell_the_length_of_an_array_by_the_function() {
+        let both_ways = BothWays::of(&[ICONST_5, ALOAD_0, ARRAYLENGTH, RETURN]);
+        assert_eq!(both_ways.made.by_a_function, 1);
+        for (type_name, length) in [("[I", 0), ("[J", 3), ("[Ljava/lang/Object;", 17)] {
+            let array = HEAP.create_array(type_name, length);
+            let (_, _, stack) = both_ways.run(at(array, 0));
+            assert_eq!(stack, [Slot::Value(5), Slot::Value(length)], "{type_name}");
+        }
+    }
+
+    #[test]
+    fn should_leave_at_the_instruction_for_no_array_and_for_no_element() {
+        let array = array_of("[I", &[1, 2, 3]);
+        // The code leaves with the frame as it was before the instruction: the interpreter
+        // does the instruction then, and throws.
+        let load = BothWays::of(&[ALOAD_0, ILOAD_1, IALOAD, RETURN]);
+        let store = BothWays::of(&[ALOAD_0, ILOAD_1, ICONST_5, IASTORE, RETURN]);
+        // no array, and an index that is under the first element, the length, and far out
+        for (reference, index) in [(0, 0), (array, -1), (array, 3), (array, i32::MAX)] {
+            let operands = vec![Slot::Ref(reference), Slot::Value(index)];
+            let (pc, _, stack) = load.run_the_code(at(reference, index));
+            assert_eq!((pc, stack), (2, operands.clone()), "{reference} {index}");
+            let (pc, _, stack) = store.run_the_code(at(reference, index));
+            let with_the_value = [operands, vec![Slot::Value(5)]].concat();
+            assert_eq!((pc, stack), (3, with_the_value), "{reference} {index}");
+        }
+        // nothing was stored
+        assert_eq!(
+            [0, 1, 2].map(|index| element(array, index)),
+            [1, 2, 3].map(Element::Narrow)
+        );
+
+        let length = BothWays::of(&[ALOAD_0, ARRAYLENGTH, RETURN]);
+        let (pc, _, stack) = length.run_the_code(at(0, 0));
+        assert_eq!((pc, stack), (1, vec![Slot::Ref(0)]));
+
+        // an element that is not what the instruction loads: no code that javac made has it
+        let of_longs = array_of("[J", &[7]);
+        let (pc, _, stack) = load.run_the_code(at(of_longs, 0));
+        assert_eq!((pc, stack), (2, vec![Slot::Ref(of_longs), Slot::Value(0)]));
+    }
+
+    #[test]
+    fn should_leave_the_store_of_a_reference_to_the_handler() {
+        // it asks whether what it stores fits the type of the elements of the array
+        let made = BothWays::of(&[ALOAD_0, ILOAD_1, ALOAD_2, AASTORE, RETURN]).made;
+        assert_eq!((made.by_a_function, made.by_the_handler), (0, 2));
+    }
+}
