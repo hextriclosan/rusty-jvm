@@ -101,7 +101,7 @@ its parent announces it.
   bootstrap methods computed), and the errors of the dynamic constants that failed;
 - the method types of the places in the code that call a method handle
   ([architecture.md](architecture.md) §5.4);
-- the modules, the main thread and its thread groups, the platform and system class loaders;
+- the modules, the thread groups `system` and `main`, the platform and system class loaders;
 - global JNI references;
 - the reference objects the collector cleared that the Reference Handler has not taken yet
   (§3);

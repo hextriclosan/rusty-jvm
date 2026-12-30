@@ -5,7 +5,7 @@ use crate::vm::exception::pending_helpers::{
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{i64_to_vec, vec_to_i64};
+use crate::vm::helper::vec_to_i64;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
@@ -184,7 +184,7 @@ pub(crate) fn start0(this: i32) -> Result<()> {
             .is_some_and(|&v| v != 0);
     let stack_size = thread_stack::thread_stack_size(requested_stack_size(this)?);
 
-    set_eetop(this, threads::next_eetop())?;
+    threads::set_eetop(this, threads::next_eetop())?;
     // Mark RUNNABLE synchronously, before spawning, so getState() is correct the moment start()
     // returns and a second start() is rejected (Thread.start checks threadStatus != 0).
     threads::set_thread_status(this, threads::thread_status::RUNNABLE);
@@ -202,7 +202,7 @@ pub(crate) fn start0(this: i32) -> Result<()> {
         // Roll back the "started" markers so a thread that never launched is left back in NEW:
         // eetop cleared so isAlive() is false, and threadStatus reset so getState() reads NEW and
         // Thread.start() can be retried (it rejects threadStatus != 0).
-        let _ = set_eetop(this, 0);
+        let _ = threads::set_eetop(this, 0);
         threads::set_thread_status(this, threads::thread_status::NEW);
         Error::new_execution(&format!("failed to spawn OS thread: {e}"))
     })?;
@@ -219,18 +219,22 @@ fn run_thread(this: i32, announced: u64) {
     let _attached = safepoint::attach(Some(announced));
     JavaThread::set_current_thread(this);
 
-    match invoke_run(this) {
-        Ok(_) => {}
-        Err(e) if e.is_uncaught_exception() => {
-            if let Some(throwable_ref) = e.throwable_ref() {
-                if let Err(dispatch_err) =
-                    crate::vm::invoke_uncaught_exception_handler(throwable_ref)
-                {
-                    error!("failed to dispatch uncaught exception on thread: {dispatch_err}");
-                }
-            }
+    let ended = invoke_run(this).map(|_| ());
+    match &ended {
+        Err(e) if !e.is_uncaught_exception() => {
+            error!("thread terminated with internal error: {e}")
         }
-        Err(e) => error!("thread terminated with internal error: {e}"),
+        _ => {}
+    }
+    end_current_thread(this, &ended);
+}
+
+/// What a thread does when its code is over, whether that is `Thread.run` or `main`: it
+/// dispatches the exception that ended it, if one did, and is no longer alive. `this` is the
+/// `java.lang.Thread` of the calling thread.
+pub(crate) fn end_current_thread(this: i32, ended: &Result<()>) {
+    if let Err(e) = ended {
+        crate::vm::dispatch_if_uncaught(e);
     }
 
     // Java-level cleanup while the thread is still nominally alive, then clear `eetop` so that
@@ -238,7 +242,7 @@ fn run_thread(this: i32, announced: u64) {
     if let Err(e) = Executor::invoke_non_static_method("java/lang/Thread", "exit:()V", this, &[]) {
         error!("Thread.exit() failed: {e}");
     }
-    if let Err(e) = set_eetop(this, 0) {
+    if let Err(e) = threads::set_eetop(this, 0) {
         error!("failed to clear eetop on thread exit: {e}");
     }
     threads::set_thread_status(this, threads::thread_status::TERMINATED);
@@ -261,9 +265,4 @@ fn requested_stack_size(this: i32) -> Result<i64> {
     let stack_size =
         HEAP.get_object_field_value(holder_ref, "java/lang/Thread$FieldHolder", "stackSize")?;
     Ok(vec_to_i64(&stack_size))
-}
-
-/// Writes `Thread.eetop` (a `long`), whose non-zero-ness is what `Thread.isAlive()` reports.
-fn set_eetop(this: i32, value: i64) -> Result<()> {
-    HEAP.set_object_field_value(this, "java/lang/Thread", "eetop", i64_to_vec(value))
 }

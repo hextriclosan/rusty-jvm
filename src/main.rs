@@ -47,7 +47,10 @@ fn main() -> ExitCode {
     }
 
     if let Err(msg) = handle_execution(args) {
-        eprintln!("{msg}");
+        // the VM has already told of an exception nothing caught
+        if !msg.is_empty() {
+            eprintln!("{msg}");
+        }
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

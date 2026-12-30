@@ -1,4 +1,5 @@
 use crate::vm::heap::heap::HEAP;
+use crate::vm::helper::i64_to_vec;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::safepoint;
@@ -141,6 +142,11 @@ pub(crate) fn next_eetop() -> i64 {
     NEXT_EETOP.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Writes `Thread.eetop` (a `long`), whose non-zero-ness is what `Thread.isAlive()` reports.
+pub(crate) fn set_eetop(this: i32, value: i64) -> crate::vm::error::Result<()> {
+    HEAP.set_object_field_value(this, "java/lang/Thread", "eetop", i64_to_vec(value))
+}
+
 static HOLDER_OF_A_THREAD: KnownField = KnownField::new("java/lang/Thread", "holder");
 static STATUS_OF_A_HOLDER: KnownField =
     KnownField::new("java/lang/Thread$FieldHolder", "threadStatus");
@@ -229,9 +235,9 @@ pub(crate) fn register_non_daemon(handle: JoinHandle<()>) {
 
 /// Blocks until every non-daemon thread has terminated.
 ///
-/// Called once from the main thread after `main` returns. Loops until the registry drains, so that
-/// threads spawned *by* other non-daemon threads while we are joining are awaited too. A thread that
-/// terminated by panicking is logged and otherwise ignored (a panic is already contained by the OS
+/// Called once by the thread that shuts the VM down, after `main` ended. Loops until the registry
+/// drains, so that threads spawned *by* other non-daemon threads while we are joining are awaited
+/// too. A thread that terminated by panicking is logged and otherwise ignored (a panic is already contained by the OS
 /// thread boundary and cannot poison shared state — locks here are `parking_lot`).
 pub(crate) fn join_all_non_daemon() {
     loop {

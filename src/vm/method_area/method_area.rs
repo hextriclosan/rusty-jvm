@@ -49,7 +49,6 @@ pub(crate) struct MethodArea {
     ldc_resolution_manager: LdcResolutionManager,
     /// The method types of the places in the code that call `MethodHandle.invoke`.
     method_types: MethodTypes,
-    system_thread_id: OnceCell<i32>, // main thread, spawned by VM
     system_thread_group_id: OnceCell<i32>, // root "system" thread group, created by VM
     main_thread_group_id: OnceCell<i32>, // "main" thread group (child of system), holds the main thread
 }
@@ -62,7 +61,6 @@ impl MethodArea {
         roots.extend(self.method_types.references());
         roots.extend(self.modules.registry().iter().map(|module| *module.value()));
         roots.extend(self.modules.base_classes_to_patch().lock().iter().flatten());
-        roots.extend(self.system_thread_id.get());
         roots.extend(self.system_thread_group_id.get());
         roots.extend(self.main_thread_group_id.get());
         Ok(roots)
@@ -99,7 +97,6 @@ impl MethodArea {
             modules: Arc::new(Modules::new()),
             ldc_resolution_manager: LdcResolutionManager::default(),
             method_types: MethodTypes::default(),
-            system_thread_id: OnceCell::new(),
             system_thread_group_id: OnceCell::new(),
             main_thread_group_id: OnceCell::new(),
         })
@@ -274,25 +271,19 @@ impl MethodArea {
             .resolve_ldc2_w(current_class_name, cpoolindex)
     }
 
-    pub fn system_thread_id(&self) -> Result<i32> {
-        self.system_thread_id
-            .get()
-            .copied()
-            .ok_or_else(|| Error::new_execution("system_thread_id wasn't set"))
-    }
-
-    pub fn set_system_thread_id(&self, thread_id: i32) -> Result<()> {
-        self.system_thread_id.set(thread_id).map_err(|_| {
-            Error::new_execution("system_thread_id was already set, cannot be set again")
-        })
-    }
-
     pub fn set_system_thread_group_id(&self, thread_group_id: i32) -> Result<()> {
         self.system_thread_group_id
             .set(thread_group_id)
             .map_err(|_| {
                 Error::new_execution("system_thread_group_id was already set, cannot be set again")
             })
+    }
+
+    pub(crate) fn main_thread_group_id(&self) -> Result<i32> {
+        self.main_thread_group_id
+            .get()
+            .copied()
+            .ok_or_else(|| Error::new_execution("main_thread_group_id wasn't set"))
     }
 
     pub fn set_main_thread_group_id(&self, thread_group_id: i32) -> Result<()> {

@@ -38,6 +38,7 @@ use crate::vm::properties::system_properties::init_system_properties;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
 use crate::vm::system_native::properties_provider::properties::is_bigendian;
 use crate::vm::system_native::system::start_nano_time;
+use crate::vm::system_native::thread;
 use crate::vm::validation::validate_class_name;
 use crate::Arguments;
 use std::path::{Path, PathBuf};
@@ -94,56 +95,68 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
 fn run_main(arguments: &Arguments) -> Result<()> {
     // it runs Java from here on, and can be stopped with the rest of the world
     let _attached = safepoint::attach(None);
-    let entry_point = arguments.entry_point();
-    let result = (|| -> Result<()> {
-        prelude()?;
+    if let Err(e) = prelude() {
+        dispatch_if_uncaught(&e);
+        return Err(e);
+    }
+    let main_thread = JavaThread::current_thread()
+        .ok_or_else(|| Error::new_execution("the main thread has no java.lang.Thread"))?;
 
-        let launch_mode = if *arguments.jar_mode() {
-            LmJar
-        } else {
-            LmClass
-        };
-        let main_result =
-            resolve_and_execute_main_method(entry_point, launch_mode, arguments.program_args());
+    let launch_mode = if *arguments.jar_mode() {
+        LmJar
+    } else {
+        LmClass
+    };
+    let result = resolve_and_execute_main_method(
+        arguments.entry_point(),
+        launch_mode,
+        arguments.program_args(),
+    );
+    // The main thread ends with `main`, however long the other threads go on.
+    thread::end_current_thread(main_thread, &result);
 
-        // The VM stays alive until the last non-daemon thread dies (JVMS), so wait for every
-        // spawned non-daemon thread before shutting down — regardless of how `main` itself finished.
-        threads::join_all_non_daemon();
+    if let Err(e) = shut_down() {
+        tracing::error!("Failed to shut the VM down: {e}");
+    }
+    result
+}
 
-        main_result?;
+/// Ends the VM, after the main thread did. As with HotSpot, a thread of the name `DestroyJavaVM`
+/// does it, on the OS thread that the main thread was on: the hooks start in it, and it waits for
+/// them.
+fn shut_down() -> Result<()> {
+    let group_ref = with_method_area(|area| area.main_thread_group_id())?;
+    let name_ref = StringPoolHelper::get_string("DestroyJavaVM")?;
+    Executor::attach_current_thread(group_ref, name_ref)?;
 
-        invoke_shutdown_hooks()?;
+    // The VM stays alive until the last non-daemon thread dies (JVMS), so wait for every
+    // spawned non-daemon thread before shutting down — regardless of how `main` itself finished.
+    threads::join_all_non_daemon();
 
-        Ok(())
-    })();
+    invoke_shutdown_hooks()
+}
 
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) if e.is_uncaught_exception() => {
-            if let Some(throwable_ref) = e.throwable_ref() {
-                if let Err(handler_err) = invoke_uncaught_exception_handler(throwable_ref) {
-                    tracing::error!("Failed to invoke uncaught exception handler: {handler_err}");
-                }
-            }
-            if let Err(hook_err) = invoke_shutdown_hooks() {
-                tracing::error!("Failed to invoke shutdown hooks: {hook_err}");
-            }
-            Err(e)
+/// Dispatches the exception that `error` is, if it is one that no Java code of the calling thread
+/// caught.
+pub(crate) fn dispatch_if_uncaught(error: &Error) {
+    if !error.is_uncaught_exception() {
+        return;
+    }
+    if let Some(throwable_ref) = error.throwable_ref() {
+        if let Err(e) = invoke_uncaught_exception_handler(throwable_ref) {
+            tracing::error!("failed to dispatch an uncaught exception: {e}");
         }
-        Err(e) => Err(e),
     }
 }
 
-pub(crate) fn invoke_uncaught_exception_handler(throwable_ref: i32) -> Result<()> {
+fn invoke_uncaught_exception_handler(throwable_ref: i32) -> Result<()> {
     // Dispatch exactly as HotSpot does for an uncaught exception: hand it to the *offending* thread's
     // own `dispatchUncaughtException`, which routes to `getUncaughtExceptionHandler()` (defaulting to
     // the thread's group) and prints `Exception in thread "<name>" ...` using that thread's name.
-    // Works for both the main thread and spawned threads via the per-thread identity; the main thread
-    // ref is used as a fallback for any early path that has no thread-local identity yet.
-    let thread_ref = match JavaThread::current_thread() {
-        Some(thread_ref) => thread_ref,
-        None => with_method_area(|area| area.system_thread_id())?,
-    };
+    // Works for both the main thread and spawned threads via the per-thread identity.
+    let thread_ref = JavaThread::current_thread().ok_or_else(|| {
+        Error::new_execution("the exception is of a thread that has no java.lang.Thread yet")
+    })?;
     Executor::invoke_non_static_method(
         "java/lang/Thread",
         "dispatchUncaughtException:(Ljava/lang/Throwable;)V",
@@ -228,7 +241,7 @@ fn init() -> Result<()> {
     page_size.set_raw_value(vec![page_size::get() as i32])?;
 
     // Create the thread-group hierarchy and the main thread, mirroring OpenJDK: a root "system"
-    // group, a "main" group as its child, and the primordial thread named "main" in that group.
+    // group, a "main" group as its child, and the main thread named "main" in that group.
     // The thread's name is what surfaces as `Exception in thread "main"` on an uncaught exception.
     let system_tg_ref = Executor::invoke_default_constructor("java/lang/ThreadGroup")?;
     with_method_area(|area| area.set_system_thread_group_id(system_tg_ref))?;
@@ -240,8 +253,7 @@ fn init() -> Result<()> {
         Some("main thread group creation"),
     )?;
     with_method_area(|area| area.set_main_thread_group_id(main_tg_ref))?;
-    let _thread_obj_ref =
-        Executor::create_primordial_thread(&[main_tg_ref.into(), main_name_ref.into()])?;
+    Executor::attach_current_thread(main_tg_ref, main_name_ref)?;
 
     StaticInit::initialize("java/lang/reflect/Method")?;
     // as HotSpot does: it initializes Reference, whose initializer installs the JavaLangRefAccess

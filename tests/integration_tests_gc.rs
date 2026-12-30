@@ -433,7 +433,6 @@ fn should_end_a_program_that_keeps_more_than_the_heap_holds() {
         r#"Exception in thread "main" java.lang.OutOfMemoryError: Java heap space
 	at samples.gc.HeapLimitExample.keptWithoutEnd(HeapLimitExample.java:221)
 	at samples.gc.HeapLimitExample.main(HeapLimitExample.java:227)
-
 "#,
         Failure,
         1,
