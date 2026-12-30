@@ -4,8 +4,8 @@ use crate::vm::method_area::lookup::lookup_method;
 use crate::vm::system_native as sn;
 #[allow(unused_imports)]
 use jni_sys::{
-    jarray, jboolean, jbyte, jbyteArray, jchar, jclass, jdouble, jfloat, jint, jintArray, jlong,
-    jobject, jobjectArray, jshort, jstring, JNIEnv,
+    jarray, jboolean, jbyte, jbyteArray, jchar, jcharArray, jclass, jdouble, jfloat, jint,
+    jintArray, jlong, jobject, jobjectArray, jshort, jstring, JNIEnv,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -181,6 +181,7 @@ jni_types! {
 
     // arrays
     byte_array                : ref   | i32  | jbyteArray   | "[B";
+    char_array                : ref   | i32  | jcharArray   | "[C";
     byte_array_array          : ref   | i32  | jobjectArray | "[[B";
     int_array                 : ref   | i32  | jintArray    | "[I";
     long_array                : ref   | i32  | jarray       | "[J";
@@ -793,21 +794,48 @@ builtin_natives! {
     "sun/nio/fs/UnixNativeDispatcher": static fn fdopendir(dfd: int) -> long => sn::platform_native_dispatcher::unix::fdopendir;
     "sun/nio/fs/UnixNativeDispatcher": static fn readdir0(directory: long) -> byte_array => sn::platform_native_dispatcher::unix::readdir0;
     "sun/nio/fs/UnixNativeDispatcher": static fn closedir(directory: long) -> void => sn::platform_native_dispatcher::unix::closedir;
-    "sun/nio/fs/UnixNativeDispatcher": static fn getlinelen(stream: long) -> int => sn::platform_native_dispatcher::unix::getlinelen;
     "sun/nio/fs/UnixNativeDispatcher": static fn rewind(stream: long) -> void => sn::platform_native_dispatcher::unix::rewind;
-    "sun/nio/fs/UnixNativeDispatcher": static fn init() -> int => sn::platform_native_dispatcher::unix::init; // todo: return real capability flags
+    "sun/nio/fs/UnixNativeDispatcher": static fn init() -> int => sn::platform_native_dispatcher::unix::init;
     "sun/nio/fs/UnixNativeDispatcher": static fn open0(path_ptr: long, flags: int, mode: int) -> int => sn::platform_native_dispatcher::unix::open0;
     "sun/nio/fs/UnixNativeDispatcher": static fn access0(path_ptr: long, mode: int) -> int => sn::platform_native_dispatcher::unix::access0;
-    "sun/nio/fs/UnixNativeDispatcher": static fn stat0(path_ptr: long, attrs: unix_file_attrs) -> int => sn::platform_native_dispatcher::unix::stat0;
-    "sun/nio/fs/UnixNativeDispatcher": static fn lstat0(path_ptr: long, attrs: unix_file_attrs) -> void => sn::platform_native_dispatcher::unix::lstat0;
-    "sun/nio/fs/UnixNativeDispatcher": static fn fstatat0(dfd: int, path_ptr: long, flag: int, attrs: unix_file_attrs) -> void => sn::platform_native_dispatcher::unix::fstatat0_throwing; // JDK 25
-    "sun/nio/fs/UnixNativeDispatcher": static fn fstatat0(dfd: int, path_ptr: long, flag: int, attrs: unix_file_attrs) -> int => sn::platform_native_dispatcher::unix::fstatat0; // JDK 26+
+    "sun/nio/fs/UnixNativeDispatcher": static fn stat0(path_ptr: long, attrs: unix_file_attrs) -> int => sn::platform_native_dispatcher::unix_attributes::stat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn lstat0(path_ptr: long, attrs: unix_file_attrs) -> void => sn::platform_native_dispatcher::unix_attributes::lstat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fstatat0(dfd: int, path_ptr: long, flag: int, attrs: unix_file_attrs) -> void => sn::platform_native_dispatcher::unix_attributes::fstatat0_throwing; // JDK 25
+    "sun/nio/fs/UnixNativeDispatcher": static fn fstatat0(dfd: int, path_ptr: long, flag: int, attrs: unix_file_attrs) -> int => sn::platform_native_dispatcher::unix_attributes::fstatat0; // JDK 26+
     "sun/nio/fs/UnixNativeDispatcher": static fn mkdir0(path_ptr: long, mode: int) -> void => sn::platform_native_dispatcher::unix::mkdir0;
     "sun/nio/fs/UnixNativeDispatcher": static fn unlink0(path_ptr: long) -> void => sn::platform_native_dispatcher::unix::unlink0;
     "sun/nio/fs/UnixNativeDispatcher": static fn rmdir0(path_ptr: long) -> void => sn::platform_native_dispatcher::unix::rmdir0;
     "sun/nio/fs/UnixNativeDispatcher": static fn realpath0(path_ptr: long) -> byte_array => sn::platform_native_dispatcher::unix::realpath0;
     "sun/nio/fs/UnixNativeDispatcher": static fn strerror(errnum: int) -> byte_array => sn::platform_native_dispatcher::unix::strerror;
     "sun/nio/fs/UnixNativeDispatcher": static fn statvfs0(path_ptr: long, attrs: unix_file_store_attrs) -> void => sn::platform_native_dispatcher::unix::statvfs0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn openat0(dfd: int, path_ptr: long, flags: int, mode: int) -> int => sn::platform_native_dispatcher::unix::openat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn dup(fd: int) -> int => sn::platform_native_dispatcher::unix::dup;
+    "sun/nio/fs/UnixNativeDispatcher": static fn close0(fd: int) -> void => sn::platform_native_dispatcher::unix::close0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn read0(fd: int, address: long, count: int) -> int => sn::platform_native_dispatcher::unix::read0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn write0(fd: int, address: long, count: int) -> int => sn::platform_native_dispatcher::unix::write0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn getlinelen(stream: long) -> int => sn::platform_native_dispatcher::unix::getlinelen;
+    "sun/nio/fs/UnixNativeDispatcher": static fn renameat0(from_dfd: int, from_ptr: long, to_dfd: int, to_ptr: long) -> void => sn::platform_native_dispatcher::unix::renameat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn unlinkat0(dfd: int, path_ptr: long, flag: int) -> void => sn::platform_native_dispatcher::unix::unlinkat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn mknod0(path_ptr: long, mode: int, dev: long) -> void => sn::platform_native_dispatcher::unix::mknod0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fstat0(fd: int, attrs: unix_file_attrs) -> void => sn::platform_native_dispatcher::unix_attributes::fstat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn chown0(path_ptr: long, uid: int, gid: int) -> void => sn::platform_native_dispatcher::unix_attributes::chown0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn lchown0(path_ptr: long, uid: int, gid: int) -> void => sn::platform_native_dispatcher::unix_attributes::lchown0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fchown0(fd: int, uid: int, gid: int) -> void => sn::platform_native_dispatcher::unix_attributes::fchown0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn chmod0(path_ptr: long, mode: int) -> void => sn::platform_native_dispatcher::unix_attributes::chmod0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fchmod0(fd: int, mode: int) -> void => sn::platform_native_dispatcher::unix_attributes::fchmod0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fchmodat0(dfd: int, path_ptr: long, mode: int, flag: int) -> void => sn::platform_native_dispatcher::unix_attributes::fchmodat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fchmodatNoFollowSupported0() -> boolean => sn::platform_native_dispatcher::unix_attributes::fchmodat_no_follow_supported0; // JDK 25-26
+    "sun/nio/fs/UnixNativeDispatcher": static fn futimens0(fd: int, access: long, modification: long) -> void => sn::platform_native_dispatcher::unix_attributes::futimens0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn utimensat0(dfd: int, path_ptr: long, access: long, modification: long, flags: int) -> void => sn::platform_native_dispatcher::unix_attributes::utimensat0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn getpwuid(uid: int) -> byte_array => sn::platform_native_dispatcher::unix_attributes::getpwuid;
+    "sun/nio/fs/UnixNativeDispatcher": static fn getgrgid(gid: int) -> byte_array => sn::platform_native_dispatcher::unix_attributes::getgrgid;
+    "sun/nio/fs/UnixNativeDispatcher": static fn getpwnam0(name_ptr: long) -> int => sn::platform_native_dispatcher::unix_attributes::getpwnam0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn getgrnam0(name_ptr: long) -> int => sn::platform_native_dispatcher::unix_attributes::getgrnam0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fgetxattr0(fd: int, name_ptr: long, value: long, size: int) -> int => sn::platform_native_dispatcher::unix_attributes::fgetxattr0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fsetxattr0(fd: int, name_ptr: long, value: long, size: int) -> void => sn::platform_native_dispatcher::unix_attributes::fsetxattr0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fremovexattr0(fd: int, name_ptr: long) -> void => sn::platform_native_dispatcher::unix_attributes::fremovexattr0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn flistxattr(fd: int, list: long, size: int) -> int => sn::platform_native_dispatcher::unix_attributes::flistxattr;
+    "sun/nio/fs/UnixFileSystem": static fn bufferedCopy0(dst: int, src: int, address: long, size: int, cancel: long) -> void => sn::platform_native_dispatcher::file_copy::buffered_copy0;
     }
 
     #[cfg(target_os = "macos")]
@@ -817,6 +845,12 @@ builtin_natives! {
     "sun/nio/fs/BsdNativeDispatcher": static fn fsstatEntry(iterator: long, entry: unix_mount_entry) -> int => sn::platform_native_dispatcher::bsd::fsstat_entry;
     "sun/nio/fs/BsdNativeDispatcher": static fn endfsstat(iterator: long) -> void => sn::platform_native_dispatcher::bsd::endfsstat;
     "sun/nio/fs/BsdNativeDispatcher": static fn getmntonname0(path_ptr: long) -> byte_array => sn::platform_native_dispatcher::bsd::getmntonname0;
+    "sun/nio/fs/BsdNativeDispatcher": static fn clonefile0(src_ptr: long, dst_ptr: long, flags: int) -> int => sn::platform_native_dispatcher::bsd::clonefile0;
+    "sun/nio/fs/BsdNativeDispatcher": static fn setattrlist0(path_ptr: long, attributes: int, modification: long, access: long, creation: long, options: long) -> void => sn::platform_native_dispatcher::bsd::setattrlist0;
+    "sun/nio/fs/BsdNativeDispatcher": static fn fsetattrlist0(fd: int, attributes: int, modification: long, access: long, creation: long, options: long) -> void => sn::platform_native_dispatcher::bsd::fsetattrlist0;
+    "sun/nio/fs/BsdFileSystem": static fn directCopy0(dst: int, src: int, cancel: long) -> int => sn::platform_native_dispatcher::file_copy::direct_copy0;
+    "sun/nio/fs/MacOSXNativeDispatcher": static fn normalizepath(path: char_array, form: int) -> char_array => sn::platform_native_dispatcher::core_foundation::normalizepath; // JDK 25
+    "sun/nio/fs/UTIFileTypeDetector": instance fn probe0(extension: string) -> string => sn::platform_native_dispatcher::core_foundation::probe0;
     }
 
     #[cfg(target_os = "linux")]
@@ -825,6 +859,8 @@ builtin_natives! {
     "sun/nio/fs/LinuxNativeDispatcher": static fn setmntent0(path_ptr: long, mode_ptr: long) -> long => sn::platform_native_dispatcher::linux::setmntent0;
     "sun/nio/fs/LinuxNativeDispatcher": static fn getmntent0(stream: long, entry: unix_mount_entry, buffer: long, length: int) -> int => sn::platform_native_dispatcher::linux::getmntent0;
     "sun/nio/fs/LinuxNativeDispatcher": static fn endmntent(stream: long) -> void => sn::platform_native_dispatcher::linux::endmntent;
+    "sun/nio/fs/LinuxNativeDispatcher": static fn posix_fadvise(fd: int, offset: long, length: long, advice: int) -> int => sn::platform_native_dispatcher::linux::posix_fadvise;
+    "sun/nio/fs/LinuxNativeDispatcher": static fn directCopy0(dst: int, src: int, cancel: long) -> int => sn::platform_native_dispatcher::file_copy::direct_copy0;
     }
 
     #[cfg(windows)]
@@ -996,6 +1032,11 @@ const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("jdk/internal/reflect/ConstantPool", "getFloatAt0"),
     ("jdk/internal/reflect/ConstantPool", "getDoubleAt0"),
     ("jdk/internal/reflect/Reflection", "getClassAccessFlags"),
+    ("sun/nio/fs/MacOSXNativeDispatcher", "normalizepath"),
+    (
+        "sun/nio/fs/UnixNativeDispatcher",
+        "fchmodatNoFollowSupported0",
+    ),
     ("sun/nio/fs/UnixNativeDispatcher", "fstatat0"),
     ("sun/nio/fs/WindowsNativeDispatcher", "initIDs"),
     ("sun/nio/fs/WindowsNativeDispatcher", "init"),
@@ -1037,7 +1078,13 @@ pub(crate) fn is_intrinsic(class_name: &str, name_signature: &str) -> bool {
 pub(crate) fn validate_builtin_natives() -> Result<()> {
     for (class_name, method_name, descriptor) in BUILTIN_SPECS.iter() {
         let signature = format!("{method_name}:{descriptor}");
-        match lookup_method(class_name, &signature)? {
+        let release_specific = RELEASE_SPECIFIC_NATIVES.contains(&(*class_name, *method_name));
+        let method = match lookup_method(class_name, &signature) {
+            // the running JDK may not have the class at all
+            Err(_) if release_specific => continue,
+            method => method?,
+        };
+        match method {
             // A call finds a native by the class that declares the method, whatever class the
             // call names: one listed under a class below that would never be found.
             Some(method) if method.is_native() && method.class_name() != *class_name => {
@@ -1048,7 +1095,7 @@ pub(crate) fn validate_builtin_natives() -> Result<()> {
                 )));
             }
             Some(method) if method.is_native() => {}
-            _ if RELEASE_SPECIFIC_NATIVES.contains(&(*class_name, *method_name)) => {}
+            _ if release_specific => {}
             Some(_) => {
                 return Err(Error::new_native(&format!(
                     "Built-in native '{class_name}.{signature}' resolves to a non-native JDK \

@@ -4754,6 +4754,29 @@ fn should_give_the_entries_of_a_directory() {
 // On Windows the JDK has other natives for these, which the VM does not have yet.
 #[cfg(unix)]
 #[test]
+fn should_read_and_change_the_attributes_of_files() {
+    // The permissions, the owner and the group, the times of a file and of a link itself, the
+    // attributes that a program gives a file, the type of the content by the extension, and names
+    // with letters that are not ASCII.
+    utils::assert_same_as_reference_jvm_in_new_dir(
+        "samples.nio.fileattributes.FileAttributesExample",
+        |_| {},
+    );
+}
+
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
+fn should_copy_files() {
+    // `Files.copy` of a file, a directory, a link and a stream, with the attributes and without,
+    // onto a name that is taken, and of what is not there. The files of an open directory, which
+    // gets another name while the program uses it.
+    utils::assert_same_as_reference_jvm_in_new_dir("samples.nio.filecopy.FileCopyExample", |_| {});
+}
+
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
 fn should_move_and_link_files() {
     // `Files.move` gives a file another name: in its directory, in place of a file that is
     // there (refused without the option for it), in one step, and a directory with what is in

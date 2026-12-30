@@ -83,6 +83,14 @@ pub(crate) fn endmntent(stream: i64) -> Result<()> {
     Ok(())
 }
 
+/// `sun.nio.fs.LinuxNativeDispatcher.posix_fadvise(IJJI)I`
+///
+/// Tells the system how the program will read a part of a file, and gives the number of the error.
+pub(crate) fn posix_fadvise(fd: i32, offset: i64, length: i64, advice: i32) -> Result<i32> {
+    // SAFETY: the call takes numbers only.
+    Ok(unsafe { nix::libc::posix_fadvise(fd, offset, length, advice) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

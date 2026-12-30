@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Files.copy` copies a file, a directory and a link on Linux and macOS, with the attributes if the program asks for them. A program reads and changes the permissions, the owner, the group, the times and the user-defined attributes of a file, `Files.probeContentType` gives the type of a file on macOS, and a directory stream is a `SecureDirectoryStream`. `creationTime()` is the time when the file was made. The VM had no natives for them
 * `Files.getFileStore` and `FileSystem.getFileStores` give the file systems of the machine, with their names, types and space. The VM had no natives for them, and a Minecraft server asks for the space that is left. `fileKey()` of a file on Linux and macOS has the number of its device, where it was 0 always
 * `Class.isHidden` is true for a hidden class, `MethodHandles.classData` gives its data, and `Lookup.defineHiddenClass` initializes it if the program asks for that. A class of `Lookup.defineClass` keeps its name, where it got the name of a hidden class, and a second one of that name is a `LinkageError`
 * An instruction loads a dynamic constant: a constant that a bootstrap method computes at its first load, of a primitive type or an object. The VM ended with an error there, also for a `switch` that has a constant of an enum beside its patterns. An `invokedynamic` takes a `long`, a `double` and a dynamic constant as a static argument
