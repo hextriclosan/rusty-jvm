@@ -546,6 +546,12 @@ builtin_natives! {
 
     "java/util/TimeZone": static fn getSystemTimeZoneID(java_home: string) -> string => sn::time_zone::get_system_time_zone_id;
 
+    "java/util/zip/Adler32": static fn update(adler: int, b: int) -> int => sn::zip::adler32::update;
+    "java/util/zip/Adler32": static fn updateBytes(adler: int, b: byte_array, off: int, len: int) -> int => sn::zip::adler32::update_bytes;
+    "java/util/zip/Adler32": static fn updateByteBuffer(adler: int, addr: long, off: int, len: int) -> int => sn::zip::adler32::update_byte_buffer;
+
+    "java/util/zip/CRC32": static fn update(crc: int, b: int) -> int => sn::zip::crc32::update;
+    "java/util/zip/CRC32": static fn updateByteBuffer0(crc: int, addr: long, off: int, len: int) -> int => sn::zip::crc32::update_byte_buffer0;
     "java/util/zip/CRC32": static fn updateBytes0(crc: int, b: byte_array, off: int, len: int) -> int => sn::zip::crc32::updatebytes0;
 
     "java/util/zip/Deflater": static fn init(level: int, strategy: int, nowrap: boolean) -> long => sn::zip::deflater::init;

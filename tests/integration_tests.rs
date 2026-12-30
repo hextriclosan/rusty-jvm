@@ -3398,6 +3398,17 @@ fn should_take_user_properties_from_the_os() {
 }
 
 #[test]
+fn should_make_checksums_of_bytes_arrays_and_buffers() {
+    // CRC-32, CRC-32C and Adler-32 of one byte, of a part of an array, of a buffer on the heap
+    // and of a direct one, and a GZIP stream, whose reader takes its header byte by byte.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.util.zip.ChecksumsExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_tell_the_properties_of_the_system_and_of_the_vm() {
     // The name and the version of the system, what the JDK and the VM are, the command line,
     // where native libraries are, and null for a proxy that nobody named.
