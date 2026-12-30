@@ -41,14 +41,12 @@ pub(super) fn store(code: &mut Code<'_, '_>, kind: u8, local: usize, depth: usiz
             code.put_value(local, value);
         }
         LSTORE | DSTORE => {
-            let low = code.value_of(code.of_the_stack(depth - 2));
-            let high = code.value_of(code.of_the_stack(depth - 1));
-            code.put_value(local, low);
-            code.put_value(local + 1, high);
+            let value = code.long_of(code.of_the_stack(depth - 2));
+            code.put_long(local, value);
         }
         _ => {
-            let reference = code.whole(code.of_the_stack(depth - 1));
-            code.put_whole(local, reference);
+            let reference = code.slot(code.of_the_stack(depth - 1));
+            code.put_slot(local, reference);
         }
     }
     true

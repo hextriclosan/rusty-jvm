@@ -33,12 +33,12 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, depth: usize) -> bool {
         .iter()
         .map(|(_, from)| {
             let from = slot(code, *from);
-            code.whole(from)
+            code.slot(from)
         })
         .collect();
-    for ((to, _), whole) in moves.iter().zip(read) {
+    for ((to, _), held) in moves.iter().zip(read) {
         let to = slot(code, *to);
-        code.put_whole(to, whole);
+        code.put_slot(to, held);
     }
     true
 }

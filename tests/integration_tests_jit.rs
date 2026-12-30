@@ -1615,6 +1615,46 @@ fn should_compile_a_method_again_with_what_the_interpreter_found_since() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_the_operand_stack_in_the_frame_where_the_vm_looks() {
+    // Compiled code has what is on the operand stack in registers, inside a block, and
+    // writes it to the frame where the VM can look and where the block ends. The fixture
+    // has values on the operand stack at such places: a conditional expression and a `switch`
+    // in the middle of a sum, of one slot and of two, references and null over the ends of
+    // blocks, an object that is only on the operand stack of its method while another is
+    // made and the heap is collected, and instructions that throw with values below their
+    // operands, of which the message of a `NullPointerException` tells the frame. The three
+    // ways write what the reference JVM writes. The runs with a collection at every poll
+    // (`docs/jit.md` §11) are what finds a reference that was not written.
+    const CLASS: &str = "samples.jit.OperandStackInRegistersExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "conditionals: 257488",
+            "longs and doubles: 110030963068154 72536.8750000298",
+            "a switch: 4379976",
+            "references: 0none,40even;80even,120even;160even,200even;240even,280even;320even,360none; 45",
+            "boxes through collections: 105390",
+            "thrown: 224924 | / by zero | Index 9 out of bounds for length 8 | Cannot read field \"value\"",
+            "collections asked for: 24",
+        ],
+    );
+
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        // the conditionals and the switches are machine code, but for the return
+        for method in ["conditionals(I)J", "switches(I)J"] {
+            let (_, made) = compiled
+                .iter()
+                .find(|(compiled, _)| *compiled == method)
+                .unwrap_or_else(|| panic!("{method} is compiled"));
+            assert!(made.in_machine_code >= 40, "{method}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

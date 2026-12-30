@@ -158,7 +158,9 @@ const NO_NEXT: i64 = -1;
 /// of the frame it works on.
 ///
 /// A slot is read and written as two words of 32 bits, or moved whole, tag and value, as 64
-/// bits: the code is then the same on a big-endian machine.
+/// bits: the code is then the same on a big-endian machine. Only the value of a slot that the
+/// code has whole in a register is taken out of it by the order of the bytes
+/// (`frame::value_in_whole`).
 struct Code<'a, 'b> {
     builder: &'a mut FunctionBuilder<'b>,
     /// Where the first slot of the frame is.
@@ -207,6 +209,33 @@ struct Code<'a, 'b> {
     dispatch: Block,
     /// The way from a reference to a word of an instance, and to an element of an array.
     to_an_object: WayToAnObject,
+    /// What the code has of the operand stack in registers, and the frame does not have:
+    /// by the slot, counted from the bottom of the operand stack. A slot that is not here is
+    /// in the frame.
+    ///
+    /// The code keeps what an instruction puts on the operand stack in a register until the
+    /// VM can look at the frame, or the block ends (`docs/jit.md` §2): a function of the VM
+    /// is called, the code leaves, or it goes to another block. There it writes the slots to
+    /// the frame ([`Code::write_back`]).
+    held: Vec<Option<Held>>,
+    /// Whether the instruction that is written has put anything on the operand stack yet.
+    /// An instruction that leaves does so before: the interpreter does it again from its
+    /// start, with the operand stack as it was before the instruction.
+    has_put: bool,
+}
+
+/// What the code has of one slot of the operand stack in a register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// A value of 32 bits, with a tag that is known when the method is compiled.
+    Tagged { tag: u32, value: Value },
+    /// One half of a value of two slots, which the code has as the 64 bits `of`: the low
+    /// half, or the high one, which is in the slot after it. Each half is a value that is no
+    /// reference.
+    Half { of: Value, high: bool },
+    /// The slot whole, 64 bits as they are in memory: its tag and its value. A slot that was
+    /// moved from a local or from another slot is so, whatever its tag is.
+    Whole(Value),
 }
 
 /// The instructions that call a method by a function of the VM which calls the code of the
@@ -250,12 +279,98 @@ impl Code<'_, '_> {
         MemFlagsData::new().with_notrap()
     }
 
+    /// What the code has of the slot `slot` in a register, if it is a slot of the operand
+    /// stack that is not in the frame.
+    fn held(&self, slot: usize) -> Option<Held> {
+        let above_the_bottom = self.slots.above_the_bottom(slot)?;
+        self.held.get(above_the_bottom).copied().flatten()
+    }
+
+    /// Keeps `held` as what the slot `slot` holds, in a register, if it is a slot of the
+    /// operand stack: nothing is written to the frame. Returns whether it is.
+    fn hold(&mut self, slot: usize, held: Held) -> bool {
+        let Some(above_the_bottom) = self.slots.above_the_bottom(slot) else {
+            return false;
+        };
+        if self.held.len() <= above_the_bottom {
+            self.held.resize(above_the_bottom + 1, None);
+        }
+        self.held[above_the_bottom] = Some(held);
+        self.has_put = true;
+        true
+    }
+
+    /// Starts an instruction that the method runs with an operand stack of `depth` slots:
+    /// what the code had of a slot above them is nobody's.
+    fn start_an_instruction(&mut self, depth: usize) {
+        self.held.truncate(depth);
+        self.has_put = false;
+    }
+
+    /// Writes to the frame what the code has of the first `depth` slots of the operand stack
+    /// in registers. After it the frame is right, and the code has nothing of the operand
+    /// stack in a register: it is written before a function of the VM that looks at the
+    /// frame is called, and where the code goes to another block.
+    fn write_back(&mut self, depth: usize) {
+        self.write_what_is_held(depth);
+        self.held.clear();
+    }
+
+    /// Writes to the frame what the code has of the first `depth` slots of the operand stack
+    /// in registers, and goes on having it: for a piece of code that leaves, beside the one
+    /// that goes on.
+    fn write_what_is_held(&mut self, depth: usize) {
+        for above_the_bottom in 0..depth.min(self.held.len()) {
+            let Some(held) = self.held[above_the_bottom] else {
+                continue;
+            };
+            let slot = self.of_the_stack(above_the_bottom);
+            self.write_slot(slot, held);
+        }
+    }
+
+    /// Writes `held`, what the code has of a slot in a register, to the slot `slot` of the
+    /// frame.
+    fn write_slot(&mut self, slot: usize, held: Held) {
+        match held {
+            Held::Tagged { tag, value } => self.write(slot, tag, value),
+            Held::Half { of, high } => {
+                let half = self.half_of(of, high);
+                self.write(slot, Slot::TAG_OF_A_VALUE, half);
+            }
+            Held::Whole(whole) => self.write_whole(slot, whole),
+        }
+    }
+
+    /// The low 32 bits of `whole`, a value of 64 bits, or the high ones if `high` is set.
+    fn half_of(&mut self, whole: Value, high: bool) -> Value {
+        let half = match high {
+            true => self.builder.ins().ushr_imm_u(whole, 32),
+            false => whole,
+        };
+        self.builder.ins().ireduce(types::I32, half)
+    }
+
     /// Reads the value of the slot `slot`, whatever its tag is.
     fn value_of(&mut self, slot: usize) -> Value {
-        let at = frame::value_at(slot);
-        self.builder
-            .ins()
-            .load(types::I32, Self::flags(), self.first_slot, at)
+        match self.held(slot) {
+            Some(Held::Tagged { value, .. }) => value,
+            Some(Held::Half { of, high }) => self.half_of(of, high),
+            Some(Held::Whole(whole)) => {
+                // the half of the slot that is its value, by the order of the bytes
+                let value = self
+                    .builder
+                    .ins()
+                    .ushr_imm_u(whole, i64::from(frame::value_in_whole()));
+                self.builder.ins().ireduce(types::I32, value)
+            }
+            None => {
+                let at = frame::value_at(slot);
+                self.builder
+                    .ins()
+                    .load(types::I32, Self::flags(), self.first_slot, at)
+            }
+        }
     }
 
     /// Writes `value`, 32 bits that are no reference, to the slot `slot`.
@@ -275,7 +390,16 @@ impl Code<'_, '_> {
         self.put(slot, Slot::TAG_OF_A_REFERENCE, null);
     }
 
+    /// Puts `value`, 32 bits with the tag `tag`, in the slot `slot`: in a register for a slot
+    /// of the operand stack, and in the frame for a local.
     fn put(&mut self, slot: usize, tag: u32, value: Value) {
+        if !self.hold(slot, Held::Tagged { tag, value }) {
+            self.write(slot, tag, value);
+        }
+    }
+
+    /// Writes `value`, 32 bits with the tag `tag`, to the slot `slot` of the frame.
+    fn write(&mut self, slot: usize, tag: u32, value: Value) {
         let tag = self.builder.ins().iconst(types::I32, i64::from(tag));
         let (tag_at, value_at) = (frame::tag_at(slot), frame::value_at(slot));
         self.builder
@@ -290,6 +414,20 @@ impl Code<'_, '_> {
     /// the interpreter keeps it. It is put together by arithmetic, so the code is the same on
     /// a big-endian machine.
     fn long_of(&mut self, slot: usize) -> Value {
+        // the two halves of one value that the code has as 64 bits are that value
+        let halves = (self.held(slot), self.held(slot + 1));
+        if let (
+            Some(Held::Half { of, high: false }),
+            Some(Held::Half {
+                of: of_the_high,
+                high: true,
+            }),
+        ) = halves
+        {
+            if of == of_the_high {
+                return of;
+            }
+        }
         let (low, high) = (self.value_of(slot), self.value_of(slot + 1));
         let low = self.builder.ins().uextend(types::I64, low);
         let high = self.builder.ins().uextend(types::I64, high);
@@ -297,13 +435,16 @@ impl Code<'_, '_> {
         self.builder.ins().bor(high, low)
     }
 
-    /// Writes the `long` `value` to the slot `slot` and the one after it, the low half first.
+    /// Puts the `long` `value` in the slot `slot` and the one after it, the low half first:
+    /// as it is, in a register, for slots of the operand stack, and as its two halves in the
+    /// frame for locals.
     fn put_long(&mut self, slot: usize, value: Value) {
-        let low = self.builder.ins().ireduce(types::I32, value);
-        let high = self.builder.ins().ushr_imm_u(value, 32);
-        let high = self.builder.ins().ireduce(types::I32, high);
-        self.put_value(slot, low);
-        self.put_value(slot + 1, high);
+        for (slot, high) in [(slot, false), (slot + 1, true)] {
+            let half = Held::Half { of: value, high };
+            if !self.hold(slot, half) {
+                self.write_slot(slot, half);
+            }
+        }
     }
 
     /// Has the code leave if `fails` is not zero: a check of the instruction at `pc`, which the
@@ -321,6 +462,21 @@ impl Code<'_, '_> {
         self.builder.ins().brif(fails, leaving, &[], holds, &[]);
 
         self.builder.switch_to_block(leaving);
+        self.leave_at(pc, depth);
+
+        self.builder.switch_to_block(holds);
+    }
+
+    /// Writes the code that leaves at the instruction at `pc`, which the method runs with an
+    /// operand stack of `depth` slots: the frame gets what the code has of the operand stack
+    /// in registers, and is noted to be at the instruction. The code that goes on beside
+    /// this still has what it had in registers.
+    fn leave_at(&mut self, pc: usize, depth: usize) {
+        debug_assert!(
+            !self.has_put,
+            "the instruction at {pc} leaves after it put a value on the operand stack"
+        );
+        self.write_what_is_held(depth);
         let (signature, address) = self.leaves_at;
         let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
@@ -329,8 +485,6 @@ impl Code<'_, '_> {
             .ins()
             .call_indirect(signature, leaves_at, &[self.context, at, deep]);
         self.builder.ins().jump(self.leave, &[]);
-
-        self.builder.switch_to_block(holds);
     }
 
     /// [`Self::leave_if`] for an instruction with more checks than one: all of them leave
@@ -346,14 +500,7 @@ impl Code<'_, '_> {
                 self.builder.set_cold_block(block);
                 self.builder.ins().brif(fails, block, &[], holds, &[]);
                 self.builder.switch_to_block(block);
-                let (signature, address) = self.leaves_at;
-                let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
-                let at = self.builder.ins().iconst(types::I64, pc as i64);
-                let deep = self.builder.ins().iconst(types::I64, depth as i64);
-                self.builder
-                    .ins()
-                    .call_indirect(signature, leaves_at, &[self.context, at, deep]);
-                self.builder.ins().jump(self.leave, &[]);
+                self.leave_at(pc, depth);
                 *leaving = Some(block);
             }
         }
@@ -610,6 +757,9 @@ impl Code<'_, '_> {
     /// code that never asks could not be stopped, and a collection would wait for it for
     /// good.
     fn branch_to(&mut self, taken: Option<(Value, Block)>, target: usize, from: usize) {
+        // the block ends here: the operand stack is in the frame for whichever comes next
+        let depth = self.blocks.depth_at(target).expect("a depth at the target");
+        self.write_back(depth);
         let first = self.way_to(target, from);
         match taken {
             Some((taken, otherwise)) => self.builder.ins().brif(taken, first, &[], otherwise, &[]),
@@ -726,8 +876,13 @@ impl Code<'_, '_> {
     }
 
     /// Where the slot `slot` is: for a function of the VM that reads and writes the slots of
-    /// an instruction itself.
+    /// an instruction itself. The slot is to be in the frame, so whoever asks has written
+    /// the operand stack back.
     fn place_of(&mut self, slot: usize) -> Value {
+        debug_assert!(
+            self.held(slot).is_none(),
+            "the slot {slot} is in a register"
+        );
         let at = i64::from(frame::slot_at(slot));
         self.builder.ins().iadd_imm_s(self.first_slot, at)
     }
@@ -737,6 +892,8 @@ impl Code<'_, '_> {
     /// reference to it on the operand stack of the frame. Returns what the function returns:
     /// zero if it did, and another number if the code has to leave.
     fn instance(&mut self, layout: &'static Layout, pc: usize, depth: usize) -> Value {
+        // the function can collect the heap: every reference of the frame is in the frame
+        self.write_back(depth);
         let (signature, address) = self.of_new;
         let function = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
@@ -780,6 +937,9 @@ impl Code<'_, '_> {
     /// of what the call threw, the code goes on at the block that starts there. It leaves
     /// otherwise, with the frames as they are: the loop goes on from them.
     fn call(&mut self, call: Call, called: &'static MethodRef, pc: usize, depth: usize) {
+        // the function takes the arguments off the frame, and the VM can look at the frame
+        // for as long as the method that is called runs
+        self.write_back(depth);
         let (signature, address) = self.of_calls[call as usize];
         let function = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
@@ -802,17 +962,31 @@ impl Code<'_, '_> {
         self.builder.switch_to_block(on);
     }
 
-    /// Reads the slot `slot` whole: its tag and its value.
-    fn whole(&mut self, slot: usize) -> Value {
-        let at = frame::slot_at(slot);
-        self.builder
-            .ins()
-            .load(types::I64, Self::flags(), self.first_slot, at)
+    /// What the slot `slot` holds, its tag and its value, to put in another slot
+    /// ([`Self::put_slot`]): what the code has of it in a register, or the slot read whole
+    /// from the frame.
+    fn slot(&mut self, slot: usize) -> Held {
+        self.held(slot).unwrap_or_else(|| {
+            let at = frame::slot_at(slot);
+            let whole = self
+                .builder
+                .ins()
+                .load(types::I64, Self::flags(), self.first_slot, at);
+            Held::Whole(whole)
+        })
     }
 
-    /// Writes `whole`, the tag and the value of a slot as [`Self::whole`] read them, to the
-    /// slot `slot`.
-    fn put_whole(&mut self, slot: usize, whole: Value) {
+    /// Puts `held`, the tag and the value of a slot as [`Self::slot`] gave them, in the slot
+    /// `slot`: in a register for a slot of the operand stack, and in the frame for a local.
+    fn put_slot(&mut self, slot: usize, held: Held) {
+        if !self.hold(slot, held) {
+            self.write_slot(slot, held);
+        }
+    }
+
+    /// Writes `whole`, the tag and the value of a slot as 64 bits, to the slot `slot` of the
+    /// frame.
+    fn write_whole(&mut self, slot: usize, whole: Value) {
         let at = frame::slot_at(slot);
         self.builder
             .ins()
@@ -1013,6 +1187,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_calls,
             dispatch,
             to_an_object: way_to_an_object(),
+            held: Vec::new(),
+            has_put: false,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {
@@ -1025,6 +1201,8 @@ pub(in crate::vm::jit) fn translate_to_call(
                 .copied()
                 .flatten();
             code_of_the_method.builder.switch_to_block(of_block);
+            // whichever way the code got here, the operand stack is in the frame
+            code_of_the_method.held.clear();
             // whether the code written last goes on to what is written next
             let mut goes_on_here = true;
             let mut pc = block.start;
@@ -1039,6 +1217,7 @@ pub(in crate::vm::jit) fn translate_to_call(
                 let operands = &code[pc + 1..next];
                 // a branch that is not taken goes on at the block after its own
                 let otherwise = next_block.filter(|_| next == block.end);
+                code_of_the_method.start_an_instruction(depth);
                 let flow =
                     in_machine_code(&mut code_of_the_method, op, operands, pc, depth, otherwise);
                 if let Some(flow) = flow {
@@ -1054,7 +1233,8 @@ pub(in crate::vm::jit) fn translate_to_call(
                     continue;
                 }
 
-                // by the handler
+                // by the handler, which reads the frame and writes it
+                code_of_the_method.write_back(depth);
                 let builder = &mut *code_of_the_method.builder;
                 let goes_on = goes_on_to_the_next(op);
                 // where the code goes on if the frame is at the next instruction
@@ -1103,6 +1283,10 @@ pub(in crate::vm::jit) fn translate_to_call(
                 // code does not leave: the frame would not be at its instruction.
                 let next_block = next_block
                     .ok_or_else(|| format!("the code runs off the block that ends at {pc}"))?;
+                let depth = blocks
+                    .depth_at(pc)
+                    .ok_or_else(|| format!("no depth of the operand stack at {pc}"))?;
+                code_of_the_method.write_back(depth);
                 code_of_the_method.builder.ins().jump(next_block, &[]);
             }
         }
@@ -1130,9 +1314,12 @@ fn goes_on_to_the_next(op: u8) -> bool {
 mod tests {
     use super::*;
     use crate::vm::heap::layout::testing::layout;
+    use crate::vm::jit::both_ways::{run_both_ways, BothWays};
     use crate::vm::method_area::class_refs::ClassRef;
     use crate::vm::method_area::java_method::JavaMethod;
     use crate::vm::method_area::method_refs::{MethodRef, Target};
+    use crate::vm::stack::slot::Slot;
+    use crate::vm::stack::stack_frame::StackFrame;
     use std::collections::HashSet;
     use std::sync::Arc;
 
@@ -1217,6 +1404,119 @@ mod tests {
         assert!(waits(INVOKESPECIAL, 4));
         called.keep_of_special(Target::new(a_method("m")).unwrap());
         assert!(!waits(INVOKESPECIAL, 4));
+    }
+
+    /// The locals of the tests of the operand stack: a number, a reference, a `long` in two
+    /// slots, a number, and a reference.
+    fn set_up(frame: &mut StackFrame) {
+        let locals = [
+            Slot::Value(40),
+            Slot::Ref(21),
+            Slot::Value(5),
+            Slot::Value(6),
+            Slot::Value(9),
+            Slot::Ref(77),
+        ];
+        for (index, slot) in locals.into_iter().enumerate() {
+            frame.set_local_slot(index, slot);
+        }
+    }
+
+    #[test]
+    fn should_have_the_operand_stack_in_the_frame_where_a_block_ends() {
+        //  0 aload 5, 2 iload_0, 3 iload 6, 5 ifeq 12, 8 iconst_1, 9 goto 13, 12 iconst_2,
+        // 13 iadd, 14 return: a reference and a number are on the operand stack where three
+        // blocks end, by a branch that is taken, by one that is not, and with no branch
+        let bytecode = [
+            ALOAD, 5, ILOAD_0, ILOAD, 6, IFEQ, 0, 7, ICONST_1, GOTO, 0, 4, ICONST_2, IADD, RETURN,
+        ];
+        for (chooses, sum) in [(0, 42), (1, 41), (-5, 41)] {
+            let ((_, _, stack), made) = run_both_ways(&bytecode, |frame| {
+                set_up(frame);
+                frame.set_local_slot(6, Slot::Value(chooses));
+            });
+            // the frame is the interpreter's, tags and all
+            assert_eq!(stack, [Slot::Ref(77), Slot::Value(sum)], "{chooses}");
+            // every instruction but the return is machine code
+            assert_eq!(made.by_the_handler, 1);
+        }
+    }
+
+    #[test]
+    fn should_have_the_operand_stack_in_the_frame_at_a_switch() {
+        //  0 lload_2, 1 aload_1, 2 iload 6, 4 tableswitch (to 28 by default and for 0, to 31
+        // for 1), 28 pop, 29 aload 5, 31 dup, 32 return: a `long` and a reference are below
+        // the key, and the reference is another one on one of the two ways
+        #[rustfmt::skip]
+        let bytecode = [
+            LLOAD_2, ALOAD_1, ILOAD, 6,
+            TABLESWITCH, 0, 0, 0,
+            0, 0, 0, 24,
+            0, 0, 0, 0,
+            0, 0, 0, 1,
+            0, 0, 0, 24,
+            0, 0, 0, 27,
+            POP, ALOAD, 5,
+            DUP, RETURN,
+        ];
+        for (key, reference) in [(0, 77), (1, 21), (7, 77), (-1, 77)] {
+            let ((_, _, stack), _) = run_both_ways(&bytecode, |frame| {
+                set_up(frame);
+                frame.set_local_slot(6, Slot::Value(key));
+            });
+            let expected = [
+                Slot::Value(5),
+                Slot::Value(6),
+                Slot::Ref(reference),
+                Slot::Ref(reference),
+            ];
+            assert_eq!(stack, expected, "{key}");
+        }
+    }
+
+    #[test]
+    fn should_write_the_operand_stack_to_the_frame_when_the_code_leaves() {
+        //  0 iload_0, 1 aload_1, 2 dup, 3 lload_2, 4 iload 4, 6 iconst_0, 7 idiv, 8 return:
+        // the division by zero leaves, with five slots below its two operands
+        let both_ways = BothWays::of(&[
+            ILOAD_0, ALOAD_1, DUP, LLOAD_2, ILOAD, 4, ICONST_0, IDIV, RETURN,
+        ]);
+        let (pc, _, stack) = both_ways.run_the_code(set_up);
+        // The frame is at the division, as it is before the interpreter does it: what the
+        // code had in registers is in it, each slot with its tag.
+        assert_eq!(pc, 7);
+        assert_eq!(
+            stack,
+            [
+                Slot::Value(40),
+                Slot::Ref(21),
+                Slot::Ref(21),
+                Slot::Value(5),
+                Slot::Value(6),
+                Slot::Value(9),
+                Slot::Value(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_read_a_slot_that_was_moved_whole_as_its_value() {
+        //  0 aload_1, 1 dup, 2 if_acmpne 9, 5 iload_0, 6 goto 10, 9 iconst_m1, 10 aload 5,
+        // 12 ifnull 17, 15 iconst_3, 16 iadd, 17 return: references that the code has
+        // whole, in registers, are compared by their values
+        let bytecode = [
+            ALOAD_1, DUP, IF_ACMPNE, 0, 7, ILOAD_0, GOTO, 0, 4, ICONST_M1, ALOAD, 5, IFNULL, 0, 5,
+            ICONST_3, IADD, RETURN,
+        ];
+        let ((_, _, stack), made) = run_both_ways(&bytecode, set_up);
+        assert_eq!(stack, [Slot::Value(43)]);
+        assert_eq!(made.by_the_handler, 1);
+        // and null for the second of them
+        let ((_, _, stack), _) = run_both_ways(&bytecode, |frame| {
+            set_up(frame);
+            frame.set_local_slot(5, Slot::Ref(0));
+        });
+        assert_eq!(stack, [Slot::Value(40)]);
     }
 
     #[test]
