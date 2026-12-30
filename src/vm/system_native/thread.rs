@@ -7,7 +7,6 @@ use crate::vm::execution_engine::thread_stack;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
-use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
 use crate::vm::system_native::{stack_trace_element, throwable};
@@ -252,14 +251,7 @@ fn run_thread(this: i32, announced: u64) {
 /// Resolves `run:()V` on the thread object's actual class (virtual dispatch, honoring subclass
 /// overrides) and invokes it.
 fn invoke_run(this: i32) -> Result<Vec<i32>> {
-    let actual_class = HEAP.get_instance_name(this)?;
-    let run_method =
-        lookup::lookup_instance_method(&actual_class, "run:()V")?.ok_or_else(|| {
-            Error::new_execution(&format!(
-                "run:()V not found for thread class {actual_class}"
-            ))
-        })?;
-    Executor::invoke_non_static_method(run_method.class_name(), "run:()V", this, &[])
+    Executor::invoke_virtual_method("run:()V", this, &[])
 }
 
 /// The stack size the `Thread` constructor was given, `Thread$FieldHolder.stackSize`: zero, or

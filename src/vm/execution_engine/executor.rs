@@ -1,10 +1,11 @@
-use crate::vm::error::Result;
+use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::engine::Engine;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::lookup::lookup_instance_method;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrame;
@@ -81,6 +82,20 @@ impl Executor {
             new_args
         };
         Self::exec_jc(java_class, method_name, &new_args, None)
+    }
+
+    /// Invokes the method `method_name` that the class of the object `instance_ref` has, its own
+    /// or an inherited one, as `invokevirtual` does.
+    pub(crate) fn invoke_virtual_method(
+        method_name: &str,
+        instance_ref: i32,
+        args: &[StackValueKind],
+    ) -> Result<Vec<i32>> {
+        let class_name = HEAP.get_instance_name(instance_ref)?;
+        let java_method = lookup_instance_method(&class_name, method_name)?.ok_or_else(|| {
+            Error::new_execution(&format!("{method_name} not found for class {class_name}"))
+        })?;
+        Self::invoke_non_static_method(java_method.class_name(), method_name, instance_ref, args)
     }
 
     pub fn invoke_default_constructor(class_name: &str) -> Result<i32> {
