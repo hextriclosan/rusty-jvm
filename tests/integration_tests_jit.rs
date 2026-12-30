@@ -1215,6 +1215,55 @@ fn should_make_an_object_by_a_function() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_collect_a_full_heap_from_compiled_code_as_seldom_as_the_interpreter_does() {
+    // A heap that is over its capacity with nothing to free is overfull again with each
+    // object that the VM makes for itself, as it makes them while it raises an
+    // `OutOfMemoryError`. The interpreter looks at that at every 4,096th instruction. A loop
+    // of machine code looks at each of its rounds, and counts each look that finds the heap
+    // overfull as the interpreter counts an instruction: it collected at each such round
+    // before, seven times more than the interpreter for this fixture. The fixture keeps
+    // objects until there is no room. With the compiler on it has the two collections more
+    // of the function that makes an object, which tries before the code leaves and the
+    // interpreter throws, and one where the count of the interpreter falls otherwise: three
+    // more, and four are let by.
+    //
+    // A run that collects at every poll has nothing to tell of how often the heap is
+    // collected.
+    if utils::extra_vm_options()
+        .iter()
+        .any(|option| option.contains("GCStressAtSafepoints"))
+    {
+        return;
+    }
+    let collections = |way: &[&'static str]| {
+        let rest = [
+            "-Xmx8m",
+            "-Xlog:gc",
+            "samples.jit.ObjectsMadeByCompiledCodeExample",
+        ];
+        let output = utils::get_output_with_idle_stdin(&[way, &rest].concat(), utils::patience());
+        assert!(output.contains("java.lang.OutOfMemoryError: Java heap space"));
+        output
+            .lines()
+            .filter(|line| line.contains("[gc] GC("))
+            .count()
+    };
+    let interpreted = collections(&["-Xint"]);
+    assert!(interpreted >= 5, "{interpreted} collections interpreted");
+    for way in [
+        &["-Xjit", "-XX:CompileThreshold=2"][..],
+        &["-Xjit", "-Xcomp"],
+    ] {
+        let compiled = collections(way);
+        assert!(
+            compiled <= interpreted + 4,
+            "{way:?}: {compiled} collections, and {interpreted} interpreted"
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
