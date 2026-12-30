@@ -357,6 +357,26 @@ thread runs, or is blocked in `park`, `wait`, `sleep`, on a monitor or in a read
 `StackTraceElement`s through the same backtrace path as `fillInStackTrace`. The
 current thread reads its frames directly.
 
+### What a program asks of its threads: `ThreadMXBean`
+
+The natives are in `vm/system_native/management/threads.rs`. Each part of the answer comes from
+the place that knows it:
+
+| What | Where it comes from |
+|---|---|
+| the live threads, how many there were, the most at a time | the parkers of `vm/threads.rs` (§8): a thread has one for as long as it lives |
+| the state | `threadStatus` of the thread (§6) |
+| the lock it waits for | `monitor::awaited_by`, which a thread sets while it is blocked or in `Object.wait`; for a parked thread, what it gave to `LockSupport.park` |
+| the owner of that lock | the monitor, whose owner is a thread of the system, and `threads::thread_of` for its `Thread`; `exclusiveOwnerThread` of an `AbstractOwnableSynchronizer` |
+| the stack, and the monitors by frame | what the thread put on file for the stop. Unlike other traces, this one has the hidden frames |
+| the locks of `java.util.concurrent` it owns | a look at every object of the heap |
+| how often it stood still, and for how long | `vm/contention.rs`, at each change of the state. The time is measured only if the program asks for that |
+| the time it had a processor | the system, by its number of the thread (`vm/os_thread.rs`) |
+
+`findDeadlockedThreads` follows from each thread to the owner of the lock it waits for, and gives
+the threads that it gets back to. The world runs meanwhile: the answer for threads that are not in
+a deadlock is that of a moment.
+
 ## 12. Writing VM code that can be stopped
 
 A stop of the world only works if every thread either gets to a poll or is safe.
@@ -395,6 +415,8 @@ there too.
 
 ## 13. Known boundaries
 
+- **What a thread allocates** is not counted, so `com.sun.management.ThreadMXBean` does not
+  support it.
 - **`Thread.getAllStackTraces`** / `dumpThreads` (all-thread enumeration) are not
   wired up yet. The stack of any one thread is there (§11).
 - **Parallel streams / `ForkJoinPool`** are *correct* (atomic CAS fixed the

@@ -19,6 +19,8 @@ pub(crate) struct FramesOnFile {
     pub(crate) roots: Vec<i32>,
     /// Where each of them is, oldest first.
     pub(crate) places: Vec<FramePlace>,
+    /// The objects whose monitors they hold, oldest first, each with the index of its frame.
+    pub(crate) monitors: Vec<(usize, i32)>,
 }
 
 /// Represents a JVM thread for JNI purposes.
@@ -498,6 +500,7 @@ impl JavaThread {
     pub(crate) fn frames_for_file() -> FramesOnFile {
         let mut roots = Vec::new();
         let mut places = Vec::new();
+        let mut monitors = Vec::new();
         JAVA_THREAD.with(|t| {
             for &segment in t.stack_frames.borrow().iter() {
                 // SAFETY: as in `with_frames`: every pointer is to a live `StackFrames` that an
@@ -507,12 +510,17 @@ impl JavaThread {
                 places.reserve(frames.len());
                 for frame in frames.iter() {
                     roots.extend(frame.roots());
+                    monitors.extend(frame.monitors().map(|monitor| (places.len(), monitor)));
                     places.push(FramePlace::of(frame));
                 }
             }
         });
         roots.retain(|reference| *reference != 0);
-        FramesOnFile { roots, places }
+        FramesOnFile {
+            roots,
+            places,
+            monitors,
+        }
     }
 
     /// Runs `f` on the local references of the calling thread. `f` must not come back here, and so

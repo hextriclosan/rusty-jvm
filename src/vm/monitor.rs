@@ -3,9 +3,9 @@
 //!
 //! Every Java object can act as a monitor. We inflate one lazily on first use and key it by the
 //! object's heap reference in [`MONITORS`] (objects never move, so the `i32` key is stable, and
-//! the monitor of an object that is collected goes with it). A monitor is a **reentrant** lock (owner OS-thread + recursion count) plus a condition
-//! queue for `wait`/`notify`. One OS thread == one Java platform thread, so the OS `ThreadId`
-//! identifies the owning Java thread.
+//! the monitor of an object that is collected goes with it). A monitor is a **reentrant** lock
+//! (owner OS-thread + recursion count) plus a condition queue for `wait`/`notify`. One OS thread
+//! == one Java platform thread, so the OS `ThreadId` identifies the owning Java thread.
 //!
 //! `wait`/`notify` use a single `Condvar` shared by the entry set (threads blocked acquiring) and
 //! the wait set (threads in `Object.wait`): notifications are counted in `to_wake`, and every waiter
@@ -52,6 +52,51 @@ static MONITORS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(Dash
 /// The monitor each currently-waiting thread (by `java.lang.Thread` ref) is blocked on, so
 /// [`interrupt_waiter`] can wake exactly that thread's `Object.wait`.
 static WAIT_TARGETS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(DashMap::new);
+
+/// The object whose monitor a thread cannot go on without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Awaited {
+    pub(crate) object_ref: i32,
+    /// Whether the thread is to enter the monitor, for the first time or after a notification. If
+    /// not, it waits for the notification.
+    pub(crate) to_enter: bool,
+}
+
+/// What each thread that is blocked or in `Object.wait` waits for, by its `java.lang.Thread`. It
+/// is only for whoever asks what the threads do: `ThreadInfo`, and the search for a deadlock. The
+/// frames of the thread hold the object.
+static AWAITED: LazyLock<DashMap<i32, Awaited>> = LazyLock::new(DashMap::new);
+
+/// Notes that the calling thread goes on without `object_ref` no more.
+fn await_object(object_ref: i32, to_enter: bool) {
+    if let Some(thread_ref) = JavaThread::current_thread() {
+        let awaited = Awaited {
+            object_ref,
+            to_enter,
+        };
+        AWAITED.insert(thread_ref, awaited);
+    }
+}
+
+/// Notes that the calling thread waits for no object anymore.
+fn await_nothing() {
+    if let Some(thread_ref) = JavaThread::current_thread() {
+        AWAITED.remove(&thread_ref);
+    }
+}
+
+/// What the thread `thread_ref` is the `java.lang.Thread` of waits for, if it does.
+pub(crate) fn awaited_by(thread_ref: i32) -> Option<Awaited> {
+    AWAITED.get(&thread_ref).map(|awaited| *awaited)
+}
+
+/// The `java.lang.Thread` of the thread that owns the monitor of `object_ref`, if one does.
+pub(crate) fn owner_of(object_ref: i32) -> Option<i32> {
+    // the lock on the table is let go of before that on the monitor is taken
+    let monitor = MONITORS.get(&object_ref).map(|entry| Arc::clone(&entry))?;
+    let owner = monitor.state.lock().owner?;
+    threads::thread_of(owner)
+}
 
 /// Atomically reads and clears the calling thread's `Thread.interrupted` flag, returning its prior
 /// value (a real `getAndClearInterrupt`). `Thread.interrupt()` sets this Java field before asking the
@@ -107,6 +152,7 @@ pub(crate) fn enter(obj_ref: i32) {
     let mut s = m.state.lock();
     let contended = s.owner.is_some() && s.owner != Some(tid);
     if contended {
+        await_object(obj_ref, true);
         threads::set_current_thread_status(thread_status::BLOCKED);
     }
     while s.owner.is_some() && s.owner != Some(tid) {
@@ -120,6 +166,7 @@ pub(crate) fn enter(obj_ref: i32) {
     }
     if contended {
         threads::set_current_thread_status(thread_status::RUNNABLE);
+        await_nothing();
     }
 }
 
@@ -194,6 +241,7 @@ pub(crate) fn wait(obj_ref: i32, timeout_millis: i64) -> Result<()> {
         WAIT_TARGETS.insert(thread_ref, Arc::clone(&m));
     }
 
+    await_object(obj_ref, false);
     threads::set_current_thread_status(if timeout_millis > 0 {
         thread_status::TIMED_WAITING
     } else {
@@ -236,6 +284,7 @@ pub(crate) fn wait(obj_ref: i32, timeout_millis: i64) -> Result<()> {
     // While contending to re-enter, the thread is BLOCKED, not WAITING (Thread.State semantics) —
     // and since notify() is usually issued while still holding the lock, this window is common.
     if s.owner.is_some() && s.owner != Some(tid) {
+        await_object(obj_ref, true);
         threads::set_current_thread_status(thread_status::BLOCKED);
     }
     while s.owner.is_some() && s.owner != Some(tid) {
@@ -244,6 +293,7 @@ pub(crate) fn wait(obj_ref: i32, timeout_millis: i64) -> Result<()> {
     s.owner = Some(tid);
     s.count = saved_count;
     threads::set_current_thread_status(thread_status::RUNNABLE);
+    await_nothing();
 
     if interrupted {
         drop(s);

@@ -5,6 +5,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::gc;
 use crate::vm::helper::create_array_of_strings;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::lookup::lookup_for_static_field;
 use crate::vm::system_native::properties_provider::properties::jdk_feature_version;
 use crate::Arguments;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +75,17 @@ fn options_of(arguments: &Arguments) -> Vec<String> {
     options
 }
 
+/// Whether the VM was started with an option that starts with `prefix`.
+pub(super) fn has_option(prefix: &str) -> bool {
+    let start = START.get();
+    start.is_some_and(|start| {
+        start
+            .options
+            .iter()
+            .any(|option| option.starts_with(prefix))
+    })
+}
+
 /// How many milliseconds after the start of the VM `time` is.
 pub(super) fn millis_since_start(time: Instant) -> i64 {
     let start = START.get().map_or(time, |start| start.at);
@@ -93,14 +105,27 @@ pub(crate) fn get_version0() -> Result<i32> {
 
 /// `sun.management.VMManagementImpl.initOptionalSupportFields()V`
 ///
-/// Sets a static field for each optional part that the VM has. There is none, and the fields are
-/// `false` already.
+/// Sets a static field for each optional part that the VM has. The others are `false` already: the
+/// VM does not count what each thread allocates, and has no diagnostic commands.
 pub(crate) fn init_optional_support_fields() -> Result<()> {
+    for field in [
+        "threadContentionMonitoringSupport",
+        "currentThreadCpuTimeSupport",
+        "otherThreadCpuTimeSupport",
+        "objectMonitorUsageSupport",
+        "synchronizerUsageSupport",
+    ] {
+        if let Some((_, value)) =
+            lookup_for_static_field("sun/management/VMManagementImpl", field)?
+        {
+            value.set_raw_value(vec![1])?;
+        }
+    }
     Ok(())
 }
 
-/// The native of a part that is not there, and so is never on: the monitoring of the contention
-/// of threads, of their CPU time and of their memory, and a recording for an AOT cache.
+/// The native of a part that is not there, and so is never on: the memory of the threads, and a
+/// recording for an AOT cache.
 pub(crate) fn never_on(_this: i32) -> Result<bool> {
     Ok(false)
 }

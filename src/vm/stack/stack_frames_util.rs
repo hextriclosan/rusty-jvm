@@ -113,7 +113,7 @@ impl StackElement {
     }
 
     /// Of the frame that is at `place`.
-    fn at(place: FramePlace) -> Self {
+    pub(crate) fn at(place: FramePlace) -> Self {
         let line_number = place.method.line_at(place.pc.into());
         Self::new(place.method, line_number, place.bci)
     }

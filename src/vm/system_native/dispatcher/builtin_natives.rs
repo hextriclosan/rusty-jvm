@@ -201,6 +201,9 @@ jni_types! {
     record_component_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/RecordComponent;";
     memory_manager_array      : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryManagerMXBean;";
     memory_pool_array         : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryPoolMXBean;";
+    thread_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Thread;";
+    thread_info_array         : ref   | i32  | jobjectArray | "[Ljava/lang/management/ThreadInfo;";
+    flag_array                : ref   | i32  | jobjectArray | "[Lcom/sun/management/internal/Flag;";
     memory_usage_array        : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryUsage;";
     network_interface_array   : ref   | i32  | jobjectArray | "[Ljava/net/NetworkInterface;";
 }
@@ -993,8 +996,8 @@ builtin_natives! {
     {
     "sun/management/VMManagementImpl": static fn getVersion0() -> string => sn::management::runtime::get_version0;
     "sun/management/VMManagementImpl": static fn initOptionalSupportFields() -> void => sn::management::runtime::init_optional_support_fields;
-    "sun/management/VMManagementImpl": instance fn isThreadContentionMonitoringEnabled() -> boolean => sn::management::runtime::never_on;
-    "sun/management/VMManagementImpl": instance fn isThreadCpuTimeEnabled() -> boolean => sn::management::runtime::never_on;
+    "sun/management/VMManagementImpl": instance fn isThreadContentionMonitoringEnabled() -> boolean => sn::management::threads::is_thread_contention_monitoring_enabled;
+    "sun/management/VMManagementImpl": instance fn isThreadCpuTimeEnabled() -> boolean => sn::management::threads::is_thread_cpu_time_enabled;
     "sun/management/VMManagementImpl": instance fn isThreadAllocatedMemoryEnabled() -> boolean => sn::management::runtime::never_on;
     "sun/management/VMManagementImpl": instance fn endAOTRecording() -> boolean => sn::management::runtime::never_on;
     "sun/management/VMManagementImpl": instance fn getTotalClassCount() -> long => sn::management::runtime::get_total_class_count;
@@ -1007,6 +1010,27 @@ builtin_natives! {
     "sun/management/VMManagementImpl": instance fn getStartupTime() -> long => sn::management::runtime::get_startup_time;
     "sun/management/VMManagementImpl": instance fn getUptime0() -> long => sn::management::runtime::get_uptime0;
     "sun/management/VMManagementImpl": instance fn getAvailableProcessors() -> int => sn::runtime::available_processors;
+    "sun/management/VMManagementImpl": instance fn getTotalThreadCount() -> long => sn::management::threads::get_total_thread_count;
+    "sun/management/VMManagementImpl": instance fn getLiveThreadCount() -> int => sn::management::threads::get_live_thread_count;
+    "sun/management/VMManagementImpl": instance fn getPeakThreadCount() -> int => sn::management::threads::get_peak_thread_count;
+    "sun/management/VMManagementImpl": instance fn getDaemonThreadCount() -> int => sn::management::threads::get_daemon_thread_count;
+    "sun/management/ThreadImpl": static fn getThreads() -> thread_array => sn::management::threads::get_threads;
+    "sun/management/ThreadImpl": static fn getThreadInfo1(ids: long_array, max_depth: int, infos: thread_info_array) -> void => sn::management::threads::get_thread_info1;
+    "sun/management/ThreadImpl": static fn dumpThreads0(ids: long_array, monitors: boolean, synchronizers: boolean, max_depth: int) -> thread_info_array => sn::management::threads::dump_threads0;
+    "sun/management/ThreadImpl": static fn getThreadTotalCpuTime0(id: long) -> long => sn::management::threads::get_thread_total_cpu_time0;
+    "sun/management/ThreadImpl": static fn getThreadTotalCpuTime1(ids: long_array, times: long_array) -> void => sn::management::threads::get_thread_total_cpu_time1;
+    "sun/management/ThreadImpl": static fn getThreadUserCpuTime0(id: long) -> long => sn::management::threads::get_thread_user_cpu_time0;
+    "sun/management/ThreadImpl": static fn getThreadUserCpuTime1(ids: long_array, times: long_array) -> void => sn::management::threads::get_thread_user_cpu_time1;
+    "sun/management/ThreadImpl": static fn setThreadCpuTimeEnabled0(enabled: boolean) -> void => sn::management::threads::set_thread_cpu_time_enabled0;
+    "sun/management/ThreadImpl": static fn setThreadContentionMonitoringEnabled0(enabled: boolean) -> void => sn::management::threads::set_thread_contention_monitoring_enabled0;
+    "sun/management/ThreadImpl": static fn resetContentionTimes0(id: long) -> void => sn::management::threads::reset_contention_times0;
+    "sun/management/ThreadImpl": static fn resetPeakThreadCount0() -> void => sn::management::threads::reset_peak_thread_count0;
+    "sun/management/ThreadImpl": static fn findMonitorDeadlockedThreads0() -> thread_array => sn::management::threads::find_monitor_deadlocked_threads0;
+    "sun/management/ThreadImpl": static fn findDeadlockedThreads0() -> thread_array => sn::management::threads::find_deadlocked_threads0;
+    "com/sun/management/internal/Flag": static fn initialize() -> void => sn::management::options::initialize;
+    "com/sun/management/internal/Flag": static fn getInternalFlagCount() -> int => sn::management::options::get_internal_flag_count;
+    "com/sun/management/internal/Flag": static fn getAllFlagNames() -> string_array => sn::management::options::get_all_flag_names;
+    "com/sun/management/internal/Flag": static fn getFlags(names: string_array, flags: flag_array, count: int) -> int => sn::management::options::get_flags;
     "sun/management/ClassLoadingImpl": static fn setVerboseClass(verbose: boolean) -> void => sn::management::runtime::set_verbose_class;
     "sun/management/MemoryImpl": static fn getMemoryPools0() -> memory_pool_array => sn::management::memory::get_memory_pools0;
     "sun/management/MemoryImpl": static fn getMemoryManagers0() -> memory_manager_array => sn::management::memory::get_memory_managers0;

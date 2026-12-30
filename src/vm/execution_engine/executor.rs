@@ -154,6 +154,7 @@ impl Executor {
         JavaThread::set_current_thread(thread_obj_ref);
         // Register the thread so it can be unparked (e.g. LockSupport) by other threads.
         threads::register_parker(thread_obj_ref);
+        threads::introduce_current_thread(thread_obj_ref);
         threads::set_eetop(thread_obj_ref, threads::next_eetop())?;
 
         Self::exec(

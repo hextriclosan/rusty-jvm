@@ -76,6 +76,7 @@
 //!   lock on a part of the heap, above all.
 
 use crate::vm::error::Result;
+use crate::vm::jni::handles;
 use crate::vm::jni::java_thread::{FramesOnFile, InFlight, JavaThread};
 use crate::vm::jni::local_frames::LocalFrames;
 use crate::vm::stack::stack_frames_util::{FramePlace, StackElement, StackFramesUtil};
@@ -162,6 +163,8 @@ struct OnFile {
     of_frames: usize,
     /// Where each of its frames is, oldest first.
     places: Vec<FramePlace>,
+    /// The objects whose monitors its frames hold, each with the index of its frame.
+    monitors: Vec<(usize, i32)>,
 }
 
 /// A thread that runs Java, as the world knows it.
@@ -358,6 +361,7 @@ fn make_safe_with(id: u64, frames: FramesOnFile) {
         of_frames: frames.roots.len(),
         roots: JavaThread::roots(frames.roots),
         places: frames.places,
+        monitors: frames.monitors,
     };
     mutator_of(&mut WORLD.lock(), id).on_file = Some(on_file);
     IS_SAFE.set(true);
@@ -466,6 +470,7 @@ pub(crate) fn in_vm() -> InVm {
         let frames = FramesOnFile {
             roots: on_file.roots,
             places: on_file.places,
+            monitors: on_file.monitors,
         };
         (id, frames, JavaThread::in_flight())
     });
@@ -564,6 +569,16 @@ impl StoppedWorld {
             .as_ref()
             .map(|on_file| on_file.places.clone())
     }
+
+    /// The objects whose monitors the frames of the thread hold, in the order they got them, each
+    /// with the index of its frame among [`frames_of`](Self::frames_of) it.
+    fn monitors_of(&self, thread_ref: i32) -> Vec<(usize, i32)> {
+        let world = WORLD.lock();
+        let mut mutators = world.mutators.values();
+        let mutator = mutators.find(|mutator| mutator.thread_ref == thread_ref);
+        let on_file = mutator.and_then(|mutator| mutator.on_file.as_ref());
+        on_file.map_or_else(Vec::new, |on_file| on_file.monitors.clone())
+    }
 }
 
 impl Drop for StoppedWorld {
@@ -630,6 +645,34 @@ pub(crate) fn dump_stack(thread_ref: i32, max_depth: usize) -> Result<Option<Vec
     places
         .map(|places| StackFramesUtil::elements_at(places.into_iter().rev(), max_depth))
         .transpose()
+}
+
+/// [`dump_stack`] with every frame, those too that other stack traces leave out, and with the
+/// objects whose monitors the frames hold, each with the index of the frame in the stack trace,
+/// from the newest frame and the last monitor of it on.
+///
+/// The calling thread is in a native method of the VM, and gets a local reference to each of these
+/// objects: from the moment the world runs again, the thread that holds the monitor may let go of
+/// the object.
+pub(crate) fn dump_stack_with_monitors(
+    thread_ref: i32,
+    max_depth: usize,
+) -> Option<(Vec<StackElement>, Vec<(usize, i32)>)> {
+    let world = stop_the_world();
+    let places = world.frames_of(thread_ref)?;
+    let monitors = world.monitors_of(thread_ref);
+    for (_, monitor) in &monitors {
+        handles::new_local(*monitor);
+    }
+    drop(world);
+
+    let newest = places.len().saturating_sub(1);
+    let monitors = monitors.into_iter().rev();
+    let monitors = monitors.map(|(frame, monitor)| (newest - frame, monitor));
+    let monitors = monitors.filter(|(depth, _)| *depth < max_depth).collect();
+    let places = places.into_iter().rev().take(max_depth);
+    let elements = places.map(StackElement::at);
+    Some((elements.collect(), monitors))
 }
 
 #[cfg(test)]
