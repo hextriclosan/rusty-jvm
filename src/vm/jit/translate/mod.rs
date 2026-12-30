@@ -18,8 +18,8 @@
 //! writes the slots of the frame where they lie, and calls nothing. A few call a small
 //! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
 //! and `putfield` for a field that the interpreter has found, the array loads and stores but
-//! `aastore`, and `arraylength`. A static field that the interpreter keeps is read and
-//! written where it is. Every other instruction is
+//! `aastore`, `arraylength`, and `new` of a class that is initialized. A static field that
+//! the interpreter keeps is read and written where it is. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -44,6 +44,7 @@ mod extended;
 mod fields;
 mod loads;
 mod math;
+mod objects;
 mod stack;
 mod static_fields;
 mod stores;
@@ -53,13 +54,13 @@ use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
-    array_length, drem, frem, get_element, get_field, leaves_at, number_of, overfull_flag, poll,
-    put_element, put_field, step, Entry, GOES_ON, LEFT, ON,
+    array_length, drem, frem, get_element, get_field, leaves_at, new_instance, number_of,
+    overfull_flag, poll, put_element, put_field, step, Entry, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
-use crate::vm::heap::layout::{Field, Kind};
+use crate::vm::heap::layout::{Field, Kind, Layout};
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -134,6 +135,8 @@ struct Code<'a, 'b> {
     /// `runtime::array_length`.
     of_elements: [(SigRef, usize); 2],
     of_the_length: (SigRef, usize),
+    /// `runtime::new_instance`, as the code calls it.
+    of_new: (SigRef, usize),
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -458,6 +461,26 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Has the function of the VM for `new` make an instance by `layout` for the instruction
+    /// at `pc`, which the method runs with an operand stack of `depth` slots, and put the
+    /// reference to it on the operand stack of the frame. Returns what the function returns:
+    /// zero if it did, and another number if the code has to leave.
+    fn instance(&mut self, layout: &'static Layout, pc: usize, depth: usize) -> Value {
+        let (signature, address) = self.of_new;
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let at = self.builder.ins().iconst(types::I64, pc as i64);
+        let deep = self.builder.ins().iconst(types::I64, depth as i64);
+        let layout = std::ptr::from_ref(layout) as i64;
+        let layout = self.builder.ins().iconst(types::I64, layout);
+        let call = self.builder.ins().call_indirect(
+            signature,
+            function,
+            &[self.context, at, deep, layout],
+        );
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -497,7 +520,8 @@ fn in_machine_code(
         || conversions::translate(code, op, depth)
         || fields::translate(code, op, operands, pc, depth)
         || static_fields::translate(code, op, operands, depth)
-        || arrays::translate(code, op, pc, depth);
+        || arrays::translate(code, op, pc, depth)
+        || objects::translate(code, op, operands, pc, depth);
     if goes_on {
         return Some(Flow::On);
     }
@@ -600,6 +624,8 @@ pub(in crate::vm::jit) fn translate_to_call(
         length_signature.returns.push(AbiParam::new(types::I64));
         let length_signature = builder.import_signature(length_signature);
         let of_the_length = (length_signature, array_length as *const () as usize);
+        // `new`: what `step` gets, with the layout of the class where `step` has the next pc
+        let of_new = (step_signature, new_instance as *const () as usize);
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -647,6 +673,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_fields,
             of_elements,
             of_the_length,
+            of_new,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

@@ -363,6 +363,12 @@ have the null check and the check of the index, and the code leaves where one fa
 the interpreter throws the exception with its message. `aastore` stays with the handler,
 which asks whether what it stores fits the array.
 
+`new` of a class that is initialized calls `runtime::new_instance` with the layout that the
+interpreter keeps for the class. The function writes to the frame where the method is, as
+the heap may be collected to make room, makes the instance and puts the reference to it on
+the operand stack. Where there is no room the code leaves, and the interpreter throws the
+`OutOfMemoryError`.
+
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
 The code does that in one step that no other thread gets into, as the interpreter does, so
