@@ -78,6 +78,13 @@ pub(crate) fn finalizes(method: &JavaMethod) -> bool {
             .map_or(true, |context| context.bytecode().as_slice() != [RETURN])
 }
 
+/// Where the flag is that says whether a class that declares a finalizer has been loaded: a
+/// byte that is zero until one is. It is there for as long as the VM runs. Compiled code reads
+/// it where it has the constructor of `Object` in itself.
+pub(crate) fn declared_flag() -> *const u8 {
+    DECLARED.as_ptr().cast()
+}
+
 /// Notes that a class which declares a finalizer has been loaded: from here on the constructor of
 /// `Object` looks at what it constructed.
 pub(crate) fn declared() {

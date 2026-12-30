@@ -26,7 +26,7 @@
 //! A call by a constant that no instruction has read when the method is compiled goes by the
 //! handler.
 
-use super::{Call, Code};
+use super::{inside, Call, Code};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
 
@@ -61,6 +61,9 @@ pub(super) fn translate(
     let Some(called) = called else {
         return false;
     };
-    code.call(call, called, pc, depth);
+    // a small method that the VM never looks into is no call: the code has its instructions
+    if !inside::translate(code, call, called, pc, depth) {
+        code.call(call, called, pc, depth);
+    }
     true
 }

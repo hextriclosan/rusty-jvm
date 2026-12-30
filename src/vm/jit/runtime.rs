@@ -25,7 +25,7 @@ use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
+use crate::vm::stack::stack_frame::{FrameMethod, StackFrame, StackFrames};
 use std::any::Any;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -335,6 +335,39 @@ pub(super) fn loaded_constant(refs: &Refs, index: u16) -> Option<Loaded> {
 pub(super) fn waits_for_a_constant(refs: &Refs, index: u16) -> bool {
     let constants = refs.constants();
     constants.keeps(index) && constants.get(index).is_none()
+}
+
+/// The method that `called` keeps for `invokestatic`, or for `invokespecial` if `special` is
+/// set, with the chunks of its call, the object that it is called on among them: for a call
+/// that the code may have the instructions of the method for, in itself
+/// (`translate/inside.rs`). `None` for a method that the code cannot call by itself
+/// ([`runs_in_a_frame`]).
+pub(super) fn method_to_have_inside(
+    called: &'static MethodRef,
+    special: bool,
+) -> Option<(&'static FrameMethod, usize)> {
+    let target = match special {
+        true => called.of_special(),
+        false => called.of_static(),
+    }?;
+    let chunks = target.argument_chunks() + usize::from(special);
+    let method = target.method();
+    if !runs_in_a_frame(method, chunks) {
+        return None;
+    }
+    Some((method.frame_method_of_code().ok()?, chunks))
+}
+
+/// Where the flag is that says whether a class with a finalizer has been loaded: a byte that
+/// is zero until one is, there for as long as the VM runs.
+pub(super) fn finalizer_declared_flag() -> *const u8 {
+    crate::vm::gc::finalization::declared_flag()
+}
+
+/// Whether `method` is the constructor of `Object`, at whose return the interpreter notes an
+/// object of a class with a finalizer.
+pub(super) fn notes_a_finalizer(method: &FrameMethod) -> bool {
+    method.is_the_object_constructor()
 }
 
 /// The constant at `index`, of the class that `refs` is of, if compiled code can call by it

@@ -88,10 +88,20 @@ fn method_with(
     handlers: Vec<ExceptionTableRecord>,
     refs: Option<&'static Refs>,
 ) -> &'static FrameMethod {
+    method_with_locals(LOCALS, bytecode, handlers, refs)
+}
+
+/// [`method_with`], with `locals` locals.
+fn method_with_locals(
+    locals: usize,
+    bytecode: &[u8],
+    handlers: Vec<ExceptionTableRecord>,
+    refs: Option<&'static Refs>,
+) -> &'static FrameMethod {
     FrameMethod::new(
         Arc::new("test:()V".to_string()),
         Arc::new("Test".to_string()),
-        LOCALS,
+        locals,
         STACK,
         Arc::new(bytecode.to_vec()),
         Arc::new(BTreeMap::new()),
@@ -741,11 +751,46 @@ impl Calls {
         handlers: Vec<ExceptionTableRecord>,
         what: Called,
     ) -> (Arc<JavaMethod>, &'static FrameMethod) {
+        self.made_with_locals(LOCALS, index, descriptor, bytecode, handlers, what)
+    }
+
+    /// A method with the descriptor `descriptor` and the code `bytecode` whose frames have no
+    /// local but the `locals` slots of its arguments, as a small method of a program has:
+    /// one that the constant `index` names, kept as [`Self::method`] keeps one.
+    fn small_method(
+        &self,
+        locals: usize,
+        index: u8,
+        descriptor: &str,
+        bytecode: &[u8],
+        what: Called,
+    ) -> &'static FrameMethod {
+        let (method, frame_method) =
+            self.made_with_locals(locals, index, descriptor, bytecode, Vec::new(), what);
+        let called = self.constant(index, descriptor, false);
+        let target = Target::new(method).unwrap();
+        match what {
+            Called::OnAnObject => called.keep_of_special(target),
+            _ => called.keep_of_static(target),
+        };
+        frame_method
+    }
+
+    /// [`Self::made`], of a method whose frames have `locals` locals.
+    fn made_with_locals(
+        &self,
+        locals: usize,
+        index: u8,
+        descriptor: &str,
+        bytecode: &[u8],
+        handlers: Vec<ExceptionTableRecord>,
+        what: Called,
+    ) -> (Arc<JavaMethod>, &'static FrameMethod) {
         let name = format!("method{index}");
-        let frame_method = method_with(bytecode, handlers.clone(), Some(self.refs));
+        let frame_method = method_with_locals(locals, bytecode, handlers.clone(), Some(self.refs));
         let code = CodeContext::new(
             STACK as u16,
-            LOCALS as u16,
+            locals as u16,
             Arc::new(bytecode.to_vec()),
             Arc::new(BTreeMap::new()),
             Arc::new(ExceptionTable::new(handlers)),
@@ -788,7 +833,7 @@ impl Calls {
     fn compile(&self, method: &'static FrameMethod) -> Made {
         let blocks = blocks_of(method);
         let generator = super::generator().unwrap();
-        let slots = Slots::new(LOCALS);
+        let slots = Slots::new(method.locals());
         let refs = Some(self.refs);
         let translated =
             super::translate::translate(generator, method.code(), &blocks, slots, refs).unwrap();
@@ -980,6 +1025,212 @@ fn should_have_what_is_below_the_arguments_of_a_call_in_the_frame() {
         assert_eq!(ended, Ok(vec![n + 3 + 2 * n]), "{n}");
         assert_eq!((entered, called), (1, 1));
     }
+}
+
+/// What the compiler made of `caller` by what `class` keeps, as the three counts of its log.
+fn made_of_the_caller(class: &Calls, caller: &'static FrameMethod) -> (usize, usize, usize) {
+    let made = class.compile(caller);
+    (
+        made.in_machine_code,
+        made.by_a_function,
+        made.by_the_handler,
+    )
+}
+
+#[test]
+fn should_have_a_small_method_inside_the_code_that_calls_it() {
+    let class = Calls::new();
+    // a method with no local but its argument, which is not compiled
+    class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+    let caller = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    // the call is machine code: no function of the VM is called for it
+    assert_eq!(made_of_the_caller(&class, caller), (4, 0, 1));
+
+    for n in [0, 21, -4, i32::MAX] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n.wrapping_mul(2).wrapping_add(1)]), "{n}");
+        // the loop entered the code once, and the code called no code and did not leave
+        assert_eq!((entered, called), (1, 0));
+    }
+}
+
+#[test]
+fn should_give_a_method_inside_its_arguments_and_take_what_it_returns() {
+    let class = Calls::new();
+    //  0 lload_0, 1 iload_2, 2 i2l, 3 ladd, 4 dload_3, 5 d2l, 6 lsub, 7 lreturn: a `long`,
+    // an `int` and a `double`, in five slots
+    class.small_method(
+        5,
+        1,
+        "(JID)J",
+        &[LLOAD_0, ILOAD_2, I2L, LADD, DLOAD_3, D2L, LSUB, LRETURN],
+        Called::Static,
+    );
+    //  0 aload_1, 1 areturn: the second of two references
+    class.small_method(2, 2, "(LA;LA;)LA;", &[ALOAD_1, ARETURN], Called::Static);
+    //  0 return
+    class.small_method(1, 3, "(I)V", &[RETURN], Called::Static);
+    //  0 iload_0 (below the calls), 1 lload_1, 2 iload_3, 3 dload 4, 5 invokestatic #1,
+    //  8 aload 6, 10 aload 7, 12 invokestatic #2, 15 astore 7, 17 iload_0, 18 invokestatic #3,
+    // 21 l2i, 22 iadd, 23 ireturn
+    let caller = class.method(
+        4,
+        "(IJIDLA;LA;)I",
+        &[
+            ILOAD_0,
+            LLOAD_1,
+            ILOAD_3,
+            DLOAD,
+            4,
+            INVOKESTATIC,
+            0,
+            1,
+            ALOAD,
+            6,
+            ALOAD,
+            7,
+            INVOKESTATIC,
+            0,
+            2,
+            ASTORE,
+            7,
+            ILOAD_0,
+            INVOKESTATIC,
+            0,
+            3,
+            L2I,
+            IADD,
+            IRETURN,
+        ],
+        Vec::new(),
+        Called::Static,
+    );
+    // the three calls among the instructions in machine code
+    assert_eq!(made_of_the_caller(&class, caller), (13, 0, 1));
+    let (ended, entered, called) = run_the_calls(caller, |frame| {
+        frame.set_local(0, 1_000);
+        frame.set_local(1, 5_000_000_000i64);
+        frame.set_local(3, -7);
+        frame.set_local(4, 2.75f64);
+        frame.set_local_slot(6, Slot::Ref(0));
+        frame.set_local_slot(7, Slot::Ref(0));
+    });
+    // 1,000 and the low half of 5,000,000,000 - 7 - 2
+    assert_eq!(ended, Ok(vec![1_000 + (5_000_000_000i64 - 9) as i32]));
+    assert_eq!((entered, called), (1, 0));
+}
+
+#[test]
+fn should_leave_at_the_call_when_a_method_inside_fails_a_check() {
+    let class = Calls::new();
+    //  0 iload_0, 1 iload_1, 2 idiv, 3 ireturn
+    class.small_method(
+        2,
+        1,
+        "(II)I",
+        &[ILOAD_0, ILOAD_1, IDIV, IRETURN],
+        Called::Static,
+    );
+    //  0 iload_0 (below the call), 1 iload_0, 2 iload_1, 3 invokestatic #1, 6 iadd, 7 return
+    let caller = [ILOAD_0, ILOAD_0, ILOAD_1, INVOKESTATIC, 0, 1, IADD, RETURN];
+    let both_ways = BothWays::of_a_class(&caller, Some(class.refs));
+    assert_eq!(
+        (both_ways.made.in_machine_code, both_ways.made.by_a_function),
+        (5, 0)
+    );
+    for (a, b) in [(100, 7), (-9, 2), (i32::MIN, -1)] {
+        let (_, _, stack) = both_ways.run(|frame| {
+            frame.set_local(0, a);
+            frame.set_local(1, b);
+        });
+        let sum = a.wrapping_add(a.wrapping_div(b));
+        assert_eq!(stack, [Slot::Value(sum)], "{a} / {b}");
+    }
+    // A division by zero leaves at the call, with the operand stack as it was before the
+    // call, its arguments and what is below them: the interpreter makes the call from
+    // there, and the method throws in a frame of its own.
+    let (pc, _, stack) = both_ways.run_the_code(|frame| {
+        frame.set_local(0, 100);
+        frame.set_local(1, 0);
+    });
+    assert_eq!(pc, 3);
+    assert_eq!(stack, [Slot::Value(100), Slot::Value(100), Slot::Value(0)]);
+}
+
+#[test]
+fn should_call_a_method_that_is_not_one_to_have_inside() {
+    let class = Calls::new();
+    // with a branch:  0 iload_0, 1 ifeq 5, 4 iconst_1, 5 iload_0, 6 ireturn has two depths
+    // at 5, so the one with a branch is  0 iload_0, 1 ifeq 6, 4 iconst_1, 5 ireturn,
+    // 6 iconst_2, 7 ireturn
+    let with_a_branch = [ILOAD_0, IFEQ, 0, 5, ICONST_1, IRETURN, ICONST_2, IRETURN];
+    // with two writes: not here, as it needs a field. With a call:
+    //  0 iload_0, 1 invokestatic #1, 4 ireturn
+    let with_a_call = [ILOAD_0, INVOKESTATIC, 0, 1, IRETURN];
+    // longer than a small method is: 33 bytes
+    let mut long = vec![ILOAD_0];
+    long.extend([ICONST_1, IADD].repeat(15));
+    long.extend([NOP, IRETURN]);
+    assert_eq!(long.len(), 33);
+    for (bytecode, locals) in [
+        (&with_a_branch[..], 1),
+        (&with_a_call[..], 1),
+        (&long[..], 1),
+        // with a local that is no argument
+        (&TWICE[..], 2),
+    ] {
+        let class_of_this = Calls::new();
+        class_of_this.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+        let callee = class_of_this.small_method(locals, 3, "(I)I", bytecode, Called::Static);
+        //  0 iload_0, 1 invokestatic #3, 4 ireturn
+        let caller = class_of_this.method(
+            2,
+            "(I)I",
+            &[ILOAD_0, INVOKESTATIC, 0, 3, IRETURN],
+            Vec::new(),
+            Called::Static,
+        );
+        // the call is made by the function of the VM
+        assert_eq!(
+            made_of_the_caller(&class_of_this, caller),
+            (1, 1, 1),
+            "{bytecode:?}"
+        );
+        class_of_this.compile(callee);
+        let (ended, _, called) = run_the_calls(caller, |frame| frame.set_local(0, 5));
+        assert!(ended.is_ok(), "{bytecode:?}: {ended:?}");
+        assert!(called >= 1, "{bytecode:?}");
+    }
+    let _ = class;
+}
+
+#[test]
+fn should_leave_the_call_on_null_of_a_method_inside_to_the_interpreter() {
+    let class = Calls::new();
+    //  0 iconst_5, 1 ireturn: a method of an object that does not look at the object
+    class.small_method(1, 1, "()I", &[ICONST_5, IRETURN], Called::OnAnObject);
+    //  0 iload_1 (below the call), 1 aload_0, 2 invokespecial #1, 5 return
+    let caller = [ILOAD_1, ALOAD_0, INVOKESPECIAL, 0, 1, RETURN];
+    let both_ways = BothWays::of_a_class(&caller, Some(class.refs));
+    assert_eq!(
+        (both_ways.made.in_machine_code, both_ways.made.by_a_function),
+        (3, 0)
+    );
+    // on an object, the method is machine code of its caller
+    let object = thrown();
+    let (_, _, stack) = both_ways.run(|frame| {
+        frame.set_local_slot(0, Slot::Ref(object));
+        frame.set_local(1, 9);
+    });
+    assert_eq!(stack, [Slot::Value(9), Slot::Value(5)]);
+    // On null the code leaves at the call, with the operand stack as it was before it:
+    // what a call on null does is for the interpreter to do.
+    let (pc, _, stack) = both_ways.run_the_code(|frame| {
+        frame.set_local_slot(0, Slot::Ref(0));
+        frame.set_local(1, 9);
+    });
+    assert_eq!(pc, 2);
+    assert_eq!(stack, [Slot::Value(9), Slot::Ref(0)]);
 }
 
 #[test]

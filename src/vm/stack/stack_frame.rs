@@ -132,6 +132,12 @@ impl FrameMethod {
         self
     }
 
+    /// Whether the method is the constructor of `java.lang.Object`, whose return notes an
+    /// object of a class with a finalizer ([`StackFrame::constructed_object`]).
+    pub(crate) fn is_the_object_constructor(&self) -> bool {
+        self.object_constructor
+    }
+
     /// The same, with its frames listing their locals by `reference_locals`.
     pub(crate) fn with_reference_locals(
         mut self,
