@@ -518,6 +518,14 @@ fn element_bytes(type_name: &str) -> usize {
 }
 
 impl ArrayType {
+    /// Where a type of arrays has its kind, a byte, how many bytes an element takes, and
+    /// whether an element of two bytes has no sign, a byte that is one or zero: for the code
+    /// of the just-in-time compiler, which asks an array all three before it reads or writes
+    /// an element of it.
+    pub(crate) const KIND_AT: usize = std::mem::offset_of!(ArrayType, kind);
+    pub(crate) const ELEMENT_BYTES_AT: usize = std::mem::offset_of!(ArrayType, element_bytes);
+    pub(crate) const UNSIGNED_AT: usize = std::mem::offset_of!(ArrayType, unsigned);
+
     /// A type of arrays of primitives, whose elements take `element_bytes` each and have no
     /// sign if they are `unsigned`.
     const fn of_primitives(name: &'static str, element_bytes: usize, unsigned: bool) -> Self {
@@ -674,6 +682,14 @@ impl ArrayType {
 }
 
 impl Array {
+    /// Where an array has the number of bytes that its elements take together, and where
+    /// its elements start, from where its block starts: for the code of the just-in-time
+    /// compiler, which reads and writes an element where it is.
+    pub(crate) const BYTES_AT: usize = std::mem::offset_of!(HeadOfArray, bytes);
+    pub(crate) const ELEMENTS_AT: usize = HEAD_OF_ARRAY
+        .size()
+        .next_multiple_of(align_of::<AtomicU64>());
+
     pub fn new(type_name: &str, len: i32) -> Box<Self> {
         Self::of_type(ArrayType::of(type_name), len)
     }
@@ -1234,6 +1250,8 @@ pub(crate) enum ObjectKind {
 /// The kind of an instance, as the byte that a layout begins with: for the code of the
 /// just-in-time compiler.
 pub(crate) const KIND_OF_AN_INSTANCE: u8 = ObjectKind::Instance as u8;
+/// The kind of an array, as the byte that a type of arrays begins with.
+pub(crate) const KIND_OF_AN_ARRAY: u8 = ObjectKind::Array as u8;
 
 impl ObjectKind {
     /// What the object at `object` is.
