@@ -100,6 +100,9 @@ fn extract_lib_name(s: &str) -> Option<&str> {
 pub(crate) fn find_entry0(handle: i64, name_ref: i32) -> Result<i64> {
     let lib = match REGISTRY.get(&(handle as usize)) {
         Some(lib) => lib,
+        // A library of the JDK that the VM has the natives of itself (`load`) has no handle,
+        // and no entry: the JDK asks it for a native method that the VM has no function for.
+        None if handle == 0 => return Ok(0),
         None => {
             warn!("Library not found in registry for handle: {handle}");
             return Ok(0);

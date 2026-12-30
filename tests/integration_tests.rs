@@ -2433,6 +2433,22 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 }
 
 #[test]
+fn should_throw_unsatisfied_link_error_for_a_native_method_with_no_function() {
+    // A native method that no library has a function for. A call of it throws an
+    // UnsatisfiedLinkError that tells the method as the source has it, with the native method
+    // on top of its stack trace. The program catches it and goes on, and a second call of the
+    // same method throws again.
+    assert_success(
+        "samples.jni.nofunction.NativeMethodWithNoFunctionExample",
+        "java.lang.UnsatisfiedLinkError: 'int samples.jni.nofunction.NativeMethodWithNoFunctionExample.count(long, java.lang.String[])' | count, native: true, frames: 2\n\
+        java.lang.UnsatisfiedLinkError: 'int samples.jni.nofunction.NativeMethodWithNoFunctionExample.count(long, java.lang.String[])' | count, native: true, frames: 2\n\
+        java.lang.UnsatisfiedLinkError: 'void samples.jni.nofunction.NativeMethodWithNoFunctionExample.touch()' | touch, native: true, frames: 2\n\
+        java.lang.UnsatisfiedLinkError: 'double[][] samples.jni.nofunction.NativeMethodWithNoFunctionExample.table(char, java.lang.Object, byte[], boolean)' | table, native: true, frames: 2\n\
+        done\n",
+    );
+}
+
+#[test]
 fn should_register_jni_native_method_pointers() {
     let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
     utils::assert_with_all_args(

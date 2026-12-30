@@ -124,7 +124,7 @@ fn lookup_method(class: &JavaClass, name_signature: &str) -> Option<Arc<JavaMeth
 /// The parameter types and return type of a method descriptor as Java source names them, such as
 /// `int`, `java.lang.String` and `int[]`. Like HotSpot, a malformed descriptor gives what can be
 /// read of it, so `(II` gives the parameters `int, int` and an empty return type.
-fn external_signature(signature: &str) -> (Vec<String>, String) {
+pub(crate) fn external_signature(signature: &str) -> (Vec<String>, String) {
     let mut parameters = Vec::new();
     let mut rest = signature.strip_prefix('(').unwrap_or(signature);
     while let Some((type_name, after)) = external_type(rest) {

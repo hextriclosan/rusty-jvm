@@ -1,9 +1,12 @@
 use crate::vm::error::{Error, Result};
-use crate::vm::exception::pending_helpers::set_pending_unsatisfied_link_error_without_message;
+use crate::vm::exception::pending_helpers::{
+    set_pending_unsatisfied_link_error, set_pending_unsatisfied_link_error_without_message,
+};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::jni::handles;
 use crate::vm::jni::jni_env::get_jni_env;
 use crate::vm::jni::local_frames::NativeFrame;
+use crate::vm::jni::native_registration_impl::external_signature;
 use crate::vm::jni::native_registration_impl::RegisteredNative;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::safepoint;
@@ -91,7 +94,18 @@ pub(crate) fn invoke(java_method: &JavaMethod, args: &[i32]) -> Result<Returned>
         }
         None => match native.builtin() {
             Some(address) => (address, true),
-            None => (library_function(java_method)?, false),
+            None => match library_function(java_method)? {
+                Some(address) => (address, false),
+                // no library has a function for the method: the call throws, as it does on
+                // the reference JVM, and the program can catch that
+                None => {
+                    let descriptor = java_method.get_method_descriptor().to_string();
+                    let (class_name, name) = (java_method.class_name(), java_method.name());
+                    let message = not_linked(class_name, name, &descriptor);
+                    set_pending_unsatisfied_link_error(&message)?;
+                    return Ok(Returned::Nothing);
+                }
+            },
         },
     };
 
@@ -159,10 +173,12 @@ pub(crate) fn invoke(java_method: &JavaMethod, args: &[i32]) -> Result<Returned>
 ///
 /// Looking runs Java, so it is done before what is kept with the method is touched: a thread
 /// that waited there meanwhile could not be stopped for a garbage collection.
-fn library_function(java_method: &JavaMethod) -> Result<i64> {
+///
+/// `None` if no library that is loaded has a function for the method.
+fn library_function(java_method: &JavaMethod) -> Result<Option<i64>> {
     let native = java_method.native_call();
     if let Some(address) = native.library() {
-        return Ok(address);
+        return Ok(Some(address));
     }
     let class_name = java_method.class_name();
     let method_name = java_method.name();
@@ -174,12 +190,30 @@ fn library_function(java_method: &JavaMethod) -> Result<i64> {
             ))
         })?;
     let address = resolve_library_symbol(native.clazz(class_name)?, &short_name, &long_name)?;
-    Ok(native.keep_library(address))
+    Ok(address.map(|address| native.keep_library(address)))
+}
+
+/// What an `UnsatisfiedLinkError` tells of a native method that no library has a function
+/// for, the method `name` of the class `class_name` with the descriptor `descriptor`: the
+/// method as Java source has it, in quotes, as the reference JVM tells it.
+/// `'void java.lang.ProcessImpl.init()'`.
+fn not_linked(class_name: &str, name: &str, descriptor: &str) -> String {
+    let (parameters, return_type) = external_signature(descriptor);
+    format!(
+        "'{return_type} {}.{name}({})'",
+        class_name.replace('/', "."),
+        parameters.join(", ")
+    )
 }
 
 /// Resolves the address of a native symbol exported by a loaded native library,
-/// trying the overloaded (long) name first and then the simple (short) name.
-fn resolve_library_symbol(clazz_ref: i32, short_name: &str, long_name: &str) -> Result<i64> {
+/// trying the overloaded (long) name first and then the simple (short) name. `None` if no
+/// library has either.
+fn resolve_library_symbol(
+    clazz_ref: i32,
+    short_name: &str,
+    long_name: &str,
+) -> Result<Option<i64>> {
     let class_loader_ref = Executor::invoke_non_static_method(
         "java/lang/Class",
         "getClassLoader:()Ljava/lang/ClassLoader;",
@@ -193,12 +227,8 @@ fn resolve_library_symbol(clazz_ref: i32, short_name: &str, long_name: &str) -> 
     )?[0];
 
     match get_symbol_address(long_name, native_libraries_ref)? {
-        Some(v) => Ok(v),
-        None => get_symbol_address(short_name, native_libraries_ref)?.ok_or_else(|| {
-            Error::new_native(&format!(
-                "Failed to find symbol for both short and long names: {short_name}, {long_name}"
-            ))
-        }),
+        Some(address) => Ok(Some(address)),
+        None => get_symbol_address(short_name, native_libraries_ref),
     }
 }
 
@@ -285,6 +315,23 @@ mod tests {
             let (chunks, taken) = Returned::Wide(value).chunks();
             assert_eq!(&chunks[..taken], &i64_to_vec(value)[..]);
         }
+    }
+
+    #[test]
+    fn should_tell_a_native_method_with_no_function_as_java_source_has_it() {
+        assert_eq!(
+            not_linked("java/lang/ProcessImpl", "init", "()V"),
+            "'void java.lang.ProcessImpl.init()'"
+        );
+        // each parameter by its type, arrays with their brackets, and the type that is returned
+        assert_eq!(
+            not_linked("Counter", "count", "(J[Ljava/lang/String;[[IZ)[D"),
+            "'double[] Counter.count(long, java.lang.String[], int[][], boolean)'"
+        );
+        assert_eq!(
+            not_linked("a/b/C$D", "of", "(Ljava/lang/Object;)La/b/C$D;"),
+            "'a.b.C$D a.b.C$D.of(java.lang.Object)'"
+        );
     }
 
     #[test]
