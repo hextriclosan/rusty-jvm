@@ -9,7 +9,7 @@
 use super::blocks::{Blocks, Constants};
 use super::frame::Slots;
 use super::log::Made;
-use super::runtime::{enter, step_up_to, Compiled, ENTERED, POLLED, STOPS_AT};
+use super::runtime::{enter, step_up_to, Compiled, CALLED, ENTERED, POLLED, STOPS_AT};
 use crate::vm::execution_engine::bytecode::Instructions;
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::execution_engine::opcode::*;
@@ -19,19 +19,23 @@ use crate::vm::heap::layout::testing::layout;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::java_class::Refs;
+use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
+use crate::vm::method_area::method_refs::{MethodRef, Target};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame, StackFrames};
 use jclassmodel::exception_table::ExceptionTableRecord;
 use jclassmodel::CatchType;
-use std::collections::BTreeMap;
+use jdescriptor::{MethodDescriptor, TypeDescriptor};
+use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-/// The constants of the methods of these tests: each call is of a method that takes
-/// nothing and returns an `int`. No test runs the call itself: it has the frames as they
-/// are when the method that was called is about to return, or to throw. A field takes the
-/// slots that it was found to take, and one slot if nothing is found of it.
+/// The constants of the methods of these tests. A call by a constant that keeps nothing is
+/// of a method that takes nothing and returns an `int`: no test runs such a call itself, it
+/// has the frames as they are when the method that was called is about to return, or to
+/// throw. A call by a constant that was read takes and gives what its descriptor says. A
+/// field takes the slots that it was found to take, and one slot if nothing is found of it.
 struct EachCallGivesAnInt(Option<&'static Refs>);
 
 impl Constants for EachCallGivesAnInt {
@@ -46,8 +50,18 @@ impl Constants for EachCallGivesAnInt {
         })
     }
 
-    fn call_slots(&self, _: u16) -> Option<(usize, usize)> {
-        Some((0, 1))
+    fn call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        let Some(called) = self.0.and_then(|refs| refs.methods().kept(index)) else {
+            return Some((0, 1));
+        };
+        let (_, descriptor) = called.signature().split_once(':')?;
+        let descriptor: MethodDescriptor = descriptor.parse().ok()?;
+        let returned = match descriptor.return_type() {
+            TypeDescriptor::Void => 0,
+            TypeDescriptor::Long | TypeDescriptor::Double => 2,
+            _ => 1,
+        };
+        Some((called.argument_chunks(), returned))
     }
 
     fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
@@ -623,4 +637,389 @@ fn should_interpret_a_method_with_no_code_to_its_return_and_enter_the_code_of_it
     let mut other = frames();
     assert_eq!(with_the_compiler(&mut other), (Ok(vec![15]), 1));
     assert_eq!(interpreted(&mut one, usize::MAX), Ok(vec![15]));
+}
+
+/// What a method of [`Calls`] is, for the call of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Called {
+    /// A static method, which `invokestatic` found.
+    Static,
+    /// A method of an object, which `invokespecial` found.
+    OnAnObject,
+    /// A static method that holds the monitor of its class while it runs.
+    Synchronized,
+    /// A static method with no code of its own.
+    Native,
+}
+
+/// A class of methods that call each other, for the tests of a call from code to code: what
+/// its constants were found to mean is kept as the interpreter keeps it for a class.
+struct Calls {
+    refs: &'static Refs,
+}
+
+impl Calls {
+    fn new() -> Self {
+        Self {
+            refs: Refs::for_a_test(16),
+        }
+    }
+
+    /// A method with the descriptor `descriptor` and the code `bytecode`, which the constant
+    /// `index` of the class names, as the interpreter keeps it once an instruction called by
+    /// that constant. It has no code yet ([`Self::compile`]).
+    fn method(
+        &self,
+        index: u8,
+        descriptor: &str,
+        bytecode: &[u8],
+        handlers: Vec<ExceptionTableRecord>,
+        what: Called,
+    ) -> &'static FrameMethod {
+        let name = format!("method{index}");
+        let frame_method = method_with(bytecode, handlers.clone(), Some(self.refs));
+        let code = CodeContext::new(
+            STACK as u16,
+            LOCALS as u16,
+            Arc::new(bytecode.to_vec()),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(handlers)),
+            Arc::new(Vec::new()),
+        );
+        const STATIC: i32 = 0x0008;
+        const SYNCHRONIZED: i32 = 0x0020;
+        const NATIVE: i32 = 0x0100;
+        let flags = match what {
+            Called::Static => STATIC,
+            Called::OnAnObject => 0,
+            Called::Synchronized => STATIC | SYNCHRONIZED,
+            Called::Native => STATIC | NATIVE,
+        };
+        let method = JavaMethod::new(
+            descriptor.parse().unwrap(),
+            "Test",
+            &format!("{name}:{descriptor}"),
+            (what != Called::Native).then_some(code),
+            what == Called::Native,
+            Vec::new(),
+            flags,
+            &name,
+            None,
+            None,
+            HashSet::new(),
+            None,
+            0,
+        );
+        let method = match what {
+            Called::Native => method,
+            _ => method.with_frame_method(frame_method),
+        };
+        let called = self
+            .refs
+            .methods()
+            .get_or_read(u16::from(index), || {
+                MethodRef::new("Test".to_string(), &name, descriptor, false)
+            })
+            .unwrap();
+        let target = Target::new(Arc::new(method)).unwrap();
+        match what {
+            Called::OnAnObject => called.keep_of_special(target),
+            _ => called.keep_of_static(target),
+        };
+        frame_method
+    }
+
+    /// Compiles `method`, by what the class keeps at this moment, and returns what the
+    /// compiler made of it.
+    fn compile(&self, method: &'static FrameMethod) -> Made {
+        let blocks = blocks_of(method);
+        let generator = super::generator().unwrap();
+        let slots = Slots::new(LOCALS);
+        let refs = Some(self.refs);
+        let translated =
+            super::translate::translate(generator, method.code(), &blocks, slots, refs).unwrap();
+        method.jit().keep(Compiled::new(translated.entry, blocks));
+        translated.made
+    }
+}
+
+/// Runs a frame of `method`, as `set_up` leaves its locals, to the end by the interpreter and
+/// by the loop of a run with the compiler on. The two must end the same. Returns how they
+/// ended, how many times the loop entered code, and how many times code called code.
+fn run_the_calls(
+    method: &'static FrameMethod,
+    set_up: impl Fn(&mut StackFrame),
+) -> (Ended, usize, usize) {
+    let frames = || {
+        let mut frame = StackFrame::new(method);
+        set_up(&mut frame);
+        StackFrames::new(vec![frame])
+    };
+    let by_the_interpreter = interpreted(&mut frames(), usize::MAX);
+    let called_before = CALLED.with(|called| called.get());
+    let mut with_code = frames();
+    let (by_the_code, entered) = with_the_compiler(&mut with_code);
+    let called = CALLED.with(|called| called.get()) - called_before;
+    assert_eq!(by_the_code, by_the_interpreter);
+    assert!(with_code.is_empty() || by_the_code.is_err());
+    (by_the_code, entered, called)
+}
+
+///  0 iload_0, iconst_2, imul, ireturn
+const TWICE: [u8; 4] = [ILOAD_0, ICONST_2, IMUL, IRETURN];
+
+///  0 iload_0, 1 invokestatic #1, 4 iconst_1, iadd, ireturn
+const TWICE_AND_ONE: [u8; 7] = [ILOAD_0, INVOKESTATIC, 0, 1, ICONST_1, IADD, IRETURN];
+
+#[test]
+fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
+    let class = Calls::new();
+    let twice = class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    let caller = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    class.compile(twice);
+    let made = class.compile(caller);
+    // the call is made by a function of the VM, and the return by the handler
+    assert_eq!(
+        (
+            made.in_machine_code,
+            made.by_a_function,
+            made.by_the_handler
+        ),
+        (3, 1, 1)
+    );
+
+    for n in [0, 21, -4, i32::MAX] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n.wrapping_mul(2).wrapping_add(1)]), "{n}");
+        // The loop entered the code of the caller, and that code called the code of the
+        // method: the loop was not asked again, neither for the call nor for the return.
+        assert_eq!((entered, called), (1, 1), "{n}");
+    }
+}
+
+#[test]
+fn should_leave_at_a_call_of_a_method_that_has_no_code() {
+    let class = Calls::new();
+    class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    let caller = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    assert_eq!(class.compile(caller).by_a_function, 1);
+
+    // The frame of the method is made, and the code leaves: the loop interprets the method,
+    // and enters the code of the caller again where the call returned to it.
+    let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, 21));
+    assert_eq!((ended, entered, called), (Ok(vec![43]), 2, 0));
+}
+
+#[test]
+fn should_leave_at_a_call_that_the_machine_stack_has_no_room_for() {
+    let class = Calls::new();
+    let twice = class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    let caller = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    class.compile(twice);
+    class.compile(caller);
+
+    // a thread whose machine stack is used up, as far as the check tells
+    let (size, limit) = (JavaThread::stack_size(), JavaThread::native_stack_limit());
+    JavaThread::set_stack(size, usize::MAX);
+    let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        run_the_calls(caller, |frame| frame.set_local(0, 21))
+    }));
+    JavaThread::set_stack(size, limit);
+
+    // The frame of the method is made, and the code leaves with no call on the machine
+    // stack: the loop enters the code of the method, and then that of the caller again.
+    assert_eq!(run.unwrap(), (Ok(vec![43]), 3, 0));
+}
+
+#[test]
+fn should_leave_when_the_code_that_it_called_leaves_before_its_return() {
+    let class = Calls::new();
+    // the method at the end has no code
+    class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    let middle = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    //  0 iload_0, 1 invokestatic #2, 4 iconst_3, iadd, ireturn
+    let code = [ILOAD_0, INVOKESTATIC, 0, 2, ICONST_3, IADD, IRETURN];
+    let caller = class.method(3, "(I)I", &code, Vec::new(), Called::Static);
+    class.compile(middle);
+    class.compile(caller);
+
+    // The code of the caller calls the code of the method in the middle, which leaves at
+    // its own call. Then the caller leaves too, with the three frames as they are. The loop
+    // interprets the method on top, and enters each of the two again after its call.
+    let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, 5));
+    assert_eq!((ended, entered, called), (Ok(vec![14]), 3, 1));
+}
+
+#[test]
+fn should_call_a_method_that_calls_itself() {
+    let class = Calls::new();
+    //  0 iload_0, 1 ifgt 6, 4 iconst_0, ireturn
+    //  6 iload_0, iload_0, iconst_1, isub, 10 invokestatic #1, 13 iadd, ireturn
+    let code = [
+        ILOAD_0,
+        IFGT,
+        0,
+        5,
+        ICONST_0,
+        IRETURN,
+        ILOAD_0,
+        ILOAD_0,
+        ICONST_1,
+        ISUB,
+        INVOKESTATIC,
+        0,
+        1,
+        IADD,
+        IRETURN,
+    ];
+    let sum = class.method(1, "(I)I", &code, Vec::new(), Called::Static);
+    class.compile(sum);
+
+    for n in [0, 1, 7, 100] {
+        let (ended, entered, called) = run_the_calls(sum, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n * (n + 1) / 2]), "{n}");
+        // a frame of code on the machine stack for each frame of the method, but the first
+        assert_eq!((entered, called), (1, n as usize), "{n}");
+    }
+}
+
+#[test]
+fn should_hand_each_argument_to_the_method_as_what_it_is() {
+    let class = Calls::new();
+    // a `long`, a reference and an `int`: the method gives back the `long` and the `int`
+    // as one number, if the reference is the one that it got
+    //  0 aload_2, 1 ifnull 9
+    //  4 lload_0, iload_3, i2l, ladd, lreturn
+    //  9 lconst_0, lreturn
+    let code = [
+        ALOAD_2, IFNULL, 0, 8, LLOAD_0, ILOAD_3, I2L, LADD, LRETURN, LCONST_0, LRETURN,
+    ];
+    let adds = class.method(
+        1,
+        "(JLjava/lang/Object;I)J",
+        &code,
+        Vec::new(),
+        Called::Static,
+    );
+    //  0 lload_0, aload_2, iload_3, 3 invokestatic #1, 6 lreturn
+    let code = [LLOAD_0, ALOAD_2, ILOAD_3, INVOKESTATIC, 0, 1, LRETURN];
+    let caller = class.method(
+        2,
+        "(JLjava/lang/Object;I)J",
+        &code,
+        Vec::new(),
+        Called::Static,
+    );
+    // the object that a method is called on is its first local, by `invokespecial`
+    //  0 aload_0, areturn
+    let itself = class.method(
+        3,
+        "()Ljava/lang/Object;",
+        &[ALOAD_0, ARETURN],
+        Vec::new(),
+        Called::OnAnObject,
+    );
+    //  0 aload_0, 1 invokespecial #3, 4 areturn
+    let code = [ALOAD_0, INVOKESPECIAL, 0, 3, ARETURN];
+    let asks = class.method(
+        4,
+        "()Ljava/lang/Object;",
+        &code,
+        Vec::new(),
+        Called::OnAnObject,
+    );
+    for method in [adds, caller, itself] {
+        class.compile(method);
+    }
+    assert_eq!(class.compile(asks).by_a_function, 1);
+
+    let object = thrown();
+    let number = 5_000_000_000i64;
+    let (ended, entered, called) = run_the_calls(caller, |frame| {
+        frame.set_local(0, number);
+        frame.set_local(2, Slot::Ref(object));
+        frame.set_local(3, 7);
+    });
+    // what a run returns has the upper half of a `long` first
+    let sum = number + 7;
+    assert_eq!(ended, Ok(vec![(sum >> 32) as i32, sum as i32]));
+    assert_eq!((entered, called), (1, 1));
+
+    let on_the_object = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(object));
+    let (ended, entered, called) = run_the_calls(asks, on_the_object);
+    assert_eq!((ended, entered, called), (Ok(vec![object]), 1, 1));
+}
+
+#[test]
+fn should_leave_when_the_method_that_it_called_throws() {
+    let class = Calls::new();
+    //  0 aload_0, athrow
+    let throws = class.method(
+        1,
+        "(Ljava/lang/Object;)I",
+        &[ALOAD_0, ATHROW],
+        Vec::new(),
+        Called::Static,
+    );
+    //  0 aload_0, 1 invokestatic #1, 4 ireturn
+    //  5 pop, bipush 7, ireturn           ← the handler
+    let code = [
+        ALOAD_0,
+        INVOKESTATIC,
+        0,
+        1,
+        IRETURN,
+        POP,
+        BIPUSH,
+        7,
+        IRETURN,
+    ];
+    let catches = class.method(
+        2,
+        "(Ljava/lang/Object;)I",
+        &code,
+        vec![handler(0, 4, 5)],
+        Called::Static,
+    );
+    // the same with no handler: the exception ends the run
+    let code = [ALOAD_0, INVOKESTATIC, 0, 1, IRETURN];
+    let passes = class.method(
+        3,
+        "(Ljava/lang/Object;)I",
+        &code,
+        Vec::new(),
+        Called::Static,
+    );
+    for method in [throws, catches, passes] {
+        class.compile(method);
+    }
+
+    let exception = thrown();
+    let with_the_exception = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(exception));
+    // The code of the method leaves with its frame gone, and the caller is at its handler:
+    // the code of the caller leaves, and the loop enters it again there.
+    let (ended, entered, called) = run_the_calls(catches, with_the_exception);
+    assert_eq!((ended, entered, called), (Ok(vec![7]), 2, 1));
+
+    let (ended, entered, called) = run_the_calls(passes, with_the_exception);
+    assert!(ended.is_err());
+    assert_eq!((entered, called), (1, 1));
+}
+
+#[test]
+fn should_leave_a_call_that_is_not_of_a_method_with_a_frame_of_its_own_to_the_handler() {
+    let class = Calls::new();
+    class.method(1, "(I)I", &TWICE, Vec::new(), Called::Synchronized);
+    class.method(2, "(I)I", &[], Vec::new(), Called::Native);
+    // the constant 3 was read by no instruction, and the class keeps nothing for it
+    for index in [1, 2, 3] {
+        let code = [ILOAD_0, INVOKESTATIC, 0, index, IRETURN];
+        let caller = class.method(index + 8, "(I)I", &code, Vec::new(), Called::Static);
+        let made = class.compile(caller);
+        assert_eq!((made.by_a_function, made.by_the_handler), (0, 2), "{index}");
+    }
+    // `invokespecial` by a constant that only `invokestatic` found a method for
+    let code = [ALOAD_0, ILOAD_1, INVOKESPECIAL, 0, 9, IRETURN];
+    let caller = class.method(7, "(I)I", &code, Vec::new(), Called::OnAnObject);
+    assert_eq!(class.compile(caller).by_a_function, 0);
 }

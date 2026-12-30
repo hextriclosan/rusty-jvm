@@ -332,7 +332,7 @@ which `Engine::interpret_and_enter_code` starts). It works on the same frames:
 
 | Where the newest frame is | What the loop does |
 |---|---|
-| at a way in, and its method has code | enters the code, which runs until another frame is on top |
+| at a way in, and its method has code | enters the code, which runs until it leaves: a frame is on top that the code does not run, as that of a method with no code |
 | anywhere else | interprets up to the next such place: one instruction by `Run::step_out_of_line`, and the rest, if there is more, by one call of `Run::steps_until` |
 
 `Run::steps_until` is a loop of `Run::step`, as the loop of the interpreter is. It looks at
@@ -374,6 +374,16 @@ for their constant. The interpreter keeps with it each answer that it found: whe
 object of a class is one of that class. The function looks the answer up by the class of the
 object. Where none is kept yet, and where an object cannot be cast, the code leaves, and the
 interpreter finds the answer and keeps it, or throws the `ClassCastException`.
+
+`invokestatic` and `invokespecial` of a method that the interpreter keeps for their constant
+call `runtime::call_static` and `runtime::call_special`. The function makes the frame of the
+method as the handler makes it, with the arguments in its locals. If the method has code, the
+function calls that code on the machine stack, and the code runs until it leaves: at its
+return, as a rule. The caller goes on if its frame is on top again, at the instruction after
+the call. If not, the caller leaves too, and the loop goes on from the frames: a method with
+no code is interpreted, and an exception is at its handler. A native method, a
+`synchronized` one and a method that the interpreter has not found yet are called by the
+handler, and so are the methods that `invokevirtual` and `invokeinterface` call.
 
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).

@@ -114,13 +114,13 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
-    /// For a unit test: of a class with `constants` constants, each of which can name a field
-    /// or a class. Nothing is found yet.
+    /// For a unit test: of a class with `constants` constants, each of which can name a field,
+    /// a class or a method. Nothing is found yet.
     #[cfg(test)]
     pub(crate) fn for_a_test(constants: usize) -> &'static Self {
         Box::leak(Box::new(Self {
             fields: FieldRefs::new(constants, constants),
-            methods: MethodRefs::new(constants, []),
+            methods: MethodRefs::new(constants, 0..constants),
             classes: ClassRefs::new(constants, 0..constants),
             constants: ConstantRefs::new(constants, []),
         }))

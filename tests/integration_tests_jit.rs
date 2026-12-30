@@ -423,6 +423,17 @@ fn told_of(compiled: &[(&str, Compiled)], method: &str) -> (usize, usize, usize)
     (compiled.blocks, compiled.ways_in, instructions)
 }
 
+/// How many instructions of the method `method` among `compiled` are done by a function of
+/// the VM that is no handler, as the log tells.
+#[cfg(feature = "jit")]
+fn by_a_function_of(compiled: &[(&str, Compiled)], method: &str) -> usize {
+    let (_, compiled) = compiled
+        .iter()
+        .find(|(name, _)| *name == method)
+        .unwrap_or_else(|| panic!("{method} is not compiled"));
+    compiled.by_a_function
+}
+
 /// Asserts that each method of `methods` is among `compiled`.
 #[cfg(feature = "jit")]
 fn assert_compiled(compiled: &[(&str, Compiled)], methods: &[&str]) {
@@ -770,17 +781,9 @@ fn should_do_the_arithmetic_of_float_and_double_in_machine_code() {
         assert_in_machine_code_or_by_the_handler(&compiled);
         // every method of the fixture is called twice, or has a loop
         assert_made(&compiled, &methods);
-        // The two remainders call a function of the VM that is no handler. The methods with
-        // no remainder, no field and no array call none: `main` has arrays, whose elements
-        // go by a function as well.
-        for (method, made) in &compiled {
-            let by_a_function = match *method {
-                "remainders(FFDD)Ljava/lang/String;" => 2,
-                "main([Ljava/lang/String;)V" => continue,
-                _ => 0,
-            };
-            assert_eq!(made.by_a_function, by_a_function, "{method}");
-        }
+        // The two remainders call a function of the VM that is no handler. A call of a
+        // static method that the interpreter has found goes by a function as well.
+        assert!(by_a_function_of(&compiled, "remainders(FFDD)Ljava/lang/String;") >= 2);
     }
 }
 
@@ -1153,9 +1156,12 @@ fn should_load_and_store_the_elements_of_an_array_by_a_function() {
         let compiled = compiled_of_the_class(logged, CLASS);
         assert_in_machine_code_or_by_the_handler(&compiled);
         assert_made(&compiled, &made);
+        // a call of a method that the interpreter has found goes by a function as well
         for (method, _, _, of_arrays) in &methods {
-            let (_, made) = compiled.iter().find(|(name, _)| name == method).unwrap();
-            assert_eq!(made.by_a_function, *of_arrays, "{method}");
+            assert!(
+                by_a_function_of(&compiled, method) >= *of_arrays,
+                "{method}"
+            );
         }
     }
 }
@@ -1186,23 +1192,18 @@ fn should_make_an_object_by_a_function() {
             "a class that is first used late: 0 21000",
         ],
     );
-    let by_a_function = |compiled: &[(&str, Compiled)], method: &str| {
-        let (_, made) = compiled.iter().find(|(name, _)| *name == method).unwrap();
-        made.by_a_function
-    };
+    let by_a_function = by_a_function_of;
 
     // With a threshold of 2 a loop gets its code when its class of objects is initialized:
     // the `new` goes by the function, with the field that the loop reads, and the two
-    // fields that the constructor writes. `late` gets its code before its class is
-    // initialized: its `new` and the field that it reads go by the handler.
+    // fields that the constructor writes. The call of a constructor goes by a function as
+    // well. `late` gets its code before its class is initialized: its `new`, the call of
+    // its constructor and the field that it reads go by the handler.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     if !every_method_is_compiled_before_it_runs() {
-        assert_eq!(by_a_function(&compiled, "garbage(I)J"), 2);
-        assert_eq!(
-            by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")),
-            2
-        );
+        assert!(by_a_function(&compiled, "garbage(I)J") >= 2);
+        assert!(by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")) >= 2);
         assert_eq!(by_a_function(&compiled, "late(I)I"), 0);
     }
     // With every method compiled before it has run, the first loop has nothing kept: its
@@ -1324,6 +1325,96 @@ fn should_tell_and_cast_the_class_of_an_object_by_a_function() {
             let (_, made) = compiled.iter().find(|(name, _)| name == method).unwrap();
             assert!(made.by_a_function >= casts + 2, "{method}");
         }
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
+    // For an `invokestatic` and an `invokespecial` of a method that the interpreter has
+    // found, the code calls a function of the VM that makes the frame of the method and
+    // calls its code. The fixture has calls with arguments and results of every type, a
+    // constructor that calls the one of its superclass, a method that calls itself, an
+    // exception thrown three calls down and caught at the top, whose stack trace has the
+    // lines that it has interpreted, and a recursion with no end, which gets its
+    // `StackOverflowError` three times, after which the program goes on. It also has what the
+    // compiler leaves to the handler: a `synchronized` method, a native one, and a method of
+    // a class that is not initialized when its caller is compiled, whose initializer runs
+    // at the call. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CallsFromCodeToCodeExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "Late is initialized",
+            "the sum of the rounds: 60000034727",
+            "the calls of the locked method: 12",
+            "a shape with 1 corners: 4",
+            "a square with 4 corners and an area of 4.0: 16",
+            "a shape with 3 corners: 12",
+            "a square with 4 corners and an area of 16.0: 16",
+            "caught: thrown in round 0",
+            "    at third:159",
+            "    at second:155",
+            "    at first:151",
+            "    at main:90",
+            "caught: thrown in round 1",
+            "    at third:159",
+            "    at second:155",
+            "    at first:151",
+            "    at main:90",
+            "caught: thrown in round 2",
+            "    at third:159",
+            "    at second:155",
+            "    at first:151",
+            "    at main:90",
+            "caught: thrown in round 3",
+            "    at third:159",
+            "    at second:155",
+            "    at first:151",
+            "    at main:90",
+            "a recursion with no end was stopped 3 times",
+            "and the program goes on: 610 500500",
+            "a method that throws at every second call: 1100",
+        ],
+    );
+
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        // A method that calls itself has found itself when it is compiled, at the first
+        // call or after it: each of its calls goes from its code to its code.
+        assert!(by_a_function_of(&compiled, "fib(I)I") >= 2);
+        assert!(by_a_function_of(&compiled, "sumTo(I)J") >= 1);
+        assert!(by_a_function_of(&compiled, "noEnd(I)I") >= 1);
+    }
+    // With a threshold of 2 a method has run once when it is compiled, and the interpreter
+    // has found what it calls: the calls of static methods, of constructors and of the
+    // method of a superclass are made by the function. The call of the `synchronized`
+    // method, of the native one and of the class that was not initialized are not. A run
+    // that has every VM compile a method before it runs has nothing to tell of that.
+    if !every_method_is_compiled_before_it_runs() {
+        let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+        for (method, by_a_function) in [
+            // nine static methods, and the constructors of the two shapes
+            ("main([Ljava/lang/String;)V", 11),
+            ("first(I)V", 1),
+            ("second(I)V", 1),
+            // `new`, and the constructor of the exception
+            ("third(I)V", 2),
+            // the constructor of the superclass, and the fields
+            ("$Shape.<init>(Ljava/lang/String;J)V", 3),
+            ("$Square.<init>(D)V", 2),
+            // the method of the superclass, a field and a static method
+            ("$Square.describe()Ljava/lang/String;", 3),
+        ] {
+            assert_eq!(
+                by_a_function_of(&compiled, method),
+                by_a_function,
+                "{method}"
+            );
+        }
+        // the `synchronized` method reads and writes a static field, and calls nothing
+        assert_eq!(by_a_function_of(&compiled, "locked(I)I"), 0);
     }
 }
 
