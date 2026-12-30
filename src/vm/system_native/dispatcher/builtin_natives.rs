@@ -189,6 +189,7 @@ jni_types! {
     field_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Field;";
     method_object_array       : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Method;";
     parameter_object_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Parameter;";
+    record_component_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/RecordComponent;";
     network_interface_array   : ref   | i32  | jobjectArray | "[Ljava/net/NetworkInterface;";
 }
 
@@ -378,6 +379,7 @@ builtin_natives! {
     "java/lang/Class": instance fn isInstance(obj: object) -> boolean => sn::class::class_is_instance;
     "java/lang/Class": instance fn getConstantPool() -> constant_pool => sn::class::get_constant_pool;
     "java/lang/Class": instance fn getNestHost0() -> class => sn::class::get_nest_host0;
+    "java/lang/Class": instance fn getRecordComponents0() -> record_component_array => sn::class::get_record_components0;
     "java/lang/Class": instance fn isRecord0() -> boolean => sn::class::is_record0;
 
     "java/lang/ClassLoader": static fn registerNatives() -> void => sn::class_loader::register_natives; // todo: implement me

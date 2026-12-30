@@ -11,6 +11,7 @@ use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_refs::MethodRefs;
+use crate::vm::method_area::raw_attributes::{RawAttributes, RecordComponent};
 use crate::vm::stack::stack_frame::ExceptionTable;
 use crate::vm::system_native::dispatcher::is_intrinsic;
 use getset::{CopyGetters, Getters};
@@ -93,6 +94,9 @@ pub(crate) struct JavaClass {
     /// The generic signature of the class, present only when its declaration uses generics.
     #[get = "pub"]
     signature: Option<String>,
+    /// The components of a record, `None` for a class that is not one.
+    #[get = "pub(crate)"]
+    record_components: Option<Vec<RecordComponent>>,
     #[get = "pub"]
     invoke_dynamic_runner: InvokeDynamicRunner,
     mirror_clazz_ref: OnceLock<i32>,
@@ -201,12 +205,8 @@ impl JavaClass {
     /// Builds a class from its resolved class-file view, adding the runtime state (field values,
     /// initialization state, vtable and offset caches) that the class file itself cannot describe.
     ///
-    /// `parameter_annotations` are those of its methods, which the view does not have: see
-    /// [`parameter_annotations`](super::parameter_annotations).
-    pub fn from_model(
-        model: ClassModel,
-        parameter_annotations: Vec<Option<Vec<u8>>>,
-    ) -> Result<Self> {
+    /// `raw_attributes` are those of the class file that the view does not have.
+    pub(super) fn from_model(model: ClassModel, raw_attributes: RawAttributes) -> Result<Self> {
         let ClassModel {
             // The class file version is not used by the runtime yet; bound explicitly rather than
             // with `..` so a new model field still breaks here.
@@ -229,7 +229,7 @@ impl JavaClass {
         } = model;
 
         let built_fields = Self::build_fields(fields, &name)?;
-        let methods = Self::build_methods(methods, parameter_annotations, &name);
+        let methods = Self::build_methods(methods, raw_attributes.parameter_annotations, &name);
         if methods
             .get(finalization::FINALIZE)
             .is_some_and(|method| finalization::finalizes(method))
@@ -237,7 +237,7 @@ impl JavaClass {
             finalization::declared();
         }
 
-        Ok(Self::assemble(
+        let class = Self::assemble(
             methods,
             built_fields.info,
             built_fields.static_values,
@@ -256,7 +256,11 @@ impl JavaClass {
             enclosing_method,
             source_file,
             signature,
-        ))
+        );
+        Ok(Self {
+            record_components: raw_attributes.record_components,
+            ..class
+        })
     }
 
     /// Builds a class the VM invents rather than loads: primitives (`int`, `void`, …) and array
@@ -429,6 +433,7 @@ impl JavaClass {
             enclosing_method,
             source_file,
             signature,
+            record_components: None,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
             hidden: AtomicBool::new(false),

@@ -244,6 +244,12 @@ impl JavaMethod {
         self.reflection_ref.get().copied()
     }
 
+    /// A new `Method` or `Constructor` of this method, which nothing else holds, like the one
+    /// HotSpot's `Reflection::new_method` makes.
+    pub(crate) fn new_reflection_ref(&self) -> Result<i32> {
+        self.init_reflection_ref()
+    }
+
     fn init_reflection_ref(&self) -> Result<i32> {
         if self.name == "<init>" {
             self.construct_constructor()
