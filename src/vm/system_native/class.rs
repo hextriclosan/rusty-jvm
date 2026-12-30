@@ -10,12 +10,13 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass, strip_nest_host};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::primitives_helper::{PRIMITIVE_CODE_BY_TYPE, PRIMITIVE_TYPE_BY_CODE};
 use crate::vm::method_area::raw_attributes::RecordComponent;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use jclassmodel::modifiers::ClassModifier;
-use jclassmodel::ConstantPoolLookup;
+use jclassmodel::{ClassFileVersion, ConstantPoolLookup};
 
 const PUBLIC: u16 = 0x00000001;
 
@@ -467,6 +468,25 @@ pub(crate) fn get_constant_pool(clazz_ref: i32) -> Result<i32> {
     Ok(constant_pool_ref)
 }
 
+/// `java.lang.Class.getClassFileVersion0()I`
+///
+/// The minor version in the upper half and the major version in the lower one. A primitive type
+/// has the latest version, which is the one the JDK compiles its own `java.lang.Object` for.
+pub(crate) fn get_class_file_version0(class_ref: i32) -> Result<i32> {
+    let version = match klass(class_ref)?.class_file_version() {
+        Some(version) => Some(version),
+        None => CLASSES.get("java/lang/Object")?.class_file_version(),
+    };
+
+    version
+        .map(packed_version)
+        .ok_or_else(|| Error::new_execution("java.lang.Object has no class file version"))
+}
+
+fn packed_version(version: ClassFileVersion) -> i32 {
+    i32::from(version.minor) << u16::BITS | i32::from(version.major)
+}
+
 /// `java.lang.Class.getNestHost0()Ljava/lang/Class;`
 pub(crate) fn get_nest_host0(class_ref: i32) -> Result<i32> {
     let klass = klass(class_ref)?;
@@ -555,6 +575,17 @@ fn new_record_component(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_pack_the_version_of_a_class_file_with_its_minor_part_above() {
+        let packed = |major, minor| packed_version(ClassFileVersion { major, minor });
+
+        assert_eq!(packed(69, 0), 69);
+        // of Java 1.1
+        assert_eq!(packed(45, 3), 0x3_002d);
+        // with the features of a preview: the JDK shifts it back without a sign
+        assert_eq!(packed(70, 0xffff), 0xffff_0046_u32 as i32);
+    }
 
     #[test]
     fn should_tell_the_name_of_a_class_from_what_is_none() {

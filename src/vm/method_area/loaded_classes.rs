@@ -11,6 +11,7 @@ use crate::vm::UNNAMED_MODULE_REF;
 use dashmap::DashMap;
 use derive_new::new;
 use indexmap::IndexSet;
+use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
 use jdescriptor::TypeDescriptor;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicI8, AtomicUsize, Ordering};
@@ -274,6 +275,18 @@ impl LoadedClasses {
         }
     }
 
+    /// What `Class.getModifiers()` gives for a class of arrays whose components have the
+    /// modifiers `component`: an array can be named where its components can, and has no subclass
+    /// and no constructor.
+    fn modifiers_of_array(component: i32) -> i32 {
+        let access = NestedClassModifier::Public
+            | NestedClassModifier::Private
+            | NestedClassModifier::Protected;
+        let always = ClassModifier::Final | ClassModifier::Abstract;
+
+        component & i32::from(access.bits()) | i32::from(always.bits())
+    }
+
     fn create_clazz_instance(
         klass: &Arc<JavaClass>,
         klass_id: usize,
@@ -299,8 +312,14 @@ impl LoadedClasses {
                 },
             ],
         )?;
-        let class_modifiers = klass.reflection_modifiers();
-        class_instance.set_field_value(CLASS, "modifiers", vec![class_modifiers as i32])?;
+        let class_modifiers = match component_type_ref {
+            Some(component_ref) => {
+                let component = HEAP.get_object_field_value(component_ref, CLASS, "modifiers")?[0];
+                Self::modifiers_of_array(component)
+            }
+            None => klass.reflection_modifiers() as i32,
+        };
+        class_instance.set_field_value(CLASS, "modifiers", vec![class_modifiers])?;
         // JDK 26+ keeps the raw class file access flags in the mirror instead of fetching them
         // through the `Reflection.getClassAccessFlags` native.
         if class_klass
@@ -446,6 +465,23 @@ mod tests {
     /// A class of the name `name` that no other is the same `JavaClass` as.
     fn class_of_its_own(name: &str) -> Arc<JavaClass> {
         LoadedClasses::generate_synthetic_array_class(name)
+    }
+
+    #[test]
+    fn should_give_a_class_of_arrays_the_access_of_its_components() {
+        // public, private, protected and none, each with flags that an array has not: static,
+        // interface and enum
+        for (component, array) in [
+            (0x0001, 0x0411),
+            (0x000a, 0x0412),
+            (0x060c, 0x0414),
+            (0x4010, 0x0410),
+        ] {
+            let modifiers = LoadedClasses::modifiers_of_array(component);
+            assert_eq!(modifiers, array, "{component:#x}");
+            // the components of a class of arrays of arrays
+            assert_eq!(LoadedClasses::modifiers_of_array(modifiers), array);
+        }
     }
 
     #[test]

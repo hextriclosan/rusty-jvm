@@ -19,7 +19,9 @@ use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
 use jclassmodel::constant_pool::{ConstantPool, ConstantTag};
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
-use jclassmodel::{ClassModel, ConstantValue, EnclosingMethodInfo, FieldModel, MethodModel};
+use jclassmodel::{
+    ClassFileVersion, ClassModel, ConstantValue, EnclosingMethodInfo, FieldModel, MethodModel,
+};
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
@@ -97,6 +99,10 @@ pub(crate) struct JavaClass {
     /// The components of a record, `None` for a class that is not one.
     #[get = "pub(crate)"]
     record_components: Option<Vec<RecordComponent>>,
+    /// The version of the class file, `None` for a class that has none: a primitive type or a
+    /// class of arrays.
+    #[get_copy = "pub(crate)"]
+    class_file_version: Option<ClassFileVersion>,
     #[get = "pub"]
     invoke_dynamic_runner: InvokeDynamicRunner,
     mirror_clazz_ref: OnceLock<i32>,
@@ -208,9 +214,7 @@ impl JavaClass {
     /// `raw_attributes` are those of the class file that the view does not have.
     pub(super) fn from_model(model: ClassModel, raw_attributes: RawAttributes) -> Result<Self> {
         let ClassModel {
-            // The class file version is not used by the runtime yet; bound explicitly rather than
-            // with `..` so a new model field still breaks here.
-            version: _,
+            version,
             nested_class_modifiers,
             name,
             external_name,
@@ -259,6 +263,7 @@ impl JavaClass {
         );
         Ok(Self {
             record_components: raw_attributes.record_components,
+            class_file_version: Some(version),
             ..class
         })
     }
@@ -434,6 +439,7 @@ impl JavaClass {
             source_file,
             signature,
             record_components: None,
+            class_file_version: None,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
             hidden: AtomicBool::new(false),
