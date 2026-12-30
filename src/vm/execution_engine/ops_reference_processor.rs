@@ -497,7 +497,7 @@ fn arguments_on_top(stack_frames: &StackFrames, chunks: usize) -> Vec<i32> {
 /// The method an `invoke` instruction means: kept with its class, or read for this one call.
 enum Called {
     Kept(&'static MethodRef),
-    Read(MethodRef),
+    Read(Box<MethodRef>),
 }
 
 impl Deref for Called {
@@ -525,7 +525,7 @@ pub(super) fn named_class(stack_frame: &StackFrame, index: u16) -> Result<Named>
     let read = || read_class_ref(stack_frame.current_class_name(), index);
     match stack_frame.class_refs() {
         Some(kept) => kept.get_or_read(index, read).map(Named::Kept),
-        None => read().map(Named::Read),
+        None => read().map(|read| Named::Read(Box::new(read))),
     }
 }
 
@@ -560,7 +560,7 @@ pub(super) enum Named {
     /// As the class of the frame keeps it.
     Kept(&'static ClassRef),
     /// Read for this one instruction.
-    Read(ClassRef),
+    Read(Box<ClassRef>),
 }
 
 impl Deref for Named {
@@ -604,7 +604,7 @@ where
     let read = || read_method_ref(stack_frame.current_class_name(), index, cpool_getter);
     match stack_frame.method_refs() {
         Some(kept) => kept.get_or_read(index, read).map(Called::Kept),
-        None => read().map(Called::Read),
+        None => read().map(|read| Called::Read(Box::new(read))),
     }
 }
 
