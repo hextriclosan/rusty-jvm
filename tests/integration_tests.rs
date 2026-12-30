@@ -3260,6 +3260,28 @@ fn should_match_host_locale_properties(#[case] locale_envs: &[(&str, &str)]) {
 }
 
 #[test]
+fn should_read_the_environment_of_the_process() {
+    // `System.getenv`: a variable by its name, one with an empty value, one with a `=` in its
+    // value, one that is not set, a name in lower case, which only Windows finds, and all of
+    // them as a map that cannot be changed. The test sets the variables, and the output is
+    // that of the reference JVM with the same ones.
+    let envs = [
+        ("RUSTY_JVM_TEST_ONE", "1"),
+        ("RUSTY_JVM_TEST_EMPTY", ""),
+        ("RUSTY_JVM_TEST_WITH_EQUALS", "a=b=c"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect::<HashMap<_, _>>();
+    utils::assert_same_as_reference_jvm_with_envs(
+        &[],
+        "samples.system.getenv.SystemGetenvExample",
+        Success,
+        envs,
+    );
+}
+
+#[test]
 fn should_match_host_user_properties() {
     // user.name and user.home are the host's
     utils::assert_same_as_reference_jvm(

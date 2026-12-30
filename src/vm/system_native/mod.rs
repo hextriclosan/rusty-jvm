@@ -32,6 +32,7 @@ mod platform_file;
 pub(crate) mod platform_file_dispatcher;
 pub(crate) mod platform_native_dispatcher;
 mod preview_features;
+pub(crate) mod process_environment;
 pub(crate) mod properties_provider;
 pub(crate) mod random_access_file;
 mod reference;

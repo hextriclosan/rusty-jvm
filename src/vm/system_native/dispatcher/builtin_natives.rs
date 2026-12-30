@@ -172,6 +172,7 @@ jni_types! {
 
     // arrays
     byte_array                : ref   | i32  | jbyteArray   | "[B";
+    byte_array_array          : ref   | i32  | jobjectArray | "[[B";
     int_array                 : ref   | i32  | jintArray    | "[I";
     class_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/Class;";
     object_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Object;";
@@ -676,6 +677,14 @@ builtin_natives! {
     "java/io/UnixFileSystem": instance fn setLastModifiedTime0(file: file, time: long) -> boolean => sn::file_system::unix::set_last_modified_time0;
     "java/io/UnixFileSystem": instance fn setReadOnly0(file: file) -> boolean => sn::file_system::unix::set_read_only0;
     "java/io/UnixFileSystem": instance fn getSpace0(file: file, space_type: int) -> long => sn::file_system::unix::get_space0;
+
+    "java/lang/ProcessEnvironment": static fn environ() -> byte_array_array => sn::process_environment::environ;
+    "java/lang/ProcessImpl": static fn init() -> void => sn::process_environment::init_process_impl;
+    }
+
+    #[cfg(windows)]
+    {
+    "java/lang/ProcessEnvironment": static fn environmentBlock() -> string => sn::process_environment::environment_block;
     }
 
     #[cfg(windows)]
