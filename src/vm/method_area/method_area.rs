@@ -9,8 +9,8 @@ use crate::vm::helper::klass;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::module_helper::Modules;
-use crate::vm::method_area::parameter_annotations::parameter_annotations;
 use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::raw_attributes::raw_attributes;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::class_loader::SYNTH_CLASS_DELIM;
 use crate::vm::{JAVA_HOME, SYSTEM_CLASSLOADER_REF};
@@ -218,7 +218,7 @@ impl MethodArea {
     ) -> Result<(String, Arc<JavaClass>)> {
         let name = model.name.clone();
 
-        let java_class = JavaClass::from_model(model, parameter_annotations(bytecode)?)?;
+        let java_class = JavaClass::from_model(model, raw_attributes(bytecode)?)?;
 
         Ok((name, Arc::new(java_class)))
     }

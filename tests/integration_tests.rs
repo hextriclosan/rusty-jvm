@@ -3410,6 +3410,17 @@ fn should_tell_the_parameters_of_a_method_and_their_annotations() {
 }
 
 #[test]
+fn should_tell_the_components_of_a_record() {
+    // The names, the types, the generic types, the accessors and the annotations of the
+    // components of records, a record that has none, and classes that are not records.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.records.RecordComponentsExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_make_checksums_of_bytes_arrays_and_buffers() {
     // CRC-32, CRC-32C and Adler-32 of one byte, of a part of an array, of a buffer on the heap
     // and of a direct one, and a GZIP stream, whose reader takes its header byte by byte.

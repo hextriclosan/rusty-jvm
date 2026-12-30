@@ -9,10 +9,13 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, klass, strip_nest_host};
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::primitives_helper::{PRIMITIVE_CODE_BY_TYPE, PRIMITIVE_TYPE_BY_CODE};
+use crate::vm::method_area::raw_attributes::RecordComponent;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use jclassmodel::modifiers::ClassModifier;
+use jclassmodel::ConstantPoolLookup;
 
 const PUBLIC: u16 = 0x00000001;
 
@@ -478,12 +481,75 @@ pub(crate) fn get_nest_host0(class_ref: i32) -> Result<i32> {
 /// `java.lang.Class.isRecord0()Z`
 pub(crate) fn is_record0(clazz_ref: i32) -> Result<bool> {
     let klass = klass(clazz_ref)?;
-    let record = klass.class_modifiers().contains(ClassModifier::Final)
+    let record = klass.record_components().is_some()
+        && klass.class_modifiers().contains(ClassModifier::Final)
         && klass
             .parent()
             .as_ref()
             .is_some_and(|p| p == "java/lang/Record");
     Ok(record)
+}
+
+/// `java.lang.Class.getRecordComponents0()[Ljava/lang/reflect/RecordComponent;`
+///
+/// Null for a class without the attribute `Record`. The JDK asks only for a record.
+pub(crate) fn get_record_components0(class_ref: i32) -> Result<i32> {
+    let klass = klass(class_ref)?;
+    let Some(components) = klass.record_components() else {
+        return Ok(0);
+    };
+
+    let component_refs = components
+        .iter()
+        .map(|component| new_record_component(class_ref, &klass, component))
+        .collect::<Result<Vec<_>>>()?;
+
+    Ok(HEAP.create_array_with_values("[Ljava/lang/reflect/RecordComponent;", &component_refs))
+}
+
+/// The class has no constructor that takes its fields: only the VM makes its instances.
+fn new_record_component(
+    class_ref: i32,
+    klass: &JavaClass,
+    component: &RecordComponent,
+) -> Result<i32> {
+    const CLASS: &str = "java/lang/reflect/RecordComponent";
+
+    let utf8 = |index| {
+        klass.constant_pool().get_utf8(index).ok_or_else(|| {
+            Error::new_constant_pool(&format!("a record component has no text at {index}"))
+        })
+    };
+    let name = utf8(component.name)?;
+    let descriptor = utf8(component.descriptor)?;
+
+    let component_ref = Executor::invoke_args_constructor(CLASS, "<init>:()V", &[], None)?;
+    let set =
+        |field, value: i32| HEAP.set_object_field_value(component_ref, CLASS, field, vec![value]);
+
+    set("clazz", class_ref)?;
+    set("name", StringPoolHelper::get_string(&name)?)?;
+    set("type", clazz_ref(&descriptor)?)?;
+    if let Some(signature) = component.signature {
+        set(
+            "signature",
+            StringPoolHelper::get_string(&utf8(signature)?)?,
+        )?;
+    }
+    if let Some(annotations) = &component.annotations {
+        set("annotations", HEAP.create_byte_array(annotations))?;
+    }
+    if let Some(annotations) = &component.type_annotations {
+        set("typeAnnotations", HEAP.create_byte_array(annotations))?;
+    }
+    let accessor = klass.get_methods().find(|(signature, method)| {
+        **signature == format!("{name}:(){descriptor}") && !method.is_static()
+    });
+    if let Some((_, accessor)) = accessor {
+        set("accessor", accessor.new_reflection_ref()?)?;
+    }
+
+    Ok(component_ref)
 }
 
 #[cfg(test)]
