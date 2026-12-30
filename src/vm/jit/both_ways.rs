@@ -644,10 +644,12 @@ fn should_interpret_a_method_with_no_code_to_its_return_and_enter_the_code_of_it
 enum Called {
     /// A static method, which `invokestatic` found.
     Static,
-    /// A method of an object, which `invokespecial` found.
+    /// A method of an object: one that `invokespecial` found, or one that a class has.
     OnAnObject,
     /// A static method that holds the monitor of its class while it runs.
     Synchronized,
+    /// A method of an object that holds the monitor of the object while it runs.
+    SynchronizedOnAnObject,
     /// A static method with no code of its own.
     Native,
 }
@@ -676,6 +678,58 @@ impl Calls {
         handlers: Vec<ExceptionTableRecord>,
         what: Called,
     ) -> &'static FrameMethod {
+        let (method, frame_method) = self.made(index, descriptor, bytecode, handlers, what);
+        let called = self.constant(index, descriptor, false);
+        let target = Target::new(method).unwrap();
+        match what {
+            Called::OnAnObject => called.keep_of_special(target),
+            _ => called.keep_of_static(target),
+        };
+        frame_method
+    }
+
+    /// A method of an object with the descriptor `descriptor` and the code `bytecode`, which
+    /// the class of the object `object` has for the constant `index`, as the interpreter
+    /// keeps it once `invokevirtual` was run on an object of that class by the constant, or
+    /// `invokeinterface` if `of_an_interface` is set. `what` tells what holds of the method
+    /// beside that. It has no code yet.
+    fn method_of_the_class_of(
+        &self,
+        object: i32,
+        (index, of_an_interface): (u8, bool),
+        descriptor: &str,
+        bytecode: &[u8],
+        what: Called,
+    ) -> &'static FrameMethod {
+        let (method, frame_method) = self.made(index, descriptor, bytecode, Vec::new(), what);
+        let called = self.constant(index, descriptor, of_an_interface);
+        called.keep_of_class(HEAP.class_key(object).unwrap(), &method);
+        frame_method
+    }
+
+    /// The constant `index` of the class, which names a method with the descriptor
+    /// `descriptor`, of an interface if `of_an_interface` is set: read, as an instruction
+    /// that calls by it reads it.
+    fn constant(&self, index: u8, descriptor: &str, of_an_interface: bool) -> &'static MethodRef {
+        let name = format!("method{index}");
+        self.refs
+            .methods()
+            .get_or_read(u16::from(index), || {
+                MethodRef::new("Test".to_string(), &name, descriptor, of_an_interface)
+            })
+            .unwrap()
+    }
+
+    /// A method for the constant `index`, as the VM has a method of a class, and what its
+    /// frames have of it. Nothing keeps it yet.
+    fn made(
+        &self,
+        index: u8,
+        descriptor: &str,
+        bytecode: &[u8],
+        handlers: Vec<ExceptionTableRecord>,
+        what: Called,
+    ) -> (Arc<JavaMethod>, &'static FrameMethod) {
         let name = format!("method{index}");
         let frame_method = method_with(bytecode, handlers.clone(), Some(self.refs));
         let code = CodeContext::new(
@@ -693,6 +747,7 @@ impl Calls {
             Called::Static => STATIC,
             Called::OnAnObject => 0,
             Called::Synchronized => STATIC | SYNCHRONIZED,
+            Called::SynchronizedOnAnObject => SYNCHRONIZED,
             Called::Native => STATIC | NATIVE,
         };
         let method = JavaMethod::new(
@@ -714,19 +769,7 @@ impl Calls {
             Called::Native => method,
             _ => method.with_frame_method(frame_method),
         };
-        let called = self
-            .refs
-            .methods()
-            .get_or_read(u16::from(index), || {
-                MethodRef::new("Test".to_string(), &name, descriptor, false)
-            })
-            .unwrap();
-        let target = Target::new(Arc::new(method)).unwrap();
-        match what {
-            Called::OnAnObject => called.keep_of_special(target),
-            _ => called.keep_of_static(target),
-        };
-        frame_method
+        (Arc::new(method), frame_method)
     }
 
     /// Compiles `method`, by what the class keeps at this moment, and returns what the
@@ -1022,4 +1065,211 @@ fn should_leave_a_call_that_is_not_of_a_method_with_a_frame_of_its_own_to_the_ha
     let code = [ALOAD_0, ILOAD_1, INVOKESPECIAL, 0, 9, IRETURN];
     let caller = class.method(7, "(I)I", &code, Vec::new(), Called::OnAnObject);
     assert_eq!(class.compile(caller).by_a_function, 0);
+}
+
+/// An object of a class of its own, which no table of classes has: `number` tells the class
+/// from the others of the tests.
+fn object_of_a_class(number: usize) -> i32 {
+    let of_the_class = layout(990_300 + number, 16, &[("java/lang/Object", &[])]);
+    HEAP.create_instance(JavaInstance::new(of_the_class))
+}
+
+/// A class of [`Calls`] with the method `value()I`, which the classes of three objects each
+/// have as their own, by the constant 5 for `invokevirtual` and by the constant 6 for
+/// `invokeinterface`: the method of the first object gives 1, and so on. Each has code.
+/// Returns the class with the three objects.
+fn class_with_three_classes_of_objects() -> (Calls, [i32; 3]) {
+    let class = Calls::new();
+    let objects = [1, 2, 3].map(object_of_a_class);
+    for (object, value) in objects.iter().zip([ICONST_1, ICONST_2, ICONST_3]) {
+        for constant in [(5, false), (6, true)] {
+            let code = [value, IRETURN];
+            let method =
+                class.method_of_the_class_of(*object, constant, "()I", &code, Called::OnAnObject);
+            class.compile(method);
+        }
+    }
+    (class, objects)
+}
+
+///  0 aload_0, 1 invokevirtual #5, 4 bipush 10, iadd, ireturn
+const VALUE_AND_TEN: [u8; 8] = [ALOAD_0, INVOKEVIRTUAL, 0, 5, BIPUSH, 10, IADD, IRETURN];
+
+///  0 aload_0, 1 invokeinterface #6 1 0, 6 bipush 10, iadd, ireturn
+const VALUE_BY_THE_INTERFACE_AND_TEN: [u8; 10] = [
+    ALOAD_0,
+    INVOKEINTERFACE,
+    0,
+    6,
+    1,
+    0,
+    BIPUSH,
+    10,
+    IADD,
+    IRETURN,
+];
+
+#[test]
+fn should_call_the_code_of_the_method_that_the_class_of_the_object_has() {
+    let (class, objects) = class_with_three_classes_of_objects();
+    let signature = "(Ljava/lang/Object;)I";
+    let virtual_caller = class.method(1, signature, &VALUE_AND_TEN, Vec::new(), Called::Static);
+    let interface_caller = class.method(
+        2,
+        signature,
+        &VALUE_BY_THE_INTERFACE_AND_TEN,
+        Vec::new(),
+        Called::Static,
+    );
+    for caller in [virtual_caller, interface_caller] {
+        let made = class.compile(caller);
+        // the call by a function of the VM, and the return by the handler
+        assert_eq!((made.by_a_function, made.by_the_handler), (1, 1));
+
+        // An object of the first class, of the second, and of a third, which the constant
+        // keeps apart from the two at hand: the code calls the code of the method of each.
+        for (object, value) in objects.iter().zip([1, 2, 3]) {
+            let on_the_object = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(*object));
+            let (ended, entered, called) = run_the_calls(caller, on_the_object);
+            assert_eq!(ended, Ok(vec![value + 10]), "{value}");
+            assert_eq!((entered, called), (1, 1), "{value}");
+        }
+    }
+}
+
+#[test]
+fn should_hand_the_object_and_each_argument_to_its_method_as_what_it_is() {
+    let class = Calls::new();
+    let object = object_of_a_class(4);
+    // The object, a `long`, a reference and an `int`: the method gives back the `long` and
+    // the `int` as one number, if the reference is the object that it is called on.
+    //  0 aload_0, aload_3, 2 if_acmpne 12
+    //  5 lload_1, iload 4, i2l, ladd, lreturn
+    // 12 lconst_0, lreturn
+    let code = [
+        ALOAD_0, ALOAD_3, IF_ACMPNE, 0, 10, LLOAD_1, ILOAD, 4, I2L, LADD, LRETURN, NOP, LCONST_0,
+        LRETURN,
+    ];
+    let signature = "(JLjava/lang/Object;I)J";
+    let adds =
+        class.method_of_the_class_of(object, (5, false), signature, &code, Called::OnAnObject);
+    //  0 aload_0, lload_1, aload_0, iload 4, 5 invokevirtual #5, 8 lreturn
+    let code = [
+        ALOAD_0,
+        LLOAD_1,
+        ALOAD_0,
+        ILOAD,
+        4,
+        INVOKEVIRTUAL,
+        0,
+        5,
+        LRETURN,
+    ];
+    let caller = class.method(1, signature, &code, Vec::new(), Called::OnAnObject);
+    class.compile(adds);
+    assert_eq!(class.compile(caller).by_a_function, 1);
+
+    let number = 5_000_000_000i64;
+    let (ended, entered, called) = run_the_calls(caller, |frame| {
+        frame.set_local(0, Slot::Ref(object));
+        frame.set_local(1, number);
+        frame.set_local(4, 7);
+    });
+    let sum = number + 7;
+    assert_eq!(ended, Ok(vec![(sum >> 32) as i32, sum as i32]));
+    assert_eq!((entered, called), (1, 1));
+}
+
+#[test]
+fn should_have_the_handler_make_the_call_on_an_object_that_the_code_cannot_make() {
+    let (class, _) = class_with_three_classes_of_objects();
+    let caller = class.method(
+        1,
+        "(Ljava/lang/Object;)I",
+        &VALUE_AND_TEN,
+        Vec::new(),
+        Called::Static,
+    );
+    class.compile(caller);
+
+    // A `synchronized` method: the handler makes its frame and enters the monitor of the
+    // object. The code leaves, as a frame is on top that it did not make, and the loop
+    // enters the code of the method, and that of the caller again.
+    let locked = object_of_a_class(5);
+    let code = [BIPUSH, 30, IRETURN];
+    let method = class.method_of_the_class_of(
+        locked,
+        (5, false),
+        "()I",
+        &code,
+        Called::SynchronizedOnAnObject,
+    );
+    class.compile(method);
+    let on_the_object = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(locked));
+    let (ended, entered, called) = run_the_calls(caller, on_the_object);
+    assert_eq!((ended, entered, called), (Ok(vec![40]), 3, 0));
+
+    // An object of a class that the instruction has not met: the handler looks for its
+    // method, and here finds none, as the interpreter finds none.
+    let stranger = object_of_a_class(6);
+    let on_the_object = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(stranger));
+    let (ended, entered, called) = run_the_calls(caller, on_the_object);
+    assert!(ended.is_err());
+    assert_eq!((entered, called), (1, 0));
+}
+
+#[test]
+fn should_leave_at_a_call_on_an_object_whose_method_has_no_code() {
+    let class = Calls::new();
+    let object = object_of_a_class(7);
+    // no code is made of this method
+    class.method_of_the_class_of(
+        object,
+        (5, false),
+        "()I",
+        &[ICONST_4, IRETURN],
+        Called::OnAnObject,
+    );
+    let caller = class.method(
+        1,
+        "(Ljava/lang/Object;)I",
+        &VALUE_AND_TEN,
+        Vec::new(),
+        Called::Static,
+    );
+    class.compile(caller);
+
+    let on_the_object = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(object));
+    let (ended, entered, called) = run_the_calls(caller, on_the_object);
+    assert_eq!((ended, entered, called), (Ok(vec![14]), 2, 0));
+}
+
+#[test]
+fn should_leave_a_call_on_an_object_by_a_constant_that_does_not_fit_to_the_handler() {
+    let (class, _) = class_with_three_classes_of_objects();
+    let made_of = |index: u8, code: &[u8]| {
+        let caller = class.method(
+            index,
+            "(Ljava/lang/Object;)I",
+            code,
+            Vec::new(),
+            Called::Static,
+        );
+        let made = class.compile(caller);
+        (made.by_a_function, made.by_the_handler)
+    };
+    // the constant 7 was read by no instruction
+    assert_eq!(made_of(1, &[ALOAD_0, INVOKEVIRTUAL, 0, 7, IRETURN]), (0, 2));
+    // `invokeinterface` by a constant that names no method of an interface
+    let code = [ALOAD_0, INVOKEINTERFACE, 0, 5, 1, 0, IRETURN];
+    assert_eq!(made_of(2, &code), (0, 2));
+    // `invokeinterface` whose count of chunks is not that of the method, or whose last
+    // byte is not zero
+    for (index, count, zero) in [(3, 2, 0), (4, 1, 1)] {
+        let code = [ALOAD_0, INVOKEINTERFACE, 0, 6, count, zero, IRETURN];
+        assert_eq!(made_of(index, &code), (0, 2), "{count} {zero}");
+    }
+    // and as it has to be
+    let code = [ALOAD_0, INVOKEINTERFACE, 0, 6, 1, 0, IRETURN];
+    assert_eq!(made_of(8, &code), (1, 1));
 }

@@ -17,6 +17,7 @@ use crate::vm::helper::argument_length;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef, Target};
@@ -546,31 +547,26 @@ fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Arguments>
     })
 }
 
-/// The call of `invokestatic`, or of `invokespecial` if `special` is set, for the code of the
-/// just-in-time compiler, which has the method from when it was compiled (`jit::runtime`):
-/// `target` is what the constant `called` means. The frame on top is past the instruction,
-/// with the arguments of the call on its operand stack, and for `invokespecial` the object
-/// below them.
+/// A call for the code of the just-in-time compiler, which has the method at hand
+/// (`jit::runtime`): of `java_method`, which is what the constant `called` means for the
+/// instruction, or for the object that the instruction is run on. The frame on top is past
+/// the instruction, with the `chunks` chunks of the call on its operand stack: the arguments,
+/// and below them the object, if the method is called on one. `class_name` is the class that
+/// the handler of the instruction names for the call.
 ///
-/// It is what the two handlers do once they have found the method, and is kept the same as
-/// they are. The handlers do not call it: made a part of them, it changed the code of the
-/// handlers, and a call by the interpreter took 14 machine instructions more.
+/// It is what the handlers of the four instructions do once they have found the method, and
+/// is kept the same as they are. The handlers do not call it: made a part of them, it
+/// changed the code of the handlers, and a call by the interpreter took 14 machine
+/// instructions more.
 #[cfg_attr(optimized, inline(always))]
 pub(super) fn call_found(
     stack_frames: &mut StackFrames,
     called: &MethodRef,
-    target: &Target,
-    special: bool,
+    java_method: &JavaMethod,
+    chunks: usize,
+    class_name: &str,
 ) -> Result<()> {
-    let java_method = target.method();
-    let method_args = get_args(
-        stack_frames,
-        target.argument_chunks() + usize::from(special),
-    )?;
-    let class_name = match special {
-        true => java_method.class_name(),
-        false => called.class_name(),
-    };
+    let method_args = get_args(stack_frames, chunks)?;
     invoke(
         stack_frames,
         called.signature(),

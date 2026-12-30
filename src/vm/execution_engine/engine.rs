@@ -157,6 +157,18 @@ thread_local! {
     pub(crate) static POLLS_DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Which call compiled code makes by a constant ([`Run::call_of_compiled_code`]).
+#[derive(Clone, Copy)]
+pub(crate) enum CallOfCode<'a> {
+    /// That of `invokestatic`: of the method that the constant keeps for it.
+    Static,
+    /// That of `invokespecial`: of the method that the constant keeps for it.
+    Special,
+    /// That of `invokevirtual` or of `invokeinterface`: of this method, which the class of
+    /// the object has for the constant.
+    OnAnObject(&'a JavaMethod),
+}
+
 /// A run of instructions on one segment of a thread's stack: what is kept from one instruction
 /// to the next, and the function that does one instruction ([`Run::step`]).
 ///
@@ -396,9 +408,9 @@ impl<'a> Run<'a> {
         Self::poll(stack_frames)
     }
 
-    /// A call for compiled code, by what the constant `called` keeps for `invokestatic`, or
-    /// for `invokespecial` if `special` is set: what [`Self::step`] does for the instruction,
-    /// but for the look for the constant, which the code has from when it was compiled. The
+    /// A call for compiled code, by the constant `called`, of the method that `call` tells:
+    /// what [`Self::step`] does for the instruction, but for the look for the constant, which
+    /// the code has from when it was compiled, and for the look for the method. The
     /// instruction is at `pc`, where the frame on top is, and the one after it at `next_pc`.
     ///
     /// The frame is left as the handler leaves it before the call: past the instruction, with
@@ -412,7 +424,7 @@ impl<'a> Run<'a> {
         stack_frames: &mut StackFrames,
         (pc, next_pc): (usize, usize),
         called: &MethodRef,
-        special: bool,
+        call: CallOfCode<'_>,
     ) -> Result<()> {
         self.in_flight.release();
         if self.poll_is_due() {
@@ -422,14 +434,31 @@ impl<'a> Run<'a> {
         frame.set_bci(pc);
         frame.store_ex_pc();
         frame.set_pc(next_pc);
-        let target = match special {
-            true => called.of_special(),
-            false => called.of_static(),
-        };
-        let made = match target {
-            Some(target) => {
-                ops_reference_processor::call_found(stack_frames, called, target, special)
+        // the method, the chunks of the call, and the class that the handler names for it
+        let found = match call {
+            CallOfCode::Static => called.of_static().map(|target| {
+                (
+                    target.method(),
+                    target.argument_chunks(),
+                    called.class_name(),
+                )
+            }),
+            CallOfCode::Special => called.of_special().map(|target| {
+                let method = target.method();
+                (method, target.argument_chunks() + 1, method.class_name())
+            }),
+            CallOfCode::OnAnObject(method) => {
+                Some((method, called.argument_chunks() + 1, method.class_name()))
             }
+        };
+        let made = match found {
+            Some((method, chunks, class_name)) => ops_reference_processor::call_found(
+                stack_frames,
+                called,
+                method,
+                chunks,
+                class_name,
+            ),
             // the code is made only for a constant that keeps its method
             None => Err(Error::new_execution(
                 "compiled code calls by a constant that keeps no method",

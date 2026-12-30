@@ -305,9 +305,11 @@ impl MethodRef {
     /// What `invokevirtual` and `invokeinterface` call by this constant on an object of the
     /// class `class`, if it was kept.
     ///
-    /// Each call of a virtual method asks, from another module: it is marked inline so that
-    /// it is part of the handler however the build splits the crate into units.
-    #[inline]
+    /// Each call of a virtual method asks: it is a part of the handler, and of the function
+    /// that compiled code calls for such a call. As a function of its own, which it became
+    /// with the second of the two that ask, it cost a call by the interpreter 11 to 20
+    /// machine instructions.
+    #[cfg_attr(optimized, inline(always))]
     pub(crate) fn of_class(&self, class: ClassKey) -> Option<Implementation<'_>> {
         for kept in &self.of_first_classes {
             // they fill from the first on, and the later classes come after the last
