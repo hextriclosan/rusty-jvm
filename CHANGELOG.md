@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* The system properties are those of the reference JVM: `os.name` and `os.version` as the JDK writes them (`Mac OS X`, `Windows 11`, the release of the kernel on Linux), `java.library.path` with the directories of the system, `sun.java.command`, `java.vm.name` and the others of the VM, and no value for a proxy that nobody named. The VM had `http.proxyHost_VALUE` there, so a program looked for a proxy of that name
 * `Selector` waits for many channels in one thread, on Linux and macOS, and `Pipe` makes a pipe. The VM had no natives for them
 * `SocketChannel`, `ServerSocketChannel`, `Socket` and `ServerSocket` connect, listen, read and write on Linux and macOS, with their options and limits of time, and as channels that do not wait. The VM had no natives for them
 * `Files.move`, `Files.createLink`, `Files.createSymbolicLink` and `Files.readSymbolicLink` give a file another name, one more name and a symbolic link, and tell what a link names, on Linux and macOS. The VM had no natives for them

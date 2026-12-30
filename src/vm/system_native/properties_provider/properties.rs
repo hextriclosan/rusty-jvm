@@ -1,6 +1,6 @@
 use crate::vm::error::Error;
 use crate::vm::JAVA_HOME;
-use os_info::Type;
+#[cfg(not(target_os = "linux"))]
 use os_info::Version::Semantic;
 use std::env;
 use std::string::ToString;
@@ -128,9 +128,12 @@ static WINDOWS_ENCODING: LazyLock<String> =
 
 /// The feature version of the JDK under `JAVA_HOME`, from the `JAVA_VERSION` of its `release` file:
 /// 27 for `JAVA_VERSION="27.0.1"`.
-#[cfg(windows)]
-fn jdk_feature_version() -> Option<u32> {
+pub(crate) fn jdk_feature_version() -> Option<u32> {
     let release = std::fs::read_to_string(JAVA_HOME.get()?.join("release")).ok()?;
+    feature_version_of(&release)
+}
+
+fn feature_version_of(release: &str) -> Option<u32> {
     let version = release
         .lines()
         .find_map(|line| line.strip_prefix("JAVA_VERSION="))?
@@ -210,62 +213,86 @@ static STREAM_ENCODINGS: LazyLock<[Option<String>; 3]> = LazyLock::new(|| {
     })
 });
 
-static OS_VERSION: LazyLock<String> = LazyLock::new(|| {
-    let info = os_info::get();
-    let version = info.version();
-    match version {
-        Semantic(_, _, _) => version.to_string(),
-        _ => "0.0.0".to_string(),
+/// What `uname` calls the system, and its release: `Linux` and `6.8.0-45-generic`.
+#[cfg(target_os = "linux")]
+static UNAME: LazyLock<Option<(String, String)>> = LazyLock::new(|| {
+    use nix::libc::{c_char, uname, utsname};
+    use std::ffi::CStr;
+
+    let text = |field: &[c_char]| {
+        // SAFETY: the system ends each of its names with a zero.
+        let name = unsafe { CStr::from_ptr(field.as_ptr()) };
+        name.to_string_lossy().into_owned()
+    };
+    // SAFETY: the system fills the structure, which is of bytes only.
+    unsafe {
+        let mut names: utsname = std::mem::zeroed();
+        (uname(&mut names) >= 0).then(|| (text(&names.sysname), text(&names.release)))
     }
 });
+
+#[cfg(target_os = "linux")]
+static OS_VERSION: LazyLock<String> = LazyLock::new(|| match UNAME.as_ref() {
+    Some((_, release)) => release.clone(),
+    None => "unknown".to_string(),
+});
+
+#[cfg(not(target_os = "linux"))]
+static OS_VERSION: LazyLock<String> = LazyLock::new(|| match os_info::get().version() {
+    Semantic(major, minor, patch) => system_version(*major, *minor, *patch),
+    _ => "0.0.0".to_string(),
+});
+
+/// The version of the system as the JDK writes it: Windows without its build, and macOS without
+/// a third number that is zero.
+#[cfg(not(target_os = "linux"))]
+fn system_version(major: u64, minor: u64, patch: u64) -> String {
+    if cfg!(windows) || patch == 0 {
+        format!("{major}.{minor}")
+    } else {
+        format!("{major}.{minor}.{patch}")
+    }
+}
+
 pub(crate) fn os_version() -> &'static str {
     &OS_VERSION
 }
 
+#[cfg(target_os = "linux")]
+static OS_NAME: LazyLock<&'static str> = LazyLock::new(|| match UNAME.as_ref() {
+    Some((name, _)) => name,
+    None => "unknown",
+});
+
+#[cfg(target_os = "macos")]
+static OS_NAME: LazyLock<&'static str> = LazyLock::new(|| "Mac OS X");
+
+#[cfg(windows)]
 static OS_NAME: LazyLock<&'static str> = LazyLock::new(|| {
     let info = os_info::get();
-    match info.os_type() {
-        Type::AlmaLinux
-        | Type::Alpaquita
-        | Type::Alpine
-        | Type::Amazon
-        | Type::Arch
-        | Type::Artix
-        | Type::CachyOS
-        | Type::CentOS
-        | Type::Debian
-        | Type::EndeavourOS
-        | Type::Fedora
-        | Type::Garuda
-        | Type::Gentoo
-        | Type::Kali
-        | Type::Linux
-        | Type::Mabox
-        | Type::Manjaro
-        | Type::Mariner
-        | Type::Mint
-        | Type::NixOS
-        | Type::Nobara
-        | Type::OpenCloudOS
-        | Type::openEuler
-        | Type::openSUSE
-        | Type::OracleLinux
-        | Type::Pop
-        | Type::Raspbian
-        | Type::Redhat
-        | Type::RedHatEnterprise
-        | Type::RockyLinux
-        | Type::Solus
-        | Type::SUSE
-        | Type::Ubuntu
-        | Type::Ultramarine
-        | Type::Uos
-        | Type::Void => "Linux",
-        Type::Windows => "Windows",
-        Type::Macos => "macOS",
-        _ => unreachable!("Unsupported OS type"),
-    }
+    let build = match info.version() {
+        Semantic(_, _, build) => *build,
+        _ => 0,
+    };
+    let server = info
+        .edition()
+        .is_some_and(|edition| edition.contains("Server"));
+    windows_name(build, server)
 });
+
+/// The name of a Windows of version 10.0, which is told by its build.
+#[cfg(windows)]
+fn windows_name(build: u64, server: bool) -> &'static str {
+    match (server, build) {
+        (false, 22000..) => "Windows 11",
+        (false, _) => "Windows 10",
+        (true, 26040..) => "Windows Server 2025",
+        (true, 20348..) => "Windows Server 2022",
+        (true, 17763..) => "Windows Server 2019",
+        (true, _) => "Windows Server 2016",
+    }
+}
+
 pub(crate) fn os_name() -> &'static str {
     &OS_NAME
 }
@@ -293,6 +320,16 @@ pub(crate) fn os_arch() -> &'static str {
         "sparc64" => "sparcv9",
         architecture => architecture,
     }
+}
+
+/// `sun.cpu.isalist`, which only Windows has.
+pub(crate) fn cpu_isalist() -> Option<&'static str> {
+    (cfg!(windows) && env::consts::ARCH == "x86_64").then_some("amd64")
+}
+
+/// `sun.os.patch.level`, the service pack of Windows: one of version 10.0 has none.
+pub(crate) fn os_patch_level() -> Option<&'static str> {
+    cfg!(windows).then_some("")
 }
 
 pub(crate) fn data_model() -> &'static str {
@@ -441,10 +478,98 @@ pub(crate) fn sun_boot_library_path() -> &'static str {
     &SUN_BOOT_LIBRARY_PATH
 }
 
-#[cfg(all(test, windows))]
-mod tests {
-    use super::windows_encoding;
+static LIBRARY_PATH: LazyLock<String> = LazyLock::new(|| {
+    default_library_path(|name| {
+        env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    })
+});
+pub(crate) fn library_path() -> &'static str {
+    &LIBRARY_PATH
+}
 
+/// The directories of native libraries where the program names none by `-Djava.library.path`:
+/// what `variable` gives of the environment, then those of the system.
+pub(crate) fn default_library_path(variable: impl Fn(&str) -> Option<String>) -> String {
+    let mut directories = Vec::new();
+    if cfg!(windows) {
+        directories.extend(
+            env::current_exe()
+                .ok()
+                .and_then(|file| Some(file.parent()?.display().to_string())),
+        );
+        if let Some(windows) = variable("SystemRoot") {
+            directories.push(format!("{windows}\\Sun\\Java\\bin"));
+            directories.push(format!("{windows}\\system32"));
+            directories.push(windows);
+        }
+        directories.extend(variable("PATH"));
+        directories.push(".".to_string());
+    } else if cfg!(target_os = "macos") {
+        directories.extend(variable("JAVA_LIBRARY_PATH"));
+        directories.extend(variable("DYLD_LIBRARY_PATH"));
+        directories.extend(variable("HOME").map(|home| format!("{home}/Library/Java/Extensions")));
+        directories.push(
+            "/Library/Java/Extensions:/Network/Library/Java/Extensions:\
+             /System/Library/Java/Extensions:/usr/lib/java:."
+                .to_string(),
+        );
+    } else {
+        directories.extend(variable("LD_LIBRARY_PATH"));
+        directories.push("/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib".to_string());
+    }
+    directories.join(path_separator())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_read_the_version_of_the_jdk() {
+        let of = |version: &str| {
+            feature_version_of(&format!("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"{version}\"\n"))
+        };
+        assert_eq!(of("25.0.4.1"), Some(25));
+        assert_eq!(of("27-ea"), Some(27));
+        assert_eq!(feature_version_of("IMPLEMENTOR=\"x\"\n"), None);
+    }
+
+    #[test]
+    fn should_look_for_libraries_where_the_environment_says_first() {
+        let named_by = if cfg!(windows) {
+            "PATH"
+        } else if cfg!(target_os = "macos") {
+            "DYLD_LIBRARY_PATH"
+        } else {
+            "LD_LIBRARY_PATH"
+        };
+        let plain = default_library_path(|_| None);
+        let path = default_library_path(|name| (name == named_by).then(|| "named".to_string()));
+        let mut expected: Vec<&str> = plain.split(path_separator()).collect();
+        // on Windows the directories of the system go before those of `PATH`
+        expected.insert(if cfg!(windows) { 1 } else { 0 }, "named");
+        assert_eq!(path.split(path_separator()).collect::<Vec<_>>(), expected);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn should_write_the_version_of_the_system_as_the_jdk_does() {
+        let expected = if cfg!(windows) { "10.0" } else { "10.0.7" };
+        assert_eq!(system_version(10, 0, 7), expected);
+        assert_eq!(system_version(26, 1, 0), "26.1");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn should_name_windows_by_its_build() {
+        assert_eq!(windows_name(19045, false), "Windows 10");
+        assert_eq!(windows_name(22631, false), "Windows 11");
+        assert_eq!(windows_name(17763, true), "Windows Server 2019");
+        assert_eq!(windows_name(20348, true), "Windows Server 2022");
+        assert_eq!(windows_name(26100, true), "Windows Server 2025");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn should_map_windows_code_pages_to_java_charset_names() {
         assert_eq!(windows_encoding(0), "UTF-8");
