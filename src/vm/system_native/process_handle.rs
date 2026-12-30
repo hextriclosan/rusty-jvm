@@ -38,7 +38,10 @@ mod tests {
     fn should_tell_when_a_process_started() {
         let started = is_alive0(get_current_pid0().unwrap()).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        assert!(started > 0 && started <= now.as_millis() as i64, "{started}");
+        assert!(
+            started > 0 && started <= now.as_millis() as i64,
+            "{started}"
+        );
         // no system gives such an id
         assert_eq!(is_alive0(i64::from(u32::MAX) + 1).unwrap(), -1);
         assert_eq!(is_alive0(-5).unwrap(), -1);
