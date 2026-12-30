@@ -1221,15 +1221,18 @@ fn should_make_an_object_by_a_function() {
     let by_a_function = by_a_function_of;
 
     // With a threshold of 2 a loop gets its code when its class of objects is initialized:
-    // the `new` goes by the function, and so does the call of the constructor, which calls
-    // the constructor above it in turn. `late` gets its code before its class is
-    // initialized: its `new`, the call of its constructor and the field that it reads go by
-    // the handler.
+    // the `new` goes by the function, and so does the call of the constructor. That one has
+    // the constructor above it, which is that of `Object` and does nothing, in itself: it
+    // calls no function. `late` gets its code before its class is initialized: its `new`,
+    // the call of its constructor and the field that it reads go by the handler.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     if !every_method_is_compiled_before_it_runs() {
         assert!(by_a_function(&compiled, "garbage(I)J") >= 2);
-        assert!(by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")) >= 1);
+        assert_eq!(
+            by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")),
+            0
+        );
         assert_eq!(by_a_function(&compiled, "late(I)I"), 0);
     }
     // With every method compiled before it has run, the first loop has nothing kept: its
@@ -1414,23 +1417,23 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
     }
     // With a threshold of 2 a method has run once when it is compiled, and the interpreter
     // has found what it calls: the calls of static methods, of constructors and of the
-    // method of a superclass are made by the function. The call of the `synchronized`
-    // method, of the native one and of the class that was not initialized are not. A run
-    // that has every VM compile a method before it runs has nothing to tell of that.
+    // method of a superclass are made by the function, or are no calls, as the code has a
+    // small method in itself (`docs/jit.md` §4.4). The call of the `synchronized` method,
+    // of the native one and of the class that was not initialized are neither. A run that
+    // has every VM compile a method before it runs has nothing to tell of that.
     if !every_method_is_compiled_before_it_runs() {
         let compiled = compiled_of_the_class(&after_it_ran, CLASS);
         for (method, by_a_function) in [
-            // the six static methods of its first loop, which has run a round
+            // the static methods of its first loop that are no small ones: it has run a round
             ("main([Ljava/lang/String;)V", 6),
             ("first(I)V", 1),
             ("second(I)V", 1),
             // `new`, and the constructor of the exception
             ("third(I)V", 2),
             // the constructor of the superclass
-            ("$Shape.<init>(Ljava/lang/String;J)V", 1),
             ("$Square.<init>(D)V", 1),
-            // the method of the superclass, and a static method
-            ("$Square.describe()Ljava/lang/String;", 2),
+            // the method of the superclass: the static method that it calls is inside it
+            ("$Square.describe()Ljava/lang/String;", 1),
         ] {
             // at the least: a later step of the compiler has more go by a function
             assert!(
@@ -1440,6 +1443,14 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
         }
         // the `synchronized` method reads and writes a static field, and calls nothing
         assert_eq!(by_a_function_of(&compiled, "locked(I)I"), 0);
+        // The constructor that calls the one of `Object` has it in itself. And the small
+        // static methods that only `main` calls have no code of their own: they are never
+        // called once `main` has its code.
+        let shape = "$Shape.<init>(Ljava/lang/String;J)V";
+        assert_eq!(by_a_function_of(&compiled, shape), 0);
+        for inside in ["ints(III)I", "longs(IJI)J", "doubles(DFI)D"] {
+            assert!(!names_of(&compiled).contains(&inside), "{inside}");
+        }
     }
 }
 
@@ -1710,6 +1721,62 @@ fn should_have_the_constants_that_were_loaded_in_the_code() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_a_small_method_inside_the_code_that_calls_it() {
+    // Where compiled code calls a small method that the VM never looks into, by
+    // `invokestatic` or by `invokespecial`, it has the instructions of the method in itself,
+    // and makes no frame. The fixture has such methods with arguments and results of each
+    // type, one that writes a static field and one that writes a field of an object, the
+    // constructor of `Object` below another, and the method of a superclass. Three of them
+    // throw, once each: the code leaves at the call, the interpreter makes the call, and the
+    // exception has the frame of the small method on top of its stack trace, with its
+    // line. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.SmallMethodsInsideExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "numbers: 2332196075",
+            "objects: 171000",
+            "fields: 4498500 3000",
+            "thrown: 340739 798 | / by zero in divide:78 from thrown:130 | Index 8 out of bounds for length 8 in at:74 from thrown:135 | Cannot read field \"uses\" because \"<parameter1>\" is null in use:70 from thrown:140",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+
+    // With a threshold of 2 a loop gets its code when it has run a round, and has found the
+    // methods that it calls. The small ones are inside it from then on.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    // the loop of numbers calls one method, the one with a branch
+    assert_eq!(by_a_function_of(&compiled, "numbers(I)J"), 1);
+    // the methods that only a loop with code calls are never called again: no code of
+    // their own
+    for inside in [
+        "twice(I)I",
+        "mix(IJI)J",
+        "half(DF)D",
+        "nothing()V",
+        "count(I)V",
+    ] {
+        assert!(!names_of(&compiled).contains(&inside), "{inside}");
+    }
+    // the one with a branch is called, and has code
+    assert_compiled(&compiled, &["isSmall(I)Z"]);
+    // a constructor has the one of `Object` in itself, and a method the one of its
+    // superclass
+    for method in ["$Shape.<init>(I)V", "$Square.twiceTheCorners()I"] {
+        assert_eq!(by_a_function_of(&compiled, method), 0, "{method}");
+    }
+    // the loop of fields makes an object and calls its constructor: the two methods that
+    // write are inside it
+    assert_eq!(by_a_function_of(&compiled, "fields(I)J"), 2);
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
@@ -1775,15 +1842,20 @@ fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // a call: the instruction after it is a way in as well
     assert_eq!(told_of(&compiled, "depth(I)I"), (5, 2, 11));
 
-    // with a threshold of 2: the methods that are called twice, and those with a loop
+    // With a threshold of 2: the methods that are called twice, and those with a loop.
+    // `square` is not among them: it is one multiplication, and `sumOfSquares`, which gets
+    // its code at its second round, has that in itself from then on, and calls nothing.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
+    if !every_method_is_compiled_before_it_runs() {
+        assert!(!names_of(&compiled).contains(&"square(I)I"));
+        assert_eq!(by_a_function_of(&compiled, "sumOfSquares(I)J"), 0);
+    }
     assert_compiled(
         &compiled,
         &[
             "sumTo(I)J",
             "triangle(I)I",
-            "square(I)I",
             "sumOfSquares(I)J",
             "apply(Lsamples/jit/CompiledCallsExample$Change;I)I",
             "factorial(I)J",

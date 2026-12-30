@@ -48,6 +48,7 @@ mod control;
 mod conversions;
 mod extended;
 mod fields;
+mod inside;
 mod loads;
 mod math;
 mod objects;
@@ -229,6 +230,22 @@ struct Code<'a, 'b> {
     /// An instruction that leaves does so before: the interpreter does it again from its
     /// start, with the operand stack as it was before the instruction.
     has_put: bool,
+    /// The call that the instructions which are written are inside of: they are those of a
+    /// method that the code has in itself, where it calls the method (`inside.rs`). `None`
+    /// for the instructions of the method of the code.
+    inside: Option<Inside>,
+}
+
+/// A call whose method the code has the instructions of, in itself, while they are written.
+struct Inside {
+    /// Where the instruction of the call is.
+    pc: usize,
+    /// How many slots the operand stack has before the call, the arguments among them.
+    depth: usize,
+    /// What the code had of the operand stack in registers before the call. Where an
+    /// instruction of the method leaves, the frame gets this, and is at the call: the
+    /// interpreter makes the call, and the method runs in a frame of its own.
+    held: Vec<Option<Held>>,
 }
 
 /// What the code has of one slot of the operand stack in a register.
@@ -328,12 +345,17 @@ impl Code<'_, '_> {
     /// that goes on.
     fn write_what_is_held(&mut self, depth: usize) {
         for above_the_bottom in 0..depth.min(self.held.len()) {
-            let Some(held) = self.held[above_the_bottom] else {
-                continue;
-            };
-            let slot = self.of_the_stack(above_the_bottom);
-            self.write_slot(slot, held);
+            if let Some(held) = self.held[above_the_bottom] {
+                self.write_above_the_bottom(above_the_bottom, held);
+            }
         }
+    }
+
+    /// Writes `held` to the slot of the frame that is `above_the_bottom` slots above the
+    /// first one of its operand stack.
+    fn write_above_the_bottom(&mut self, above_the_bottom: usize, held: Held) {
+        let slot = self.slots.of_the_frame(above_the_bottom);
+        self.write_slot(slot, held);
     }
 
     /// Writes `held`, what the code has of a slot in a register, to the slot `slot` of the
@@ -491,12 +513,30 @@ impl Code<'_, '_> {
     /// operand stack of `depth` slots: the frame gets what the code has of the operand stack
     /// in registers, and is noted to be at the instruction. The code that goes on beside
     /// this still has what it had in registers.
+    ///
+    /// An instruction of a method that the code has in itself leaves at the call of that
+    /// method, with the operand stack as it was before the call: the interpreter makes the
+    /// call. Nothing that the method does may be done by then.
     fn leave_at(&mut self, pc: usize, depth: usize) {
-        debug_assert!(
-            !self.has_put,
-            "the instruction at {pc} leaves after it put a value on the operand stack"
-        );
-        self.write_what_is_held(depth);
+        let (pc, depth) = match &self.inside {
+            Some(call) => {
+                let (pc, depth) = (call.pc, call.depth);
+                for (above_the_bottom, held) in call.held.clone().into_iter().enumerate() {
+                    if let Some(held) = held.filter(|_| above_the_bottom < depth) {
+                        self.write_above_the_bottom(above_the_bottom, held);
+                    }
+                }
+                (pc, depth)
+            }
+            None => {
+                debug_assert!(
+                    !self.has_put,
+                    "the instruction at {pc} leaves after it put a value on the operand stack"
+                );
+                self.write_what_is_held(depth);
+                (pc, depth)
+            }
+        };
         let (signature, address) = self.leaves_at;
         let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
@@ -1209,6 +1249,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             to_an_object: way_to_an_object(),
             held: Vec::new(),
             has_put: false,
+            inside: None,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

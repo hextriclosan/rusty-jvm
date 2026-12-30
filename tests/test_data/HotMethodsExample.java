@@ -37,8 +37,10 @@ public class HotMethodsExample {
         System.out.println("called seldom: " + seldom);
     }
 
+    // With its branch it is called wherever it is used: a method of one run of instructions
+    // would be inside the code of `main` once that is compiled, and no call of it counted.
     private static int calledOften(int i) {
-        return i % 7 + 1;
+        return i < 0 ? 0 : i % 7 + 1;
     }
 
     private static long withALongLoop(int rounds) {
