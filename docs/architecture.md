@@ -107,6 +107,11 @@ constant, and keep what they found ([object_layout.md](object_layout.md) §4, an
 §5.1 below). `jclassfile` is a private dependency of `jclassmodel`, not a direct dependency
 of the VM.
 
+`ClassModel` does not have the annotations of the parameters of a method. The module
+`method_area/parameter_annotations.rs` reads their bytes from the class file, for a class whose
+constant pool names the attribute `RuntimeVisibleParameterAnnotations`. The JDK parses these
+bytes itself, as it does those of the other annotations.
+
 ### 2.2 Class Static Initialization
 Refer to the dedicated document [class_static_initialization.md](class_static_initialization.md).
 

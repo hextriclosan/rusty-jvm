@@ -155,6 +155,7 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         "UserPerfCounterExample.java",
         "ClasspathDemo.java",
         "HelpfulNpeDebugInfo.java",
+        "ReflectedParametersExample.java",
     ];
 
     let mut normal_files = Vec::new();
@@ -208,6 +209,8 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         // Compiled with `-g` so it carries a LocalVariableTable, exercising the JEP 358 message
         // builder's source-name path (`should_produce_helpful_npe_messages_with_debug_info`).
         (&["-g", "-d"], "HelpfulNpeDebugInfo.java"),
+        // Compiled with `-parameters` so that its methods name their parameters.
+        (&["-parameters", "-d"], "ReflectedParametersExample.java"),
         (&["-XDstringConcat=inline", "-d"], "StringConcatInline.java"),
         (
             &["--patch-module", "java.base=.", "-d"],

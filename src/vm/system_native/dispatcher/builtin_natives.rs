@@ -188,6 +188,7 @@ jni_types! {
     constructor_object_array  : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Constructor;";
     field_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Field;";
     method_object_array       : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Method;";
+    parameter_object_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Parameter;";
     network_interface_array   : ref   | i32  | jobjectArray | "[Ljava/net/NetworkInterface;";
 }
 
@@ -484,6 +485,8 @@ builtin_natives! {
     "java/lang/reflect/Array": static fn newArray(component_type: class, length: int) -> object => sn::reflect_array::new_array;
     "java/lang/reflect/Array": static fn multiNewArray(component_type: class, dimensions: int_array) -> object => sn::reflect_array::multi_new_array;
     "java/lang/reflect/Array": static fn getLength(array: object) -> int => sn::reflect_array::get_length;
+
+    "java/lang/reflect/Executable": instance fn getParameters0() -> parameter_object_array => sn::executable::get_parameters0;
 
     "java/io/FileCleanable": static fn cleanupClose0(fd: int, handle: long) -> void => sn::file_descriptor::cleanup_close0;
 

@@ -31,6 +31,7 @@ use std::sync::Arc;
 /// The fields of an object of reflection that tell which method it is of: the class that
 /// declares the method, and the number of the method in that class.
 struct Reflected {
+    class: &'static str,
     clazz: KnownField,
     slot: KnownField,
 }
@@ -41,6 +42,7 @@ static CONSTRUCTOR: Reflected = Reflected::of("java/lang/reflect/Constructor");
 impl Reflected {
     const fn of(class: &'static str) -> Self {
         Self {
+            class,
             clazz: KnownField::new(class, "clazz"),
             slot: KnownField::new(class, "slot"),
         }
@@ -54,6 +56,14 @@ impl Reflected {
         let method = declaring.get_method_by_index(slot as i64)?;
         Ok((declaring, method))
     }
+}
+
+/// The method that a `Method` or a `Constructor` is of.
+pub(crate) fn reflected_method(executable_ref: i32) -> Result<Arc<JavaMethod>> {
+    let is_method = HEAP.get_instance_name(executable_ref)? == METHOD.class;
+    let reflected = if is_method { &METHOD } else { &CONSTRUCTOR };
+    let (_, method) = reflected.method_of(executable_ref)?;
+    Ok(method)
 }
 
 /// `jdk.internal.reflect.DirectMethodHandleAccessor$NativeAccessor.invoke0(Ljava/lang/reflect/Method;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;`

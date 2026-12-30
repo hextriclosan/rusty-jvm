@@ -23,6 +23,7 @@ use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
 use std::cell::RefCell;
+use std::iter::repeat;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -199,7 +200,13 @@ pub enum InnerState {
 impl JavaClass {
     /// Builds a class from its resolved class-file view, adding the runtime state (field values,
     /// initialization state, vtable and offset caches) that the class file itself cannot describe.
-    pub fn from_model(model: ClassModel) -> Result<Self> {
+    ///
+    /// `parameter_annotations` are those of its methods, which the view does not have: see
+    /// [`parameter_annotations`](super::parameter_annotations).
+    pub fn from_model(
+        model: ClassModel,
+        parameter_annotations: Vec<Option<Vec<u8>>>,
+    ) -> Result<Self> {
         let ClassModel {
             // The class file version is not used by the runtime yet; bound explicitly rather than
             // with `..` so a new model field still breaks here.
@@ -222,7 +229,7 @@ impl JavaClass {
         } = model;
 
         let built_fields = Self::build_fields(fields, &name)?;
-        let methods = Self::build_methods(methods, &name);
+        let methods = Self::build_methods(methods, parameter_annotations, &name);
         if methods
             .get(finalization::FINALIZE)
             .is_some_and(|method| finalization::finalizes(method))
@@ -285,11 +292,13 @@ impl JavaClass {
 
     fn build_methods(
         methods: Vec<MethodModel>,
+        parameter_annotations: Vec<Option<Vec<u8>>>,
         class_name: &str,
     ) -> IndexMap<String, Arc<JavaMethod>> {
         let mut method_by_signature = IndexMap::new();
 
-        for method in methods {
+        let parameter_annotations = parameter_annotations.into_iter().chain(repeat(None));
+        for (method, parameter_annotations) in methods.into_iter().zip(parameter_annotations) {
             // Polymorphic-signature natives have no fixed descriptor, so they are keyed by bare name.
             let key = if method.is_polymorphic_signature() {
                 method.name.clone()
@@ -314,21 +323,24 @@ impl JavaClass {
 
             method_by_signature.insert(
                 key,
-                Arc::new(JavaMethod::new(
-                    method.descriptor,
-                    class_name,
-                    &method.name_signature,
-                    code_context,
-                    is_native,
-                    method.exceptions,
-                    method.modifiers.bits() as i32,
-                    &method.name,
-                    method.annotation_default_raw,
-                    method.annotations_raw,
-                    method.runtime_visible_annotations,
-                    method.signature,
-                    method_by_signature.len() as i32, // God, forgive me, this is a hack to get the method index
-                )),
+                Arc::new(
+                    JavaMethod::new(
+                        method.descriptor,
+                        class_name,
+                        &method.name_signature,
+                        code_context,
+                        is_native,
+                        method.exceptions,
+                        method.modifiers.bits() as i32,
+                        &method.name,
+                        method.annotation_default_raw,
+                        method.annotations_raw,
+                        method.runtime_visible_annotations,
+                        method.signature,
+                        method_by_signature.len() as i32, // God, forgive me, this is a hack to get the method index
+                    )
+                    .with_parameters(method.parameters, parameter_annotations),
+                ),
             );
         }
 

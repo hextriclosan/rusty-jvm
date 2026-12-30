@@ -9,6 +9,7 @@ use crate::vm::helper::klass;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::module_helper::Modules;
+use crate::vm::method_area::parameter_annotations::parameter_annotations;
 use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::class_loader::SYNTH_CLASS_DELIM;
@@ -136,7 +137,7 @@ impl MethodArea {
         }
 
         let model = parse(bytecode)?.into_model(internal.clone(), external.clone())?;
-        let (_, java_class) = self.to_java_class(model)?;
+        let (_, java_class) = self.to_java_class(model, bytecode)?;
         if hidden {
             java_class.mark_hidden();
         }
@@ -206,14 +207,20 @@ impl MethodArea {
             .ok_or_else(|| Error::new_constant_pool("Error getting class_name of parsed class"))?;
 
         let (internal, external) = derive_internal_and_external_names(&class_name);
-        self.to_java_class(parsed.into_model(internal, external)?)
+        self.to_java_class(parsed.into_model(internal, external)?, buff)
             .map(|(_, java_class)| Ok(Some(java_class)))?
     }
 
-    fn to_java_class(&self, model: ClassModel) -> Result<(String, Arc<JavaClass>)> {
+    fn to_java_class(
+        &self,
+        model: ClassModel,
+        bytecode: &[u8],
+    ) -> Result<(String, Arc<JavaClass>)> {
         let name = model.name.clone();
 
-        Ok((name, Arc::new(JavaClass::from_model(model)?)))
+        let java_class = JavaClass::from_model(model, parameter_annotations(bytecode)?)?;
+
+        Ok((name, Arc::new(java_class)))
     }
 
     pub fn create_instance_with_default_fields(

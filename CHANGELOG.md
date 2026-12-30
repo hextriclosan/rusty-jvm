@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Method.getParameterAnnotations` and `Parameter.getAnnotation` give the annotations of the parameters of a method and of a constructor, and `getParameters` gives the names and the flags that `javac -parameters` writes. The VM gave no annotations, so a library that is configured by them, as Log4j is, failed
 * `java.util.zip.Adler32`, and `CRC32` of a byte and of a direct buffer, so that a `GZIPInputStream` reads its header
 * The system properties are those of the reference JVM: `os.name` and `os.version` as the JDK writes them (`Mac OS X`, `Windows 11`, the release of the kernel on Linux), `java.library.path` with the directories of the system, `sun.java.command`, `java.vm.name` and the others of the VM, and no value for a proxy that nobody named. The VM had `http.proxyHost_VALUE` there, so a program looked for a proxy of that name
 * `Selector` waits for many channels in one thread, on Linux and macOS, and `Pipe` makes a pipe. The VM had no natives for them

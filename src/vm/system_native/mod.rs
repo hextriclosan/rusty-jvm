@@ -6,6 +6,7 @@ pub(crate) mod constant_pool;
 mod continuation_support;
 pub(crate) mod dispatcher;
 pub(crate) mod double;
+pub(crate) mod executable;
 pub(crate) mod file_descriptor;
 pub(crate) mod file_input_stream;
 pub(crate) mod file_output_stream;
