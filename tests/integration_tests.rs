@@ -6209,6 +6209,35 @@ fn should_invoke_method_via_reflection() {
 }
 
 #[test]
+fn should_run_the_default_method_of_the_most_specific_interface() {
+    // An interface declares a method with no code, and an interface below it gives the default.
+    // A class that names an interface with only the declaration first runs the default all the
+    // same: named first or second, by the class above, and added by the class below. A default
+    // below another default goes before it, and the method of a class before every default.
+    // Then calls by each type that has the method, a default that returns a `long` and one that
+    // returns nothing, and a loop of calls on objects of four classes.
+    assert_success(
+        "samples.inheritance.mostspecificinterface.DefaultMethodOfMostSpecificInterfaceExample",
+        "declaration first: SelfChecked checks provider\n\
+         default first: SelfChecked checks provider\n\
+         class below: SelfChecked checks provider\n\
+         default added below: SelfChecked checks provider\n\
+         deeper default named last: DeeplyChecked checks provider\n\
+         deeper default named first: DeeplyChecked checks provider\n\
+         deeper default of the class above: DeeplyChecked checks provider\n\
+         own method: OwnMethod checks provider\n\
+         method of the class above: WithMethod checks provider\n\
+         by the class: SelfChecked checks a\n\
+         by Checked: SelfChecked checks b\n\
+         by Provider: SelfChecked checks c\n\
+         by SelfChecked: SelfChecked checks d\n\
+         weight: 30000000000\n\
+         noted: [noted by SelfChecked][noted by SelfChecked]\n\
+         sum: 1999900000000400000\n",
+    );
+}
+
+#[test]
 fn should_perform_lookup_in_interfaces_during_invokespecial_call() {
     assert_success(
         "samples.inheritance.defaultmethodviaparent.DefaultMethodViaParentExample",

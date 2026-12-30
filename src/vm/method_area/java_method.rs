@@ -440,6 +440,17 @@ impl JavaMethod {
             .contains(MethodModifier::Static)
     }
 
+    /// Whether the method has no code: a class below the one that declares it gives the code.
+    pub fn is_abstract(&self) -> bool {
+        MethodModifier::from_bits_truncate(self.access_flags as u16)
+            .contains(MethodModifier::Abstract)
+    }
+
+    pub fn is_private(&self) -> bool {
+        MethodModifier::from_bits_truncate(self.access_flags as u16)
+            .contains(MethodModifier::Private)
+    }
+
     /// Whether a virtual call of this method can select only the method itself, as nothing can
     /// override it: it is private, final or a constructor.
     pub fn is_never_overridden(&self) -> bool {

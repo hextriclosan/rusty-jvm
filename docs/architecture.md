@@ -652,6 +652,20 @@ flowchart TD
     FRAME --> EE[continue execution loop]
 ```
 
+Where no class has a method for a signature, the class gets the method of its interfaces
+(`lookup::method_of_the_most_specific_interface`, JVMS §5.4.3.3). An interface that declares
+the method is one of the most specific if no interface below it declares the method too.
+
+| Of the most specific interfaces | The class gets |
+|---|---|
+| one has the method with code: a default | that default, wherever the class names the interface |
+| none has it with code | a method with no code, which no call can run |
+| two or more have it with code | the first of them, in the order that the class names its interfaces |
+
+So the default of an interface goes before the declaration that it implements: a class that
+implements `Provider`, which only has the declaration from the interface above it, and
+`SelfChecked`, which is below that same interface and gives the default, runs the default.
+
 ### 5.3 The frame of a call
 
 A call pushes a `StackFrame` (`vm/stack/stack_frame.rs`) on the `StackFrames` of the run, and
