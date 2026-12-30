@@ -137,7 +137,7 @@ public class HiddenClassExample {
 
     /** Prints a name with no number of a hidden class, which each run has another of. */
     private static void name(String what, String name) {
-        System.out.println(what + ": " + (name == null ? null : name.replaceAll("0x[0-9a-f]+", "0x…")));
+        System.out.println(what + ": " + (name == null ? null : name.replaceAll("0x[0-9a-f]+", "0x***")));
     }
 
     /** The class file of a class that prints when it is initialized. */
