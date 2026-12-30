@@ -97,7 +97,8 @@ its parent announces it.
 - every loaded class: its mirror, its static fields of a reference type, the `Field`,
   `Method` and `Constructor` objects made of its members, and the call sites its
   `invokedynamic` instructions are linked to;
-- the constants resolved so far (strings, classes, method types and method handles);
+- the constants resolved so far (strings, classes, method types, method handles, and what
+  bootstrap methods computed), and the errors of the dynamic constants that failed;
 - the method types of the places in the code that call a method handle
   ([architecture.md](architecture.md) §5.4);
 - the modules, the main thread and its thread groups, the platform and system class loaders;

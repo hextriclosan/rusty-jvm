@@ -1,5 +1,5 @@
-//! The attributes of a class file that `jclassmodel` does not have in its model of a class: the
-//! annotations of the parameters of a method, and the components of a record.
+//! What `jclassmodel` does not have in its model of a class: the annotations of the parameters
+//! of a method, the components of a record, and the dynamic constants of the constant pool.
 //!
 //! The JDK parses annotations itself, so the VM gives it the bytes of an attribute
 //! `RuntimeVisible…Annotations` (JVMS §4.7.16 to §4.7.20) as they are. They are read here from
@@ -7,20 +7,23 @@
 //! attributes that looks at nothing else.
 
 use crate::vm::error::{Error, Result};
+use std::collections::HashMap;
 
 const PARAMETER_ANNOTATIONS: usize = 0;
 const RECORD: usize = 1;
 const SIGNATURE: usize = 2;
 const ANNOTATIONS: usize = 3;
 const TYPE_ANNOTATIONS: usize = 4;
+const BOOTSTRAP_METHODS: usize = 5;
 
 /// The names of the attributes that are read here, by the constants above.
-const NAMES: [&[u8]; 5] = [
+const NAMES: [&[u8]; 6] = [
     b"RuntimeVisibleParameterAnnotations",
     b"Record",
     b"Signature",
     b"RuntimeVisibleAnnotations",
     b"RuntimeVisibleTypeAnnotations",
+    b"BootstrapMethods",
 ];
 
 /// What the class file has in the attributes that are read here.
@@ -32,6 +35,8 @@ pub(super) struct RawAttributes {
     /// The components of a record, in the order of its declaration. `None` for a class without
     /// the attribute `Record`.
     pub(super) record_components: Option<Vec<RecordComponent>>,
+    /// The dynamic constants, by their index in the constant pool.
+    pub(super) dynamic_constants: HashMap<u16, DynamicConstant>,
 }
 
 /// A component of a record (JVMS §4.7.30). A name, a descriptor and a signature are indexes in
@@ -43,6 +48,26 @@ pub(crate) struct RecordComponent {
     pub(crate) signature: Option<u16>,
     pub(crate) annotations: Option<Vec<u8>>,
     pub(crate) type_annotations: Option<Vec<u8>>,
+}
+
+/// A constant that a bootstrap method computes (JVMS §4.4.10), with the entry of the attribute
+/// `BootstrapMethods` that it names. Each number is an index in the constant pool of the class.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct DynamicConstant {
+    pub(crate) name_and_type: u16,
+    /// The method handle of the bootstrap method.
+    pub(crate) bootstrap_method: u16,
+    /// The static arguments of the bootstrap method.
+    pub(crate) arguments: Vec<u16>,
+}
+
+/// What a walk over the constant pool finds.
+struct Constants {
+    /// The index that each of [`NAMES`] has.
+    names: [Option<u16>; NAMES.len()],
+    /// For each dynamic constant its index, the number of its entry in `BootstrapMethods`, and
+    /// the index of its name and type.
+    dynamic: Vec<(u16, u16, u16)>,
 }
 
 pub(super) fn raw_attributes(bytecode: &[u8]) -> Result<RawAttributes> {
@@ -60,9 +85,10 @@ struct ClassFile<'a> {
 impl<'a> ClassFile<'a> {
     fn raw_attributes(mut self) -> Option<RawAttributes> {
         self.take(8)?; // the magic number and the version
-        let names = self.indexes_of_names()?;
+        let Constants { names, dynamic } = self.constants()?;
         let mut found = RawAttributes::default();
-        if names[PARAMETER_ANNOTATIONS].is_none() && names[RECORD].is_none() {
+        if names[PARAMETER_ANNOTATIONS].is_none() && names[RECORD].is_none() && dynamic.is_empty()
+        {
             return Some(found);
         }
 
@@ -81,7 +107,8 @@ impl<'a> ClassFile<'a> {
                 found.parameter_annotations.push(bytes);
             }
         }
-        if let Some(record) = self.attributes(&names)?[RECORD] {
+        let of_class = self.attributes(&names)?;
+        if let Some(record) = of_class[RECORD] {
             let mut record = ClassFile {
                 bytecode: record,
                 at: 0,
@@ -89,13 +116,36 @@ impl<'a> ClassFile<'a> {
             let components = (0..record.u2()?).map(|_component| record.component(&names));
             found.record_components = Some(components.collect::<Option<_>>()?);
         }
+        if let Some(bootstrap_methods) =
+            of_class[BOOTSTRAP_METHODS].filter(|_| !dynamic.is_empty())
+        {
+            let bootstrap_methods = ClassFile {
+                bytecode: bootstrap_methods,
+                at: 0,
+            }
+            .bootstrap_methods()?;
+            let constants = dynamic
+                .into_iter()
+                .filter_map(|(index, number, name_and_type)| {
+                    let (bootstrap_method, arguments) =
+                        bootstrap_methods.get(usize::from(number))?;
+                    let constant = DynamicConstant {
+                        name_and_type,
+                        bootstrap_method: *bootstrap_method,
+                        arguments: arguments.clone(),
+                    };
+                    Some((index, constant))
+                });
+            found.dynamic_constants = constants.collect();
+        }
         Some(found)
     }
 
-    /// Walks over the constant pool. Gives the index that each of [`NAMES`] has in it.
-    fn indexes_of_names(&mut self) -> Option<[Option<u16>; NAMES.len()]> {
+    /// Walks over the constant pool.
+    fn constants(&mut self) -> Option<Constants> {
         let count = self.u2()?;
-        let mut indexes = [None; NAMES.len()];
+        let mut names = [None; NAMES.len()];
+        let mut dynamic = Vec::new();
         let mut index = 1;
         while index < count {
             let tag = self.take(1)?[0];
@@ -104,7 +154,7 @@ impl<'a> ClassFile<'a> {
                     let length = self.u2()?;
                     let text = self.take(usize::from(length))?;
                     if let Some(name) = NAMES.iter().position(|name| *name == text) {
-                        indexes[name] = Some(index);
+                        names[name] = Some(index);
                     }
                 }
                 // a class, a string, a method type, a module, a package
@@ -119,14 +169,27 @@ impl<'a> ClassFile<'a> {
                     self.take(8)?;
                     index += 1;
                 }
-                // a number, a member, a name and type, a dynamic constant or call
+                17 => dynamic.push((index, self.u2()?, self.u2()?)),
+                // a number, a member, a name and type, a dynamic call
                 _ => {
                     self.take(4)?;
                 }
             }
             index += 1;
         }
-        Some(indexes)
+        Some(Constants { names, dynamic })
+    }
+
+    /// Walks over the attribute `BootstrapMethods` (JVMS §4.7.23): the method handle of each
+    /// bootstrap method and its static arguments.
+    fn bootstrap_methods(&mut self) -> Option<Vec<(u16, Vec<u16>)>> {
+        (0..self.u2()?)
+            .map(|_method| {
+                let handle = self.u2()?;
+                let arguments = (0..self.u2()?).map(|_argument| self.u2());
+                Some((handle, arguments.collect::<Option<_>>()?))
+            })
+            .collect()
     }
 
     /// Walks over a component of a record.
@@ -305,6 +368,57 @@ mod tests {
         let found = raw_attributes(&file).unwrap();
 
         assert_eq!(Some(Vec::new()), found.record_components);
+    }
+
+    #[test]
+    fn should_give_the_dynamic_constants() {
+        let bootstrap_methods = [
+            [0, 2].as_slice(),
+            &[0, 40, 0, 0],
+            &[0, 41, 0, 2, 0, 42, 0, 43],
+        ]
+        .concat();
+        // the constants 4 to 7: two that a bootstrap method computes, a call that is no
+        // constant, and one that names an entry that the attribute has not
+        let entries = [
+            [17, 0, 1, 0, 50],
+            [17, 0, 0, 0, 51],
+            [18, 0, 0, 0, 52],
+            [17, 0, 2, 0, 53],
+        ];
+        let mut file = class_file(
+            &[NAMES[BOOTSTRAP_METHODS]],
+            &[],
+            &[member(&[])],
+            &[(3, &bootstrap_methods)],
+        );
+        // the constant pool: its size, a long, and the name of the attribute
+        let end = 8 + 2 + 9 + 3 + NAMES[BOOTSTRAP_METHODS].len();
+        file.splice(end..end, entries.concat());
+        file.splice(8..10, [0, 8]);
+
+        let found = raw_attributes(&file).unwrap();
+
+        let constants = [
+            (
+                4,
+                DynamicConstant {
+                    name_and_type: 50,
+                    bootstrap_method: 41,
+                    arguments: vec![42, 43],
+                },
+            ),
+            (
+                5,
+                DynamicConstant {
+                    name_and_type: 51,
+                    bootstrap_method: 40,
+                    arguments: vec![],
+                },
+            ),
+        ];
+        assert_eq!(HashMap::from(constants), found.dynamic_constants);
+        assert!(found.parameter_annotations.is_empty());
     }
 
     #[test]

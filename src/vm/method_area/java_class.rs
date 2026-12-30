@@ -11,12 +11,13 @@ use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_refs::MethodRefs;
-use crate::vm::method_area::raw_attributes::{RawAttributes, RecordComponent};
+use crate::vm::method_area::raw_attributes::{DynamicConstant, RawAttributes, RecordComponent};
 use crate::vm::stack::stack_frame::ExceptionTable;
 use crate::vm::system_native::dispatcher::is_intrinsic;
 use getset::{CopyGetters, Getters};
 use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
+use jclassmodel::constant_pool::ConstantPoolLookup;
 use jclassmodel::constant_pool::{ConstantPool, ConstantTag};
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
 use jclassmodel::{
@@ -26,6 +27,7 @@ use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::iter::repeat;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -99,6 +101,8 @@ pub(crate) struct JavaClass {
     /// The components of a record, `None` for a class that is not one.
     #[get = "pub(crate)"]
     record_components: Option<Vec<RecordComponent>>,
+    /// The constants that a bootstrap method computes, by their index in the constant pool.
+    dynamic_constants: HashMap<u16, DynamicConstant>,
     /// The version of the class file, `None` for a class that has none: a primitive type or a
     /// class of arrays.
     #[get_copy = "pub(crate)"]
@@ -265,6 +269,7 @@ impl JavaClass {
         );
         Ok(Self {
             record_components: raw_attributes.record_components,
+            dynamic_constants: raw_attributes.dynamic_constants,
             class_file_version: Some(version),
             ..class
         })
@@ -441,6 +446,7 @@ impl JavaClass {
             source_file,
             signature,
             record_components: None,
+            dynamic_constants: HashMap::new(),
             class_file_version: None,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
@@ -761,6 +767,18 @@ impl JavaClass {
             .copied()
     }
 
+    /// The constant at `index` of the constant pool, if a bootstrap method computes it.
+    pub(crate) fn dynamic_constant(&self, index: u16) -> Option<&DynamicConstant> {
+        self.dynamic_constants.get(&index)
+    }
+
+    /// The name and the descriptor of the constant at `index` of the constant pool, if a
+    /// bootstrap method computes it.
+    pub(crate) fn dynamic_constant_name(&self, index: u16) -> Option<(String, String)> {
+        let constant = self.dynamic_constant(index)?;
+        self.constant_pool.get_name_and_type(constant.name_and_type)
+    }
+
     /// What the instructions of this class were found to mean, by the index of the constant
     /// that names each: the fields of `getfield`, `putfield`, `getstatic` and `putstatic`, the
     /// methods of the `invoke` instructions, the classes of `new`, `checkcast` and
@@ -784,10 +802,14 @@ impl JavaClass {
             let of_loads = (0..constants).filter_map(|index| {
                 use ConstantTag::*;
                 match self.constant_pool.tag_at(index)? {
-                    Integer | Float | String | Class | MethodHandle | MethodType | Dynamic => {
+                    Integer | Float | String | Class | MethodHandle | MethodType => {
                         Some((index, false))
                     }
                     Long | Double => Some((index, true)),
+                    Dynamic => {
+                        let (_, descriptor) = self.dynamic_constant_name(index as u16)?;
+                        Some((index, matches!(descriptor.as_str(), "J" | "D")))
+                    }
                     _ => None,
                 }
             });

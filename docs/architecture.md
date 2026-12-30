@@ -108,8 +108,9 @@ constant, and keep what they found ([object_layout.md](object_layout.md) §4, an
 of the VM.
 
 `ClassModel` does not have the annotations of the parameters of a method, nor the components
-of a record. The module `method_area/raw_attributes.rs` reads them from the class file, for a
-class whose constant pool names the attribute `RuntimeVisibleParameterAnnotations` or `Record`.
+of a record, nor the dynamic constants (§4.2). The module `method_area/raw_attributes.rs`
+reads them from the class file, for a class whose constant pool names the attribute
+`RuntimeVisibleParameterAnnotations` or `Record`, or has a dynamic constant.
 Annotations stay bytes: the JDK parses them itself, as it does those of the other annotations.
 
 ### 2.2 Class Static Initialization
@@ -488,11 +489,12 @@ of the array ([object_layout.md](object_layout.md) §5).
 ### 4.2 The constant an instruction loads, found once
 
 `ldc`, `ldc_w` and `ldc2_w` push a constant of their class: a number, a string, a class, a
-method type or a method handle. What a constant loads is the same every time: a number is
-its bits, and each of the others is one object for as long as the VM runs. So it is found
-the first time an instruction loads it, and kept by the index of the constant in the
-`ConstantRefs` of the class (`vm/method_area/constant_refs.rs`). A later run of any
-instruction of the class that loads it reads it there.
+method type, a method handle, or a dynamic constant, which a bootstrap method computes. What
+a constant loads is the same every time: a number is its bits, and each of the others is one
+object for as long as the VM runs. So it is found the first time an instruction loads it,
+and kept by the index of the constant in the `ConstantRefs` of the class
+(`vm/method_area/constant_refs.rs`). A later run of any instruction of the class that loads
+it reads it there.
 
 ```mermaid
 flowchart LR
@@ -509,6 +511,7 @@ flowchart LR
 | an `int`, a `float` | its 32 bits |
 | a string, a class, a method type, a method handle | the reference to the object |
 | a `long`, a `double` | its 64 bits |
+| a dynamic constant | what its descriptor tells: a reference, 32 bits or 64 bits |
 
 Only a constant of these kinds has a place in the table, so the table is as large as what a
 class can load, and not as large as its constant pool.
@@ -517,6 +520,33 @@ Two threads may load a constant for the first time at once, each with an object 
 for it. The resolution manager keeps the first one, and both threads go on with that one.
 So a constant is one object for every thread, and the object that an instruction keeps is
 one that the collector is told of.
+
+#### Dynamic constants
+
+A dynamic constant (JVMS §4.4.10) names a bootstrap method, with static arguments, a name and
+a type. Its value is what the method returns. `javac` writes such constants for a `switch`
+that has a constant of an enum beside its patterns, and the JDK writes them in classes that
+it makes at run time.
+
+```mermaid
+flowchart LR
+    L["the first load"] --> A["the arguments:<br/>an Object[]"]
+    A -- "an argument that is<br/>a dynamic constant" --> L
+    A --> J["MethodHandleNatives<br/>.linkDynamicConstant:<br/>the JDK calls the method"]
+    J -- "a value" --> U["a primitive type:<br/>out of its box"]
+    U --> H["held as any other constant"]
+    J -- "a LinkageError" --> F["held as the failure<br/>of the constant"]
+```
+
+The module `vm/execution_engine/dynamic_constant.rs` does that. An `invokedynamic` makes the
+static arguments of its bootstrap method with the same function. The method runs once for a
+constant. If it fails, each later load throws the same error object and does not call it
+again. The JDK makes a `BootstrapMethodError` of an exception, so that is a `LinkageError`
+too. An error of another kind, as a `StackOverflowError` of a constant that has itself among
+its arguments, is not held.
+
+`jclassmodel` has no entry for a dynamic constant. `raw_attributes.rs` reads them from the
+class file, with what they name in the attribute `BootstrapMethods`.
 
 ### 4.3 Where a switch goes on
 
@@ -928,7 +958,7 @@ result of a `void` method is null.
 
 Eight classes of `java.lang` box a primitive value: an `Integer` holds an `int`.
 `vm/method_area/boxes.rs` knows them. The native of reflection, the conversions of a method
-handle (`asType`) and the constants of an `invokedynamic` open and make boxes with it:
+handle (`asType`) and the static arguments of a bootstrap method open and make boxes with it:
 
 | | How | Found once |
 |---|---|---|

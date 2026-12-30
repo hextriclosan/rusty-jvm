@@ -8209,3 +8209,15 @@ Largest pool   : 4
 "#,
     );
 }
+
+#[test]
+fn should_compute_dynamic_constants() {
+    // Constants that a bootstrap method computes (JVMS §5.4.3.6), of each primitive type and of
+    // objects: the method runs once for a constant, takes static arguments of every kind, and
+    // its error is thrown again at each later load
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.invoke.dynamicconstants.DynamicConstantsExample",
+        ExecutionResult::Success,
+    );
+}

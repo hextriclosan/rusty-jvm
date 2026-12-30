@@ -1,13 +1,19 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::execution_engine::dynamic_constant;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
+use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, i64_to_vec, vec_to_i64};
+use crate::vm::method_area::boxes::{self, Primitive};
+use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::raw_attributes::DynamicConstant;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use dashmap::DashMap;
-use jclassmodel::constant_pool::ConstantPoolLookup;
+use jclassmodel::constant_pool::{ConstantPoolLookup, ConstantTag};
 use std::collections::HashMap;
 use std::sync::RwLock;
 
@@ -30,7 +36,7 @@ pub(crate) enum LdcConstant {
     Int(i32),
     Float(f32),
     /// A `String`, `Class`, `MethodType` or `MethodHandle` entry, already resolved to a heap
-    /// reference.
+    /// reference, or the object that a bootstrap method computed.
     Reference(i32),
 }
 
@@ -53,11 +59,14 @@ impl LdcConstant {
 #[derive(Debug, Default)]
 pub struct LdcResolutionManager {
     cache: RwLock<HashMap<String, HashMap<CPoolIndex, Value>>>,
+    /// What the dynamic constants threw that could not be computed, by the class and the index.
+    failures: DashMap<(Box<str>, CPoolIndex), i32>,
 }
 
 impl LdcResolutionManager {
     /// The objects the constants resolved so far are: strings, classes, method types and method
-    /// handles, which the cache may be the only one to hold.
+    /// handles, which the cache may be the only one to hold. So are the errors of those that
+    /// could not be computed.
     pub(crate) fn references(&self) -> Result<Vec<i32>> {
         Ok(self
             .cache
@@ -68,6 +77,7 @@ impl LdcResolutionManager {
                 LdcConstant::Reference(reference) => Some(*reference),
                 _ => None,
             })
+            .chain(self.failures.iter().map(|failure| *failure))
             .collect())
     }
 
@@ -106,6 +116,9 @@ impl LdcResolutionManager {
                 &name,
                 &descriptor,
             )?)
+        } else if let Some(constant) = java_class.dynamic_constant(cpoolindex) {
+            let value = self.resolve_dynamic(&java_class, cpoolindex, constant)?;
+            return Self::first(&value, cpoolindex);
         } else {
             return Err(Error::new_constant_pool(&format!(
                 "Error resolving ldc: {}",
@@ -117,16 +130,95 @@ impl LdcResolutionManager {
         // The first one is kept, for good, and both go on with it: what a thread goes on with
         // is what the collector is told of ([`references`](Self::references)), and what an
         // instruction keeps for its later runs.
+        let kept = self.keep(current_class_name, cpoolindex, vec![result])?;
+        Self::first(&kept, cpoolindex)
+    }
+
+    /// Keeps `value` for the constant if nothing is kept for it yet. Returns what is.
+    fn keep(&self, current_class_name: &str, cpoolindex: u16, value: Value) -> Result<Value> {
         let mut cache = self.cache.write()?;
         let kept = cache
             .entry(current_class_name.to_string())
             .or_insert_with(HashMap::new)
             .entry(cpoolindex)
-            .or_insert_with(|| vec![result]);
+            .or_insert(value);
+        Ok(kept.clone())
+    }
 
-        kept.first().copied().ok_or_else(|| {
+    fn first(value: &Value, cpoolindex: u16) -> Result<LdcConstant> {
+        value.first().copied().ok_or_else(|| {
             Error::new_constant_pool(&format!("Nothing kept for the constant {cpoolindex}"))
         })
+    }
+
+    /// The value of a constant that a bootstrap method computes (JVMS §5.4.3.6).
+    ///
+    /// The method runs once: its value is kept as that of any other constant, and an error that
+    /// is a `LinkageError` is thrown again at each later load. If threads compute the constant at
+    /// the same moment, all of them go on with the value, or the error, that is kept first.
+    fn resolve_dynamic(
+        &self,
+        java_class: &JavaClass,
+        cpoolindex: u16,
+        constant: &DynamicConstant,
+    ) -> Result<Value> {
+        let class_name = java_class.this_class_name();
+        let of_the_constant = (class_name.as_str().into(), cpoolindex);
+        if let Some(failure) = self.failures.get(&of_the_constant).map(|failure| *failure) {
+            return Err(Error::uncaught_exception(failure));
+        }
+        let error = match dynamic_constant::link(java_class, cpoolindex, constant) {
+            Ok(value) => return self.keep(class_name, cpoolindex, value),
+            Err(error) => error,
+        };
+        if let Some(thrown) = error.throwable_ref() {
+            let thrown_class = HEAP.get_instance_name(thrown)?;
+            if InstanceChecker::checkcast(&thrown_class, "java/lang/LinkageError")? {
+                let kept = *self.failures.entry(of_the_constant).or_insert(thrown);
+                return Err(Error::uncaught_exception(kept));
+            }
+        }
+        Err(error)
+    }
+
+    /// The object that a constant is as a static argument of a bootstrap method: the constant
+    /// itself, or the box of a number.
+    pub(crate) fn resolve_static_argument(
+        &self,
+        current_class_name: &str,
+        cpoolindex: u16,
+    ) -> Result<i32> {
+        let java_class = CLASSES.get(current_class_name)?;
+        let of = match java_class.constant_pool().tag_at(usize::from(cpoolindex)) {
+            Some(ConstantTag::Integer) => Some(Primitive::Int),
+            Some(ConstantTag::Float) => Some(Primitive::Float),
+            Some(ConstantTag::Long) => Some(Primitive::Long),
+            Some(ConstantTag::Double) => Some(Primitive::Double),
+            // a `boolean` and an `int` are the same 32 bits, and their boxes are not
+            Some(ConstantTag::Dynamic) => match java_class.dynamic_constant_name(cpoolindex) {
+                Some((_, descriptor)) => Primitive::of(&descriptor.parse()?),
+                None => None,
+            },
+            _ => None,
+        };
+        let value = match of {
+            Some(Primitive::Long) => self.resolve_ldc2_w(current_class_name, cpoolindex)?.into(),
+            Some(Primitive::Double) => {
+                let bits = self.resolve_ldc2_w(current_class_name, cpoolindex)?;
+                f64::from_bits(bits as u64).into()
+            }
+            _ => match self.resolve_ldc(current_class_name, cpoolindex)? {
+                LdcConstant::Int(value) => value.into(),
+                LdcConstant::Float(value) => value.into(),
+                LdcConstant::Reference(reference) => return Ok(reference),
+            },
+        };
+        match of {
+            Some(of) => boxes::boxed(of, value),
+            None => Err(Error::new_constant_pool(&format!(
+                "The constant {cpoolindex} of {current_class_name} is of no type"
+            ))),
+        }
     }
 
     pub fn resolve_ldc2_w(&self, current_class_name: &str, cpoolindex: u16) -> Result<i64> {
@@ -146,6 +238,9 @@ impl LdcResolutionManager {
             value
         } else if let Some(value) = constant_pool.get_double(cpoolindex) {
             Self::double_to_int(value)
+        } else if let Some(constant) = java_class.dynamic_constant(cpoolindex) {
+            let value = self.resolve_dynamic(&java_class, cpoolindex, constant)?;
+            return Ok(Self::constants_to_i64(&value));
         } else {
             return Err(Error::new_constant_pool(&format!(
                 "Error resolving ldc: {}",
