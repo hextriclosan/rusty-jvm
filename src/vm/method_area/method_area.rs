@@ -117,18 +117,21 @@ impl MethodArea {
             bytecode,
             class_loader_ref,
             false,
+            None,
         )
     }
 
     /// Makes the class that `bytecode` is the class file of, for the class loader
     /// `class_loader_ref`, and gives its internal and its external name. A class that is
-    /// `hidden` is marked so before any thread can find it.
+    /// `hidden` is marked so before any thread can find it, and `nest_host` is the host of the
+    /// nest that it joins.
     pub(crate) fn create_class_of(
         &self,
         fully_qualified_class_name: &str,
         bytecode: &[u8],
         class_loader_ref: i32,
         hidden: bool,
+        nest_host: Option<String>,
     ) -> Result<(String, String)> {
         let (internal, external) = derive_internal_and_external_names(fully_qualified_class_name);
 
@@ -140,6 +143,9 @@ impl MethodArea {
         let (_, java_class) = self.to_java_class(model, bytecode)?;
         if hidden {
             java_class.mark_hidden();
+        }
+        if let Some(nest_host) = nest_host {
+            java_class.join_nest_of(nest_host);
         }
         CLASSES.insert_klass(Arc::clone(&java_class), Some(class_loader_ref))?;
         trace!("<META CLASS LOADED> -> {}", java_class.this_class_name());

@@ -3,7 +3,7 @@ use crate::vm::error::Result;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{clazz_ref, vec_to_i64};
+use crate::vm::helper::{clazz_ref, klass, vec_to_i64};
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
@@ -18,6 +18,10 @@ static COUNTER: AtomicU32 = AtomicU32::new(1);
 /// The flag of `defineClass0` that asks for a hidden class (`Lookup.ClassOption`, as
 /// `MethodHandleNatives.Constants.HIDDEN_CLASS`).
 const HIDDEN_CLASS: i32 = 0x2;
+
+/// The flag of `defineClass0` that puts the new class in the nest of the class that defines it
+/// (`Lookup.ClassOption.NESTMATE`, as `MethodHandleNatives.Constants.NESTMATE_CLASS`).
+const NESTMATE_CLASS: i32 = 0x1;
 
 static MODULE_OF_A_CLASS: KnownField = KnownField::new("java/lang/Class", "module");
 
@@ -80,7 +84,8 @@ fn to_java_arrays(options: &[AssertionOption]) -> Result<(i32, i32)> {
 /// `java/lang/ClassLoader:defineClass0:(Ljava/lang/ClassLoader;Ljava/lang/Class;Ljava/lang/String;[BIILjava/security/ProtectionDomain;ZILjava/lang/Object;)Ljava/lang/Class;`
 ///
 /// The class is defined next to the class `lookup_ref` mirrors: in its package, and so in its
-/// module, which the new class is given. With the flag for it, the class is a hidden one.
+/// module, which the new class is given. With the flags for it, the class is a hidden one, and
+/// in the nest of that class.
 pub(crate) fn define_class0(
     class_loader_ref: i32,
     lookup_ref: i32,
@@ -109,8 +114,12 @@ pub(crate) fn define_class0(
         .collect();
 
     let hidden = flags & HIDDEN_CLASS != 0;
+    let nest_host = match flags & NESTMATE_CLASS {
+        0 => None,
+        _ => Some(klass(lookup_ref)?.nest_host()?.to_string()),
+    };
     let (internal_name, ..) = with_method_area(|method_area| {
-        method_area.create_class_of(&name, &byte_code, class_loader_ref, hidden)
+        method_area.create_class_of(&name, &byte_code, class_loader_ref, hidden, nest_host)
     })?;
 
     let class_ref = clazz_ref(&internal_name)?;

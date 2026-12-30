@@ -1149,6 +1149,11 @@ is defined for, as the two are in one package. Whether a method is left out is f
 first time a stack trace comes by a frame of it, and is kept with what the frames have of
 the method (`FrameMethod::is_out_of_stack_traces`).
 
+A nest comes from the class files (`JavaClass::nest_host`). A class names its host, and the
+host names its members; if the two do not agree, the class is its own host. A hidden class
+that the JDK asks to be a nest mate gets the host of the class that it is defined for, as its
+class file cannot name one. `Class.getNestHost`, `getNestMembers` and `isNestmateOf` tell it.
+
 The JDK goes by this itself. When a method called by reflection gets a wrong argument, a
 conversion inside the JDK fails. The JDK reads the stack trace of that failure, and its
 modules, to tell a refused argument from a failure of the method: it throws an

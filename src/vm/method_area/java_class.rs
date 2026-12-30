@@ -108,6 +108,8 @@ pub(crate) struct JavaClass {
     mirror_clazz_ref: OnceLock<i32>,
     /// Whether the JDK defined the class as a hidden one. See [`JavaClass::is_hidden`].
     hidden: AtomicBool,
+    /// The host of the nest of this class, once it is known. See [`JavaClass::nest_host`].
+    nest_host: OnceCell<String>,
     /// Whether the class is initialized, which it then is for good. See
     /// [`JavaClass::is_initialized`].
     initialized: AtomicBool,
@@ -443,6 +445,7 @@ impl JavaClass {
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
             hidden: AtomicBool::new(false),
+            nest_host: OnceCell::new(),
             initialized: AtomicBool::new(false),
         }
     }
@@ -472,6 +475,44 @@ impl JavaClass {
     /// stack trace has no frame of it.
     pub(crate) fn is_hidden(&self) -> bool {
         self.hidden.load(Ordering::Relaxed)
+    }
+
+    /// Puts the class in the nest that `host` is the host of: a hidden class gets the nest of
+    /// the class that defined it, which its class file cannot name. What defines the class does
+    /// so before it hands the class out.
+    pub(crate) fn join_nest_of(&self, host: String) {
+        self.nest_host.get_or_init(|| host);
+    }
+
+    /// The name of the class that is the host of the nest of this class (JVMS §5.4.4). It is the
+    /// class itself, if its class file names no host, if that host is not there, or if the host
+    /// does not name this class as a member.
+    pub(crate) fn nest_host(&self) -> Result<&str> {
+        if let Some(host) = self.nest_host.get() {
+            return Ok(host);
+        }
+        // before the cell is filled: a class is loaded here
+        let host = self
+            .attributes
+            .get_nest_host(&self.constant_pool)?
+            .filter(|host| self.is_member_of(host))
+            .unwrap_or_else(|| self.this_class_name.clone());
+        Ok(self.nest_host.get_or_init(|| host))
+    }
+
+    fn is_member_of(&self, host: &str) -> bool {
+        CLASSES
+            .get(host)
+            .and_then(|host| host.nest_members())
+            .is_ok_and(|members| members.contains(&self.this_class_name))
+    }
+
+    /// The names of the classes that the class file has as the other members of the nest of
+    /// this class. Such a class is a member only if this class is its host too
+    /// ([`JavaClass::nest_host`]).
+    pub(crate) fn nest_members(&self) -> Result<Vec<String>> {
+        let members = self.attributes.get_nest_members(&self.constant_pool)?;
+        Ok(members.unwrap_or_default())
     }
 
     pub fn is_interface(&self) -> bool {
@@ -857,6 +898,22 @@ mod tests {
         assert!(class.is_hidden());
         class.mark_hidden();
         assert!(class.is_hidden());
+    }
+
+    #[test]
+    fn should_be_the_host_of_its_nest_unless_it_joined_another() {
+        let class = |name: &str| {
+            JavaClass::synthetic(name.to_string(), name.to_string(), None, IndexSet::new())
+        };
+
+        // a name with a dollar makes no nest
+        let alone = class("Shape$Side");
+        assert_eq!(alone.nest_host().unwrap(), "Shape$Side");
+        assert!(alone.nest_members().unwrap().is_empty());
+
+        let mate = class("Side/0x0000000000000001");
+        mate.join_nest_of("Shape".to_string());
+        assert_eq!(mate.nest_host().unwrap(), "Shape");
     }
 
     #[test]

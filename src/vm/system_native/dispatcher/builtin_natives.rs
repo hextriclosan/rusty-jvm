@@ -381,6 +381,7 @@ builtin_natives! {
     "java/lang/Class": instance fn getClassAccessFlagsRaw0() -> int => sn::reflecton::get_class_access_flags; // JDK 25
     "java/lang/Class": instance fn getClassFileVersion0() -> int => sn::class::get_class_file_version0;
     "java/lang/Class": instance fn getNestHost0() -> class => sn::class::get_nest_host0;
+    "java/lang/Class": instance fn getNestMembers0() -> class_object_array => sn::class::get_nest_members0;
     "java/lang/Class": instance fn getRecordComponents0() -> record_component_array => sn::class::get_record_components0;
     "java/lang/Class": instance fn isRecord0() -> boolean => sn::class::is_record0;
 
