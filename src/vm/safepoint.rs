@@ -136,6 +136,13 @@ impl Safepoint {
         self.requested.as_ptr()
     }
 
+    /// Whether the thread was asked to stop, as its flag says now. Compiled code that found a
+    /// reason to call the VM at a poll asks for it: a thread that was asked to stop does so
+    /// at once.
+    pub(crate) fn asked_to_stop(&self) -> bool {
+        self.requested.load(Ordering::Relaxed) != 0
+    }
+
     /// Sets the flag of a safepoint that is nobody's, for a unit test of the poll of compiled
     /// code: the code then takes its thread for one that was asked to stop.
     #[cfg(test)]
@@ -700,9 +707,11 @@ mod tests {
         let flag = safepoint.requested_flag();
         // SAFETY: the flag is a byte of the safepoint, which lives to the end of the test.
         assert_eq!(unsafe { flag.read() }, 0);
+        assert!(!safepoint.asked_to_stop());
         safepoint.ask_to_stop_for_a_test();
         // SAFETY: as above.
         assert_ne!(unsafe { flag.read() }, 0);
+        assert!(safepoint.asked_to_stop());
     }
 
     /// Runs `body` on a thread of its own that is part of the world, like a Java thread.

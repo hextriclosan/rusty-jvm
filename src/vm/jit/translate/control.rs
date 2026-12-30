@@ -171,6 +171,36 @@ mod tests {
     }
 
     #[test]
+    fn should_count_the_calls_for_a_poll_of_a_thread_that_is_not_asked_to_stop() {
+        use crate::vm::execution_engine::engine::POLLS_DONE;
+        use crate::vm::jit::translate::CALLS_AT_EVERY_POLL;
+        use crate::vm::jni::java_thread::JavaThread;
+        use crate::vm::stack::stack_frame::StackFrame;
+
+        // code that calls the VM at each of its branches backward, as with a collection at
+        // every poll, and as code does while the heap is overfull
+        CALLS_AT_EVERY_POLL.with(|calls| calls.set(true));
+        let both_ways = BothWays::of(&SUM_DOWN);
+        CALLS_AT_EVERY_POLL.with(|calls| calls.set(false));
+        let polls_done = || POLLS_DONE.with(|done| done.get());
+        let rounds = |rounds: i32| move |frame: &mut StackFrame| frame.set_local(0, rounds);
+
+        // Nobody asks the thread to stop: each call is counted as an instruction of the
+        // interpreter is, and the thread polls at the 4,096th, once in 5,000 rounds.
+        let before = polls_done();
+        let (frame, called) = both_ways.run_the_code_with(rounds(5_000), &JavaThread::safepoint());
+        assert_eq!(called, 5_000);
+        assert_eq!(polls_done() - before, 1);
+        assert_eq!(frame.1[1], Slot::Value(5_000 * 5_001 / 2));
+
+        // A thread that is asked to stop polls at each call: at once.
+        let before = polls_done();
+        let (_, called) = both_ways.run_the_code_asked_to_stop(rounds(50));
+        assert_eq!(called, 50);
+        assert_eq!(polls_done() - before, 50);
+    }
+
+    #[test]
     fn should_not_poll_at_a_branch_forward() {
         //  0 iload_0
         //  1 ifeq 4        taken, to the instruction after it

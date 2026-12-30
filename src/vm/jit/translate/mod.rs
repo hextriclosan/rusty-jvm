@@ -499,6 +499,24 @@ impl Code<'_, '_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For a unit test: whether the code that this thread makes calls the VM at each of its
+    /// polls, as it does with a collection at every poll.
+    pub(in crate::vm::jit) static CALLS_AT_EVERY_POLL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Whether the code calls the VM at each of its polls, with no look at a flag: with a
+/// collection at every poll (`-XX:+GCStressAtSafepoints`).
+fn calls_at_every_poll() -> bool {
+    #[cfg(test)]
+    if CALLS_AT_EVERY_POLL.with(std::cell::Cell::get) {
+        return true;
+    }
+    gc::stress()
+}
+
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`,
 /// which the method runs with an operand stack of `depth` slots, if the instruction is one
 /// that has machine code. `otherwise` is the code of the block after the instruction, where a
@@ -662,7 +680,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             leaves_at: (leaves_at_signature, leaves_at as *const () as usize),
             poll: (poll_signature, poll as *const () as usize),
             stop_flag,
-            stress: gc::stress(),
+            stress: calls_at_every_poll(),
             blocks,
             of_blocks,
             polls: Vec::new(),

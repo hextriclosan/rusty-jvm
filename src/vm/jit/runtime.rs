@@ -70,6 +70,8 @@ impl Compiled {
 /// code does not read it.
 struct Context<'r, 'a> {
     run: &'r mut Run<'a>,
+    /// The safepoint whose flag the code looks at where it polls.
+    safepoint: &'r Safepoint,
     frames: &'r mut StackFrames,
     last_value: &'r mut Vec<i32>,
     span: &'r mut Option<EnteredSpan>,
@@ -174,6 +176,7 @@ pub(super) fn enter(
     ENTERED.with(|entered| entered.set(entered.get() + 1));
     let mut context = Context {
         run,
+        safepoint,
         frames,
         last_value,
         span,
@@ -566,9 +569,14 @@ pub(super) fn overfull_flag() -> *const u8 {
 
 /// The poll of a branch backward of compiled code, which goes to the instruction at `pc`,
 /// where the operand stack is `depth` slots deep. The code calls for it when it finds that
-/// the thread was asked to stop, or that the heap is overfull. With a collection at every
-/// poll (`-XX:+GCStressAtSafepoints`) it calls at each branch backward, and the branch is
-/// counted as an instruction of the interpreter is.
+/// the thread was asked to stop, or that the heap is overfull, and with a collection at
+/// every poll (`-XX:+GCStressAtSafepoints`) at each branch backward.
+///
+/// A thread that was asked to stop does so here, at once. A call for another reason is
+/// counted as an instruction of the interpreter is, and the heap is collected where the
+/// count says so: a heap that is over its capacity with nothing to free is overfull again
+/// with each object that the VM makes for itself, and a loop that polled it at each of its
+/// rounds would collect at each of them.
 ///
 /// The frame is written back first: it is then as the interpreter has it before the
 /// instruction at `pc`, for whoever looks at it while the thread is stopped. Returns
@@ -581,7 +589,7 @@ pub(super) extern "C" fn poll(context: *mut c_void, pc: u64, depth: u64) -> i64 
     }
     #[cfg(test)]
     POLLED.with(|polled| polled.set(polled.get() + 1));
-    let counted = gc::stress();
+    let counted = !context.safepoint.asked_to_stop();
     let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
         context.run.poll_of_compiled_code(context.frames, counted)
     }));

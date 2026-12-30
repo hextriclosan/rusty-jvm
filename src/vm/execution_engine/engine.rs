@@ -149,6 +149,13 @@ impl Engine {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread polled between two instructions: for the tests of the poll
+    /// of compiled code, which calls the VM more often than the VM polls.
+    pub(crate) static POLLS_DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A run of instructions on one segment of a thread's stack: what is kept from one instruction
 /// to the next, and the function that does one instruction ([`Run::step`]).
 ///
@@ -372,11 +379,11 @@ impl<'a> Run<'a> {
 
     /// The poll of a branch backward of compiled code, whose frame is at the instruction that
     /// the branch goes to. Compiled code calls for it when it found that the thread was asked
-    /// to stop or that the heap is overfull: then `counted` is not set, and the thread polls
-    /// here. With a collection at every poll (`-XX:+GCStressAtSafepoints`) compiled code calls
-    /// at each of its branches backward, and `counted` is set: the branch is counted as an
-    /// instruction is, and the thread polls where the count says so. A loop of machine code
-    /// then has a collection as often as a loop of the interpreter has.
+    /// to stop: then `counted` is not set, and the thread polls here. It also calls when it
+    /// found the heap overfull, and at each of its branches backward with a collection at
+    /// every poll (`-XX:+GCStressAtSafepoints`): then `counted` is set, the branch is counted
+    /// as an instruction is, and the thread polls where the count says so. A loop of machine
+    /// code then has a collection as often as a loop of the interpreter has, at the most.
     pub(crate) fn poll_of_compiled_code(
         &mut self,
         stack_frames: &mut StackFrames,
@@ -399,6 +406,8 @@ impl<'a> Run<'a> {
         if let Some(frame) = stack_frames.last_mut() {
             frame.set_bci(frame.pc());
         }
+        #[cfg(test)]
+        POLLS_DONE.with(|done| done.set(done.get() + 1));
         JavaThread::safepoint().poll();
         // between two instructions every reference of the thread is in a frame or a temporary
         // root scope, which makes this a place to collect at
@@ -760,6 +769,38 @@ mod tests {
         assert!(!run.poll_is_due());
         assert!(run.poll_is_due());
         assert!(!run.poll_is_due());
+    }
+
+    #[test]
+    fn should_poll_for_compiled_code_at_once_or_where_the_count_says() {
+        // a frame whose instruction at 2 is done, and which is at 3: a poll notes that
+        let frame = || {
+            let mut frame = frame_of(&[NOP, NOP, NOP, NOP, RETURN], Vec::new());
+            frame.set_bci(2);
+            frame.set_pc(3);
+            frame
+        };
+        let noted = |stack_frames: &mut StackFrames| last_frame_mut(stack_frames).unwrap().bci();
+        let in_flight = JavaThread::in_flight();
+        let mut run = Run::start(&in_flight).unwrap();
+
+        // a call that is not counted polls at once: the thread was asked to stop
+        let mut stack_frames = StackFrames::new(vec![frame()]);
+        run.poll_of_compiled_code(&mut stack_frames, false).unwrap();
+        assert_eq!(noted(&mut stack_frames), 3);
+        assert_eq!(run.poll_counter, 0);
+
+        // A call that is counted, as for an overfull heap, is one instruction more to the
+        // count, and the thread polls when the count is up: a loop of machine code polls as
+        // often as a loop of the interpreter, at the most.
+        let mut stack_frames = StackFrames::new(vec![frame()]);
+        for call in 1..SAFEPOINT_POLL_INTERVAL {
+            run.poll_of_compiled_code(&mut stack_frames, true).unwrap();
+            assert_eq!(noted(&mut stack_frames), 2, "{call}");
+        }
+        run.poll_of_compiled_code(&mut stack_frames, true).unwrap();
+        assert_eq!(noted(&mut stack_frames), 3);
+        assert_eq!(run.poll_counter, SAFEPOINT_POLL_INTERVAL);
     }
 
     #[test]
