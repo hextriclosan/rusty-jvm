@@ -4618,6 +4618,35 @@ fn should_force_and_lock_a_file_channel() {
     );
 }
 
+// On Windows the JDK reads a directory by other natives: this fixture was not run there yet.
+#[cfg(unix)]
+#[test]
+fn should_give_the_entries_of_a_directory() {
+    // The entries of a directory as `java.nio.file` gives them: by a directory stream, which
+    // leaves out the directory itself and the one above it, with a pattern and with a filter,
+    // of a directory with nothing in it, as a stream of paths, and by a walk of the tree below
+    // it, whole and one level deep. A stream that is closed gives nothing more. A file and a
+    // path with nothing at it are refused with the exception of each. At the end the walk
+    // takes the tree away. The fixture sorts what it shows: a system has an order of its own.
+    let (directory_path, _guard) = tmp_file("entries");
+    assert_success_with_args(
+        "samples.nio.directoryentries.DirectoryEntriesExample",
+        &[&directory_path],
+        "entries: [.hidden, alpha.txt, beta.txt, delta with space.txt, gamma.dat, inner]\n\
+         *.txt: [alpha.txt, beta.txt, delta with space.txt]\n\
+         directories: [inner]\n\
+         empty has an entry: false\n\
+         list: 5 files\n\
+         walk: [., .hidden, alpha.txt, beta.txt, delta with space.txt, gamma.dat, inner, \
+         inner/empty, inner/leaf.txt]\n\
+         walk, one level: 7\n\
+         closed has an entry: false\n\
+         a file: NotDirectoryException alpha.txt\n\
+         nothing there: NoSuchFileException missing\n\
+         the directory is there: false\n",
+    );
+}
+
 #[test]
 fn should_support_exceptions() {
     let expected_error_text = if cfg!(windows) {

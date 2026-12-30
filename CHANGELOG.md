@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Files.newDirectoryStream`, `Files.list` and `Files.walk` give the entries of a directory on Linux and macOS. The VM had no natives for them
 * A file channel writes at a given position, has the system write the file to the device, locks the file or a part of it, and tells how much of the file is left to read: `FileChannel.write(buffer, position)`, `force`, `lock` and `tryLock`, and `available` of the stream of `Files.newInputStream`, on Linux and macOS. The VM had no natives for them
 * A class runs the default method of the most specific of its interfaces, wherever it names that interface. A class that named an interface with only the declaration of the method first, and the interface with the default after it, got the declaration: the call ended its thread with an error (`Code context is missing`)
 * A class has the static fields of the interfaces that it implements: a read that names the class finds the field of its interface, of an interface above that one, or of an interface of a class above it. The VM ended with an error there (`No field ... found in class hierarchy`)

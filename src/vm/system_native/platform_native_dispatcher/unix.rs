@@ -175,6 +175,86 @@ pub(crate) fn rmdir0(path_ptr: i64) -> Result<()> {
     Ok(())
 }
 
+/// `sun.nio.fs.UnixNativeDispatcher.opendir0(J)J`
+///
+/// Opens the directory at the path `path_ptr` to read its entries, and gives what the system
+/// knows it by: the `DIR*` of `opendir`, as a number.
+pub(crate) fn opendir0(path_ptr: i64) -> Result<i64> {
+    let path = cstring_from_i64(path_ptr)?;
+    // SAFETY: the path is a string that ends with a zero.
+    let directory = unsafe { nix::libc::opendir(path.as_ptr()) };
+    if directory.is_null() {
+        set_pending_unix_exception()?;
+    }
+    Ok(directory as usize as i64)
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.fdopendir(I)J`
+///
+/// [`opendir0`] for a directory that is open already, as the file descriptor `dfd`.
+pub(crate) fn fdopendir(dfd: i32) -> Result<i64> {
+    // SAFETY: the system refuses a number that is no directory of the process.
+    let directory = unsafe { nix::libc::fdopendir(dfd) };
+    if directory.is_null() {
+        set_pending_unix_exception()?;
+    }
+    Ok(directory as usize as i64)
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.readdir0(J)[B`
+///
+/// The name of the next entry of the directory `directory`, as the bytes the system has it
+/// in, or null after the last one. The entries `.` and `..` are among them: the JDK leaves
+/// them out.
+pub(crate) fn readdir0(directory: i64) -> Result<i32> {
+    match next_entry(directory as usize as *mut nix::libc::DIR) {
+        Ok(Some(name)) => Ok(HEAP.create_byte_array(&name)),
+        Ok(None) => Ok(0),
+        Err(errno) => {
+            set_pending_unix_exception_with_errno(errno)?;
+            Ok(0)
+        }
+    }
+}
+
+/// The name of the next entry of `directory`, `None` after the last one, or the number of
+/// the error of the system.
+fn next_entry(directory: *mut nix::libc::DIR) -> std::result::Result<Option<Vec<u8>>, i32> {
+    // the end of the directory and an error both give no entry: the error has a number
+    Errno::clear();
+    // SAFETY: a directory that `opendir0` gave and `closedir` has not taken yet.
+    let entry = unsafe { nix::libc::readdir(directory) };
+    if entry.is_null() {
+        return match Errno::last_raw() {
+            0 => Ok(None),
+            errno => Err(errno),
+        };
+    }
+    // SAFETY: the name of an entry is a string that ends with a zero, there until the next
+    // call for the directory.
+    let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+    Ok(Some(name.to_bytes().to_vec()))
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.closedir(J)V`
+pub(crate) fn closedir(directory: i64) -> Result<()> {
+    // SAFETY: as for `readdir0`. The JDK closes a directory once.
+    let closed = unsafe { nix::libc::closedir(directory as usize as *mut nix::libc::DIR) };
+    if closed == -1 && Errno::last() != Errno::EINTR {
+        set_pending_unix_exception()?;
+    }
+    Ok(())
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.rewind(J)V`
+///
+/// Has the directory `directory` give its entries from the first one again.
+pub(crate) fn rewind(directory: i64) -> Result<()> {
+    // SAFETY: as for `readdir0`.
+    unsafe { nix::libc::rewinddir(directory as usize as *mut nix::libc::DIR) };
+    Ok(())
+}
+
 fn cstring_from_i64(ptr_value: i64) -> Result<CString> {
     let c_str_ptr = ptr_value as *const c_char;
     if c_str_ptr.is_null() {
@@ -262,4 +342,40 @@ pub(crate) fn strerror(errnum: i32) -> Result<i32> {
         .collect::<Vec<_>>();
 
     Ok(HEAP.create_array_with_values("[B", &bytes))
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn should_give_the_entries_of_a_directory_one_by_one() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["first.txt", "second", "third.dat"] {
+            std::fs::write(directory.path().join(name), b"x").unwrap();
+        }
+        let path = CString::new(directory.path().as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: the path is a string that ends with a zero.
+        let opened = unsafe { nix::libc::opendir(path.as_ptr()) };
+        assert!(!opened.is_null());
+
+        let entries = |opened| {
+            let mut names = Vec::new();
+            while let Some(name) = next_entry(opened).unwrap() {
+                names.push(String::from_utf8(name).unwrap());
+            }
+            names.sort();
+            names
+        };
+        // the directory itself and the one above it are among the entries
+        let expected = [".", "..", "first.txt", "second", "third.dat"];
+        assert_eq!(entries(opened), expected);
+        // after the last entry there is none, and no error
+        assert_eq!(next_entry(opened), Ok(None));
+        // from the first one again
+        rewind(opened as usize as i64).unwrap();
+        assert_eq!(entries(opened), expected);
+        // SAFETY: the directory that was opened above, closed once.
+        assert_eq!(unsafe { nix::libc::closedir(opened) }, 0);
+    }
 }
