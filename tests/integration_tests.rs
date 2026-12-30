@@ -2433,6 +2433,30 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 }
 
 #[test]
+fn should_walk_the_stack_with_a_stack_walker() {
+    // `java.lang.StackWalker`: the class of the caller of a method, from a class, an object,
+    // another class and a lambda; the frames of a chain of calls with their classes, methods,
+    // descriptors and lines; a stack of a hundred frames, which is more than a batch of the
+    // walk has; a walk that takes two frames, and one that skips the first; a frame as an
+    // element of a stack trace; a walk that has only the classes of the frames; and a walk
+    // inside the function of another walk. The output is that of the reference JVM.
+    assert_success(
+        "samples.stackwalker.StackWalkerExample",
+        "caller: samples.stackwalker.StackWalkerExample\n\
+        caller of an object: samples.stackwalker.StackWalkerExample\n\
+        caller in another class: samples.stackwalker.StackWalkerExample$Other\n\
+        caller in a lambda: samples.stackwalker.StackWalkerExample\n\
+        frames: [StackWalkerExample.third(I)Ljava/util/List;:62, StackWalkerExample.second()Ljava/util/List;:57, StackWalkerExample.first()Ljava/util/List;:53, StackWalkerExample.main([Ljava/lang/String;)V:43]\n\
+        deep: 101 frames of the recursion, the oldest frame is main\n\
+        a few: [aFew, main] main\n\
+        element: samples.stackwalker.StackWalkerExample.element(StackWalkerExample.java:100) | samples.stackwalker.StackWalkerExample element StackWalkerExample.java 100 false\n\
+        classes only: [StackWalkerExample with no method, StackWalkerExample with no method]\n\
+        inside a walk: insideAWalk/true main/true\n\
+        no walker frames: true\n",
+    );
+}
+
+#[test]
 fn should_throw_unsatisfied_link_error_for_a_native_method_with_no_function() {
     // A native method that no library has a function for. A call of it throws an
     // UnsatisfiedLinkError that tells the method as the source has it, with the native method

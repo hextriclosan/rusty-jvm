@@ -43,6 +43,7 @@ mod scoped_memory_access;
 pub(crate) mod shutdown;
 mod signal;
 pub(crate) mod stack_trace_element;
+pub(crate) mod stack_walker;
 pub(crate) mod string;
 pub(crate) mod system;
 pub(crate) mod system_props_raw;

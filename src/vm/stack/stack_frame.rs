@@ -200,6 +200,15 @@ impl FrameMethod {
     }
 
     /// Whether the method is the one of the name `name`, whatever its descriptor.
+    /// The line of the source that the instruction at `pc` is of, by the line table of the
+    /// method: zero if the table has none for it.
+    pub(crate) fn line_at(&self, pc: usize) -> u16 {
+        crate::vm::stack::stack_frames_util::StackFramesUtil::extract_line_number(
+            &self.line_numbers,
+            pc,
+        )
+    }
+
     pub(crate) fn is_named(&self, name: &str) -> bool {
         self.method_name
             .strip_prefix(name)

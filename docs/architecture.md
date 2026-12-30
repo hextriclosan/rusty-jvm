@@ -1148,11 +1148,44 @@ a class loader of the JDK and the version of a module of the JDK:
  a class of the program   at samples.Main.main(Main.java:5)
 ```
 
+### 8.1 A walk of the stack: `StackWalker`
+
+`java.lang.StackWalker` gives a program the frames of its thread, as a stream or as the
+class of a caller (`StackWalker.getCallerClass`). The JDK asks the VM for the frames in
+batches (`system_native/stack_walker.rs`):
+
+```mermaid
+sequenceDiagram
+    participant P as the program
+    participant J as StackWalker (JDK)
+    participant V as the VM
+    P->>J: walk(function)
+    J->>V: callStackWalk(mode, buffer)
+    Note over V: takes what the frames of the thread<br/>have of themselves, and fills the first batch
+    V->>J: doStackWalk(anchor, frames in the buffer)
+    J->>P: function(stream of frames)
+    J->>V: fetchStackFrames(anchor, buffer): the next batch
+    V-->>J: how many frames it filled in
+    J-->>V: what the function returned
+    V-->>J: the same
+```
+
+| | |
+|---|---|
+| the frames of a walk | those of the thread below the walker itself: the frames of `StackWalker` and of the classes that walk for it on top are not in it. The frames that a stack trace leaves out are not in it either, unless the walker has `SHOW_HIDDEN_FRAMES`. The JDK itself leaves out the frames of reflection. |
+| when they are taken | once, when the walk starts. The frames below `callStackWalk` do not change while the function of the walk runs. |
+| the anchor | a number of the walk, which the JDK hands back for the next batch. The walks of a thread that are going on are kept for the thread: the function of one walk can start another. |
+| what a frame gets | the JDK makes an object for each frame of a batch. The VM writes the class into a `ClassFrameInfo` (a walk for classes alone, as `getCallerClass`), and the method as a `ResolvedMethodName`, with the instruction the frame is at, into a `StackFrameInfo`. Both get the flags of the method: those it is declared with, whether it may ask for its caller, and whether a stack trace leaves it out. |
+| the name, the descriptor and the element of a stack trace | found when the program asks for them (`StackFrameInfo.expandStackFrameInfo`, `StackTraceElement.initStackTraceElement`), by the method of the frame |
+
 ---
 
 ## 9. What is not there yet
 
 - **`Class.isHidden()` is false for a hidden class.**
+- **A stack walk has no locals and no operands of a frame** (`LiveStackFrame`, which only
+  the JDK itself can ask for), and no frames of a continuation: every thread has a stack
+  of its own.
 - **The type of a place that calls a method handle is made with the class loader of the
   program.** Where a place names a class that only another loader finds, its type is not
   made, and its calls are not compared with the types of their handles.

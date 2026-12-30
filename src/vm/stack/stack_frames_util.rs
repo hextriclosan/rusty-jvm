@@ -92,6 +92,9 @@ impl StackElement {
     }
 }
 
+const STACK_WALKER: &str = "java/lang/StackWalker";
+const ABSTRACT_STACK_WALKER: &str = "java/lang/StackStreamFactory$AbstractStackWalker";
+
 impl StackFramesUtil {
     /// Finds the caller of the caller-sensitive method that called `Reflection.getCallerClass`,
     /// walking the stack like HotSpot's `JVM_GetCallerClass`: frame 0 must be
@@ -156,7 +159,7 @@ impl StackFramesUtil {
         JavaThread::with_frames(|frames| frames.take(count).map(StackFrame::method).collect())
     }
 
-    fn is_caller_sensitive(class_name: &str, method: &JavaMethod) -> Result<bool> {
+    pub(crate) fn is_caller_sensitive(class_name: &str, method: &JavaMethod) -> Result<bool> {
         Ok(method.has_annotation(CALLER_SENSITIVE) && Self::is_privileged(class_name)?)
     }
 
@@ -191,7 +194,7 @@ impl StackFramesUtil {
     ///
     /// It is found by the names of the class and of the method the first time a stack trace
     /// comes by a frame of the method, and kept with what the frames of the method have of it.
-    fn is_out_of_stack_traces(method: &FrameMethod) -> Result<bool> {
+    pub(crate) fn is_out_of_stack_traces(method: &FrameMethod) -> Result<bool> {
         method.is_out_of_stack_traces(|class_name, method_name| {
             let klass = CLASSES.get(class_name)?;
             if klass.is_hidden() {
@@ -257,6 +260,42 @@ impl StackFramesUtil {
 
             Ok::<_, Error>(stack_trace)
         })?
+    }
+
+    /// The frames of the current thread for a walk of `java.lang.StackWalker`, newest first,
+    /// as HotSpot's `StackWalk::walk` takes them. The frames on top are those of the walker
+    /// itself, of `StackWalker` and of the classes that walk for it: they are not in the
+    /// walk, which starts at the method that asked for it. Of the frames below, those that
+    /// [a stack trace leaves out](Self::is_out_of_stack_traces) are not in it either, unless
+    /// `shows_hidden` is set: the walker has the option `SHOW_HIDDEN_FRAMES`.
+    pub(crate) fn collect_for_a_stack_walk(shows_hidden: bool) -> Result<Vec<StackElement>> {
+        JavaThread::with_frames(|frames| {
+            let mut elements = Vec::new();
+            let mut of_the_walker = true;
+            for frame in frames {
+                let method = frame.method();
+                if of_the_walker {
+                    if Self::is_of_the_stack_walker(method.class_name())? {
+                        continue;
+                    }
+                    of_the_walker = false;
+                }
+                if !shows_hidden && Self::is_out_of_stack_traces(method)? {
+                    continue;
+                }
+                elements.push(StackElement::of(frame));
+            }
+            Ok::<_, Error>(elements)
+        })?
+    }
+
+    /// Whether `class_name` is a class of the stack walker itself: `StackWalker`, the class
+    /// that walks for it, or a class right below that one.
+    fn is_of_the_stack_walker(class_name: &str) -> Result<bool> {
+        if class_name == STACK_WALKER || class_name == ABSTRACT_STACK_WALKER {
+            return Ok(true);
+        }
+        Ok(CLASSES.get(class_name)?.parent().as_deref() == Some(ABSTRACT_STACK_WALKER))
     }
 
     /// Collects the calling thread's full stack, newest frame first (index 0 = the currently

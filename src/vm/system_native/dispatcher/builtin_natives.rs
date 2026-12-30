@@ -147,7 +147,11 @@ jni_types! {
     module                    : ref   | i32  | jobject      | "Ljava/lang/Module;";
     object                    : ref   | i32  | jobject      | "Ljava/lang/Object;";
     string                    : ref   | i32  | jstring      | "Ljava/lang/String;";
+    stack_frame_info          : ref   | i32  | jobject      | "Ljava/lang/StackFrameInfo;";
+    stack_trace_element       : ref   | i32  | jobject      | "Ljava/lang/StackTraceElement;";
     thread                    : ref   | i32  | jobject      | "Ljava/lang/Thread;";
+    continuation              : ref   | i32  | jobject      | "Ljdk/internal/vm/Continuation;";
+    continuation_scope        : ref   | i32  | jobject      | "Ljdk/internal/vm/ContinuationScope;";
     reference                 : ref   | i32  | jobject      | "Ljava/lang/ref/Reference;";
     throwable                 : ref   | i32  | jobject      | "Ljava/lang/Throwable;";
     method_handle             : ref   | i32  | jobject      | "Ljava/lang/invoke/MethodHandle;";
@@ -409,6 +413,14 @@ builtin_natives! {
     "java/lang/Shutdown": static fn halt0(status: int) -> void => sn::shutdown::halt0; // fixme: by doing this we skip destructors and other shutdown hooks, later it might be an issue
 
     "java/lang/StackTraceElement": static fn initStackTraceElements(elements: stack_trace_element_array, x: object, depth: int) -> void => sn::stack_trace_element::init_stack_trace_elements;
+    "java/lang/StackTraceElement": static fn initStackTraceElement(element: stack_trace_element, stack_frame_info: stack_frame_info) -> void => sn::stack_trace_element::init_stack_trace_element;
+
+    "java/lang/StackFrameInfo": instance fn expandStackFrameInfo() -> void => sn::stack_walker::expand_stack_frame_info;
+
+    "java/lang/StackStreamFactory": static fn checkStackWalkModes() -> boolean => sn::stack_walker::check_stack_walk_modes;
+    "java/lang/StackStreamFactory$AbstractStackWalker": instance fn callStackWalk(mode: int, skip_frames: int, scope: continuation_scope, continuation: continuation, buffer_size: int, start_index: int, frames: object_array) -> object => sn::stack_walker::call_stack_walk;
+    "java/lang/StackStreamFactory$AbstractStackWalker": instance fn fetchStackFrames(mode: int, anchor: long, last_batch_frame_count: int, buffer_size: int, start_index: int, frames: object_array) -> int => sn::stack_walker::fetch_stack_frames;
+    "java/lang/StackStreamFactory$AbstractStackWalker": instance fn setContinuation(anchor: long, frames: object_array, continuation: continuation) -> void => sn::stack_walker::set_continuation;
 
     "java/lang/String": instance fn intern() -> string => sn::string::intern;
 
