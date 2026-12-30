@@ -57,7 +57,7 @@ the table. Nothing is hashed and nothing is locked on the way from a reference t
 
 | | Who, and when | How |
 |---|---|---|
-| finding an object | any thread, at any time | two loads: the chunk, then the slot. The code of the just-in-time compiler makes the same two by itself for a field ([jit.md](jit.md) §4.6). |
+| finding an object | any thread, at any time | two loads: the chunk, then the slot. The code of the just-in-time compiler makes the same two by itself for a field and for an element of an array ([jit.md](jit.md) §4.6). |
 | putting one in | any thread, at any time | a number that is spare, or a new one; then one store |
 | taking the dead off | the collector, with the world stopped | each slot the marks do not vouch for is emptied, and its object freed |
 

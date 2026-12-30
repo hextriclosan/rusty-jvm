@@ -359,12 +359,12 @@ as the interpreter does it. For a null reference, and for any other that the hea
 for, the code leaves, as for a check that fails. A field that is not found when the method
 is compiled goes by the handler.
 
-The array loads, the array stores but `aastore`, and `arraylength` call a function of the
-VM with the place of their operands, which does what the handler does:
-`runtime::get_element`, `runtime::put_element` and `runtime::array_length`. These functions
-have the null check and the check of the index, and the code leaves where one fails, so that
-the interpreter throws the exception with its message. `aastore` stays with the handler,
-which asks whether what it stores fits the array.
+The array loads, the array stores but `aastore`, and `arraylength` go the same way to the
+array, and read or write the element where it is. The code has the null check and the check
+of the index, and asks the array whether its elements are of the size that the instruction
+takes, and for an element of two bytes of its sign. It leaves where one of these fails, so
+that the interpreter does the instruction, and throws the exception with its message.
+`aastore` stays with the handler, which asks whether what it stores fits the array.
 
 `new` of a class that is initialized calls `runtime::new_instance` with the layout that the
 interpreter keeps for the class. The function writes to the frame where the method is, as

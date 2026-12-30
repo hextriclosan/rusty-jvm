@@ -12,8 +12,10 @@ use crate::vm::execution_engine::engine::{CallOfCode, Run};
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::{Element, JavaInstance, KIND_OF_AN_INSTANCE};
-use crate::vm::heap::layout::{Kind, Layout};
+use crate::vm::heap::java_instance::{
+    Array, ArrayType, JavaInstance, KIND_OF_AN_ARRAY, KIND_OF_AN_INSTANCE,
+};
+use crate::vm::heap::layout::Layout;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
@@ -723,10 +725,10 @@ pub(super) extern "C" fn drem(a: f64, b: f64) -> f64 {
     a % b
 }
 
-/// What compiled code goes by from a reference to a word of an instance, which it reads and
-/// writes where it is ([`way_to_an_instance`]).
+/// What compiled code goes by from a reference to a word of an instance or to an element of
+/// an array, which it reads and writes where it is ([`way_to_an_object`]).
 #[derive(Clone, Copy, Debug)]
-pub(super) struct WayToAnInstance {
+pub(super) struct WayToAnObject {
     /// Where the chunks of the table of the objects are: one pointer for each, to the first
     /// slot of the chunk, null for a chunk that is not made. They stay there for as long as
     /// the VM runs.
@@ -734,27 +736,44 @@ pub(super) struct WayToAnInstance {
     /// How many of the bits of a reference number its slot in its chunk. A slot is one
     /// pointer, to the object, or null.
     pub(super) bits_of_a_slot: u32,
-    /// Where what describes an object has its kind, a byte, and the kind of an instance.
+    /// Where what describes an object has its kind, a byte, and the kinds there are. What
+    /// describes an object is the first thing in it, a pointer.
     pub(super) kind_at: i32,
     pub(super) kind_of_an_instance: u8,
+    pub(super) kind_of_an_array: u8,
     /// Where what describes an instance has the number of its words.
     pub(super) number_of_words_at: i32,
-    /// Where an instance has its words, from where it starts. What describes it is the
-    /// first thing in it, a pointer.
+    /// Where an instance has its words, from where it starts.
     pub(super) words_at: i32,
+    /// Where what describes an array has the number of bytes of an element, and whether an
+    /// element of two bytes has no sign: a byte, one or zero.
+    pub(super) element_bytes_at: i32,
+    pub(super) unsigned_at: i32,
+    /// Where an array has the number of bytes that all its elements take, and where its
+    /// elements start, from where it starts.
+    pub(super) bytes_at: i32,
+    pub(super) elements_at: i32,
 }
 
-/// The way from a reference to a word of an instance, for compiled code: as
-/// `Heap::get_object_field_word` goes it.
-pub(super) fn way_to_an_instance() -> WayToAnInstance {
+// what describes an object has its kind in one place, whichever of the two it describes
+const _: () = assert!(Layout::KIND_AT == ArrayType::KIND_AT);
+
+/// The way from a reference to a word of an instance and to an element of an array, for
+/// compiled code: as `Heap::get_object_field_word` and `Heap::get_array_element` go it.
+pub(super) fn way_to_an_object() -> WayToAnObject {
     let (chunks, bits_of_a_slot) = HEAP.chunks_for_compiled_code();
-    WayToAnInstance {
+    WayToAnObject {
         chunks: chunks as usize,
         bits_of_a_slot,
         kind_at: Layout::KIND_AT as i32,
         kind_of_an_instance: KIND_OF_AN_INSTANCE,
+        kind_of_an_array: KIND_OF_AN_ARRAY,
         number_of_words_at: Layout::WORDS_AT as i32,
         words_at: JavaInstance::WORDS_AT as i32,
+        element_bytes_at: ArrayType::ELEMENT_BYTES_AT as i32,
+        unsigned_at: ArrayType::UNSIGNED_AT as i32,
+        bytes_at: Array::BYTES_AT as i32,
+        elements_at: Array::ELEMENTS_AT as i32,
     }
 }
 
@@ -763,20 +782,6 @@ pub(super) fn way_to_an_instance() -> WayToAnInstance {
 pub(super) fn word_of_static(field: &FieldValue) -> usize {
     field.word_at()
 }
-
-/// What a word of the heap holds, as compiled code tells it to [`get_element`] and
-/// [`put_element`]: a number for each kind.
-pub(super) fn number_of(kind: Kind) -> u64 {
-    match kind {
-        Kind::Narrow => NARROW,
-        Kind::Reference => REFERENCE,
-        Kind::Wide => WIDE,
-    }
-}
-
-const NARROW: u64 = 0;
-const REFERENCE: u64 = 1;
-const WIDE: u64 = 2;
 
 /// The layout that the interpreter keeps for the class that the constant at `index` names, of
 /// the class that `refs` is of: what `new` makes an instance by, kept once the class is
@@ -887,117 +892,6 @@ pub(super) unsafe extern "C" fn new_instance(
             LEFT
         }
     }
-}
-
-/// The array loads for compiled code, all but none: `iaload`, `laload`, `faload`, `daload`,
-/// `aaload`, `baload`, `caload` and `saload`. `kind` says what the instruction loads
-/// ([`number_of`]): a value of one slot, a reference, or a value of two slots.
-///
-/// `below` is where the reference to the array is on the operand stack, with the index in
-/// the slot after it. The element goes where the reference was, tagged as a reference if it
-/// is one, and into the slot after it as well if it is a `long` or a `double`: the low half
-/// first, as the interpreter keeps it.
-///
-/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: the reference is null, the
-/// array has no element at the index, or the element is not of the kind that the instruction
-/// loads. Nothing is written then, and the interpreter does the instruction, and throws.
-///
-/// # Safety
-///
-/// `below` is where a slot of a frame is, with a slot after it: the frame is there for as
-/// long as the function runs, and nothing else reads or writes it.
-pub(super) unsafe extern "C" fn get_element(below: *mut Slot, kind: u64) -> i64 {
-    // SAFETY: slots of the frame, as the caller says.
-    let (reference, index) = unsafe { (below.read().value(), below.add(1).read().value()) };
-    if reference == 0 {
-        return LEFT;
-    }
-    let Ok(Some(element)) = HEAP.get_array_element(reference, index) else {
-        return LEFT;
-    };
-    let (first, second) = match (element, kind) {
-        (Element::Narrow(reference), REFERENCE) => (Slot::Ref(reference), None),
-        (Element::Narrow(value), NARROW) => (Slot::Value(value), None),
-        (Element::Wide(word), WIDE) => {
-            let high = Slot::Value((word >> 32) as u32 as i32);
-            (Slot::Value(word as u32 as i32), Some(high))
-        }
-        _ => return LEFT,
-    };
-    // SAFETY: the slot of the reference and the one of the index, as the caller says.
-    unsafe {
-        below.write(first);
-        if let Some(second) = second {
-            below.add(1).write(second);
-        }
-    }
-    GOES_ON
-}
-
-/// The array stores for compiled code, all but `aastore`, which asks whether what it stores
-/// fits the array: `iastore`, `lastore`, `fastore`, `dastore`, `bastore`, `castore` and
-/// `sastore`. `kind` says what the instruction stores ([`number_of`]): a value of one slot
-/// or of two.
-///
-/// `below` is where the reference to the array is on the operand stack: the index is in the
-/// slot after it, and the value in the one after that, and in one more if it is a `long` or
-/// a `double`. The array takes as many of the lowest bytes of the value as an element has.
-///
-/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: the reference is null, or
-/// the array has no element at the index. The interpreter does the instruction then, and
-/// throws.
-///
-/// # Safety
-///
-/// `below` is where a slot of a frame is, with two slots after it, and one more for a value
-/// of two slots: the frame is there for as long as the function runs, and nothing else reads
-/// or writes it.
-pub(super) unsafe extern "C" fn put_element(below: *mut Slot, kind: u64) -> i64 {
-    // SAFETY: slots of the frame, as the caller says.
-    let (reference, index, low) = unsafe {
-        let (reference, index) = (below.read().value(), below.add(1).read().value());
-        (reference, index, below.add(2).read().value())
-    };
-    if reference == 0 {
-        return LEFT;
-    }
-    let word = match kind {
-        WIDE => {
-            // SAFETY: a value of two slots has the second of them there, as the caller says.
-            let high = unsafe { below.add(3).read() }.value();
-            u64::from(low as u32) | u64::from(high as u32) << 32
-        }
-        _ => u64::from(low as u32),
-    };
-    match HEAP.set_array_element(reference, index, word) {
-        Ok(Some(())) => GOES_ON,
-        _ => LEFT,
-    }
-}
-
-/// `arraylength` for compiled code. `top` is where the reference to the array is, on top of
-/// the operand stack: the length of the array goes there.
-///
-/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: the reference is null, or
-/// refers to no array. Nothing is written then, and the interpreter does the instruction,
-/// and throws.
-///
-/// # Safety
-///
-/// `top` is where a slot of a frame is: the frame is there for as long as the function runs,
-/// and nothing else reads or writes it.
-pub(super) unsafe extern "C" fn array_length(top: *mut Slot) -> i64 {
-    // SAFETY: a slot of the frame, as the caller says.
-    let reference = unsafe { top.read() }.value();
-    if reference == 0 {
-        return LEFT;
-    }
-    let Ok(length) = HEAP.get_array_len(reference) else {
-        return LEFT;
-    };
-    // SAFETY: as above.
-    unsafe { top.write(Slot::Value(length)) };
-    GOES_ON
 }
 
 /// Where the flag of an overfull heap is, which compiled code reads where it polls: a byte
