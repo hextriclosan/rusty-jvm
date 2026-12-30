@@ -208,6 +208,7 @@ impl Generator {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    use std::sync::Barrier;
 
     #[test]
     fn should_generate_a_function_that_runs_and_is_right() {
@@ -283,24 +284,27 @@ mod tests {
         let generator = Generator::for_this_machine().unwrap();
         let first = generator.sum().unwrap();
         let done = AtomicBool::new(false);
+        // of the three threads that run code and the two that generate it
+        let running = Barrier::new(5);
 
         std::thread::scope(|scope| {
             // three threads run what was generated before, for as long as two generate more
             let runners: Vec<_> = (0..3)
                 .map(|_| {
                     scope.spawn(|| {
-                        let mut calls = 0u64;
+                        running.wait();
+                        let mut calls = 0;
                         while !done.load(Ordering::Relaxed) {
-                            assert_eq!(first(calls as i64, 5), calls as i64 + 5);
+                            assert_eq!(first(calls, 5), calls + 5);
                             calls += 1;
                         }
-                        calls
                     })
                 })
                 .collect();
             let generators: Vec<_> = (0..2)
                 .map(|_| {
                     scope.spawn(|| {
+                        running.wait();
                         for round in 0..100 {
                             let sum = generator.sum().unwrap();
                             assert_eq!(sum(round, round), 2 * round);
@@ -313,7 +317,7 @@ mod tests {
             }
             done.store(true, Ordering::Relaxed);
             for thread in runners {
-                assert!(thread.join().unwrap() > 0);
+                thread.join().unwrap();
             }
         });
         // what was generated first runs after all of that
