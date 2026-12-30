@@ -375,7 +375,7 @@ builtin_natives! {
     "java/lang/Class": instance fn getGenericSignature0() -> string => sn::class::get_generic_signature0;
     "java/lang/Class": instance fn getSimpleBinaryName0() -> string => sn::class::get_simple_binary_name0;
     "java/lang/Class": instance fn isAssignableFrom(clazz: class) -> boolean => sn::class::is_assignable_from;
-    "java/lang/Class": instance fn isHidden() -> boolean => sn::class::is_hidden;  // we are treating all classes as non-hidden since we don't have a way to mark them as hidden (yet)
+    "java/lang/Class": instance fn isHidden() -> boolean => sn::class::is_hidden;
     "java/lang/Class": instance fn isInstance(obj: object) -> boolean => sn::class::class_is_instance;
     "java/lang/Class": instance fn getConstantPool() -> constant_pool => sn::class::get_constant_pool;
     "java/lang/Class": instance fn getClassAccessFlagsRaw0() -> int => sn::reflecton::get_class_access_flags; // JDK 25

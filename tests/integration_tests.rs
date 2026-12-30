@@ -3433,6 +3433,17 @@ fn should_give_the_nest_of_a_class() {
 }
 
 #[test]
+fn should_define_hidden_classes() {
+    // Classes defined at run time: the names of a hidden class and of its arrays, its class
+    // data, its nest and its initialization, and a class of Lookup.defineClass
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.hiddenclass.HiddenClassExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_throw_what_a_class_loader_threw() {
     // `Class.forName` of a class and of arrays of it with a class loader that throws: the caller
     // gets the exception of the loader, the very same. If the loader returns null or a class of

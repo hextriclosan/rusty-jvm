@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Class.isHidden` is true for a hidden class, `MethodHandles.classData` gives its data, and `Lookup.defineHiddenClass` initializes it if the program asks for that. A class of `Lookup.defineClass` keeps its name, where it got the name of a hidden class, and a second one of that name is a `LinkageError`
 * An instruction loads a dynamic constant: a constant that a bootstrap method computes at its first load, of a primitive type or an object. The VM ended with an error there, also for a `switch` that has a constant of an enum beside its patterns. An `invokedynamic` takes a `long`, a `double` and a dynamic constant as a static argument
 * `Class.getNestMembers` gives the members of a nest, for which the VM had no native. The host of a nest comes from the class file, where the VM took it from the name of the class, and a hidden class is in the nest of the class that defined it if the program asks for it
 * `Class.forName` calls the `loadClass` of the class of the loader, where it called that of `java.lang.ClassLoader` always, and throws what the loader threw, where it threw a new `ClassNotFoundException`

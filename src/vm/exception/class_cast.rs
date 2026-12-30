@@ -57,6 +57,14 @@ fn class_cast_description(from: &str, from_name: &str, to: &str, to_name: &str) 
     })
 }
 
+/// The class loader of the class `class_name`, such as `'app'`, and where the class is, such as
+/// `unnamed module of loader 'app'`: what a message of the reference JVM says of a class.
+pub(crate) fn describe_location(class_name: &str) -> Result<(String, String)> {
+    let location = ClassLocation::of(class_name)?;
+    let description = location.describe();
+    Ok((location.loader_name, description))
+}
+
 /// The module and class loader of a class. An array has those of its innermost element type,
 /// and primitives are in `java.base` with the bootstrap loader.
 struct ClassLocation {

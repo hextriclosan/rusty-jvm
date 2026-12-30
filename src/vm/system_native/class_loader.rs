@@ -1,5 +1,7 @@
 use crate::vm::assertions::{java_assertions, AssertionOption};
 use crate::vm::error::Result;
+use crate::vm::exception::class_cast::describe_location;
+use crate::vm::exception::pending_helpers::set_pending_exception_with_message;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
@@ -86,6 +88,13 @@ fn to_java_arrays(options: &[AssertionOption]) -> Result<(i32, i32)> {
 /// The class is defined next to the class `lookup_ref` mirrors: in its package, and so in its
 /// module, which the new class is given. With the flags for it, the class is a hidden one, and
 /// in the nest of that class.
+///
+/// A hidden class has a name that no other class can have, `Main/0x…`. A class that is not
+/// hidden keeps its name (`Lookup.defineClass`), and a second one of that name is refused with
+/// a `LinkageError`.
+///
+/// `class_data_ref` is what the class finds by `MethodHandles.classData`. The class has it
+/// before its initializer runs, which this function calls if `initialize` asks for it.
 pub(crate) fn define_class0(
     class_loader_ref: i32,
     lookup_ref: i32,
@@ -94,15 +103,18 @@ pub(crate) fn define_class0(
     off: i32,
     len: i32,
     _protection_domain_ref: i32,
-    _initialize: bool,
+    initialize: bool,
     flags: i32,
-    _class_data_ref: i32,
+    class_data_ref: i32,
 ) -> Result<i32> {
-    let name = format!(
-        "{}{SYNTH_CLASS_DELIM}0x{:016X}",
-        get_utf8_string_by_ref(name_ref)?,
-        increment_counter()
-    );
+    let hidden = flags & HIDDEN_CLASS != 0;
+    let mut name = get_utf8_string_by_ref(name_ref)?;
+    if hidden {
+        name = format!("{name}{SYNTH_CLASS_DELIM}0x{:016x}", increment_counter());
+    } else if CLASSES.is_loaded(&name) {
+        set_pending_duplicate_class_error(&name)?;
+        return Ok(0);
+    }
     let buf = HEAP.get_entire_array(buf_ref)?;
 
     let vec = buf.get_entire_value();
@@ -113,7 +125,6 @@ pub(crate) fn define_class0(
         .map(|v| v[0] as u8)
         .collect();
 
-    let hidden = flags & HIDDEN_CLASS != 0;
     let nest_host = match flags & NESTMATE_CLASS {
         0 => None,
         _ => Some(klass(lookup_ref)?.nest_host()?.to_string()),
@@ -129,6 +140,17 @@ pub(crate) fn define_class0(
     };
     if module_ref != 0 {
         HEAP.set_object_field_value(class_ref, "java/lang/Class", "module", vec![module_ref])?;
+    }
+    if class_data_ref != 0 {
+        HEAP.set_object_field_value(
+            class_ref,
+            "java/lang/Class",
+            "classData",
+            vec![class_data_ref],
+        )?;
+    }
+    if initialize {
+        StaticInit::initialize(&internal_name)?;
     }
     Ok(class_ref)
 }
@@ -241,6 +263,20 @@ fn loaded_class(internal_name: &str) -> Result<i32> {
         return Ok(0);
     }
     clazz_ref(internal_name)
+}
+
+/// Sets the pending `LinkageError` for a class of the internal name `name` that is there
+/// already, in the words of the reference JVM.
+fn set_pending_duplicate_class_error(name: &str) -> Result<()> {
+    let external_name = name.replace('/', ".");
+    let (loader, location) = describe_location(name)?;
+    set_pending_exception_with_message(
+        "java/lang/LinkageError",
+        &format!(
+            "loader {loader} attempted duplicate class definition for {external_name}. \
+             ({external_name} is in {location})"
+        ),
+    )
 }
 
 fn increment_counter() -> u32 {

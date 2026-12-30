@@ -102,7 +102,7 @@ impl LoadedClasses {
         // Two threads that find no class of this name each make one here. The first of them to
         // get to `define` has its class put in the table, and both go on with that one.
         let klass = if fully_qualified_class_name.starts_with('[') {
-            Self::generate_synthetic_array_class(fully_qualified_class_name)
+            self.make_array_class(fully_qualified_class_name)
         } else {
             with_method_area(|a| a.load_class_file(fully_qualified_class_name))?
         };
@@ -254,7 +254,7 @@ impl LoadedClasses {
                         Ok((id, key.to_string(), Arc::clone(&klass)))
                     } else {
                         // create sub-array class
-                        let sub_array_klass = Self::generate_synthetic_array_class(name);
+                        let sub_array_klass = self.make_array_class(name);
 
                         self.perform_insertion(
                             &sub_array_klass,
@@ -441,8 +441,24 @@ impl LoadedClasses {
         }
     }
 
-    fn generate_synthetic_array_class(array_class_name_internal: &str) -> Arc<JavaClass> {
-        let array_class_name_external = array_class_name_internal.replace('/', ".");
+    /// Makes the class of arrays of the internal name `name`.
+    fn make_array_class(&self, name: &str) -> Arc<JavaClass> {
+        let element = undecorate(name.trim_start_matches('['));
+        // The last slash in the name of a hidden class, `pkg.Main/0x…`, stays one. No name
+        // loads such a class, so it is in the table before there is an array of it.
+        let external_name = match self.get_full_impl(element) {
+            Some((_, _, klass)) if klass.is_hidden() => {
+                name.replace(element, klass.external_name())
+            }
+            _ => name.replace('/', "."),
+        };
+        Self::generate_synthetic_array_class(name, external_name)
+    }
+
+    fn generate_synthetic_array_class(
+        array_class_name_internal: &str,
+        array_class_name_external: String,
+    ) -> Arc<JavaClass> {
         Arc::new(JavaClass::synthetic(
             array_class_name_internal.to_string(),
             array_class_name_external,
@@ -464,7 +480,7 @@ mod tests {
 
     /// A class of the name `name` that no other is the same `JavaClass` as.
     fn class_of_its_own(name: &str) -> Arc<JavaClass> {
-        LoadedClasses::generate_synthetic_array_class(name)
+        LoadedClasses::generate_synthetic_array_class(name, name.replace('/', "."))
     }
 
     #[test]
@@ -652,5 +668,27 @@ mod tests {
             .unwrap();
         assert!(Arc::ptr_eq(&defined, &again));
         assert!(Arc::ptr_eq(&table.get_by_id(klass_id).unwrap(), &again));
+    }
+    #[test]
+    fn should_keep_the_slash_in_the_name_of_an_array_of_a_hidden_class() {
+        let table = LoadedClasses::default();
+        let hidden = Arc::new(JavaClass::synthetic(
+            "samples/Main/0x01".to_string(),
+            "samples.Main/0x01".to_string(),
+            None,
+            IndexSet::new(),
+        ));
+        hidden.mark_hidden();
+        table.define(&hidden, |_klass_id| Ok(())).unwrap();
+
+        let array = table.make_array_class("[[Lsamples/Main/0x01;");
+        assert_eq!(array.this_class_name(), "[[Lsamples/Main/0x01;");
+        assert_eq!(array.external_name(), "[[Lsamples.Main/0x01;");
+        assert!(!array.is_hidden());
+        assert_eq!(
+            table.make_array_class("[Lsamples/Other;").external_name(),
+            "[Lsamples.Other;"
+        );
+        assert_eq!(table.make_array_class("[[I").external_name(), "[[I");
     }
 }
