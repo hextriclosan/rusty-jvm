@@ -16,6 +16,15 @@ exclude = [".*", "tests/**", "utils/**", "Cross.toml", "renovate.json", "rustfmt
 [workspace]
 members = ["jclassfile", "jclassmodel", "jdescriptor", "jimage-rs", "jniname", "tests/jni_test_lib"]
 
+# A release build makes each crate as one unit of generated code. The interpreter loop is one
+# function, and its handlers are in many files: with the sixteen units of the default, a
+# small function of another unit is a call where it could be a part of the loop, and which
+# functions are in which unit changes with code that the loop does not run. As one unit the
+# interpreter takes 3% to 9% fewer machine instructions for the same work
+# (`docs/design-decisions.md` §8).
+[profile.release]
+codegen-units = 1
+
 [dependencies]
 clap = "4.6.1"
 getset = "0.1.6"

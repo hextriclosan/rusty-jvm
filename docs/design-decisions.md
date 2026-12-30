@@ -201,6 +201,31 @@ roots (so no thread ever touches another's live stack). A thread blocked in a na
 it declares itself *safe* before it blocks instead, with its roots on file, and is not waited
 for. Full details are in [threading.md](threading.md).
 
+---
+
+## 8. A release build is one unit of generated code
+
+**Decision:** The release profile of `Cargo.toml` has `codegen-units = 1`. It has no
+link-time optimization.
+
+**Reasoning:**
+By default a release build splits a crate into sixteen units, and compiles them at the same
+time. A function is made a part of the function that calls it only inside its unit, unless it
+is marked `#[inline]`. The interpreter loop is one function (`Engine::interpret`), and what it
+calls is in many files: the handlers, the frame, the heap. With sixteen units a small
+function of another unit stays a call. Which functions share a unit is the build's choice,
+and it changes when code is added anywhere in the crate: the same loop then takes a few
+machine instructions more or fewer for each bytecode, with no change of its own.
+
+| What one unit gives | |
+|---|---|
+| the interpreter | 3% to 9% fewer machine instructions for the same work |
+| a change of other code | no longer moves a function that the loop calls into another unit |
+| the build | the crate is compiled by one thread: a release build takes longer |
+
+Link-time optimization on top of it makes a part of the loop what is in another crate. It was
+measured: it gives under 1% more, and is not turned on.
+
 [jvms-2.6.2]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-2.html#jvms-2.6.2
 [jvms-4]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html
 [jvms-5.4.5]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.5
