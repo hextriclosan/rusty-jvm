@@ -13,6 +13,7 @@ use crate::vm::system_native::method_handle_natives::method_type::MethodType;
 use crate::vm::system_native::method_handle_natives::resolved_method_name::ResolvedMethodName;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::*;
+use crate::vm::system_native::string::get_utf8_string_by_ref;
 use jclassmodel::modifiers::MethodModifier;
 use jdescriptor::TypeDescriptor;
 use std::sync::Arc;
@@ -189,10 +190,7 @@ pub(crate) fn member_name_init(member_name_ref: i32, obj_ref: i32) -> Result<()>
                 MN_IS_CONSTRUCTOR,
             )?;
         }
-        "java/lang/reflect/Field" => {
-            // fill in vmtarget, vmindex while we have Field ref in hand:
-            todo!("Implement from Field initialization logic")
-        }
+        "java/lang/reflect/Field" => init_from_field(member_name_ref, obj_ref)?,
         _ => {
             return Err(Error::new_execution(&format!(
                 "method_handle_natives_init_wrp: Unsupported object type: {obj_name}"
@@ -217,6 +215,53 @@ fn kind_of_a_method(flags: MethodModifier, of_an_interface: bool) -> ReferenceKi
     } else {
         REF_invokeVirtual
     }
+}
+
+/// Makes `member_name_ref` the member name of the field that `field_ref` reflects, as
+/// HotSpot's `init_field_MemberName` does: the class that declares the field, and the flags
+/// of the field with the kind of a read of it, `getstatic` for a static field and
+/// `getfield` for any other. The JDK fills in the name and the type itself, and makes the
+/// kind that of a write where it wants a setter.
+fn init_from_field(member_name_ref: i32, field_ref: i32) -> Result<()> {
+    const FIELD: &str = "java/lang/reflect/Field";
+    const STATIC: i32 = 0x0008;
+
+    let clazz_ref = HEAP.get_object_field_value(field_ref, FIELD, "clazz")?[0];
+    let name_ref = HEAP.get_object_field_value(field_ref, FIELD, "name")?[0];
+    let modifiers = HEAP.get_object_field_value(field_ref, FIELD, "modifiers")?[0];
+    let field_name = get_utf8_string_by_ref(name_ref)?;
+    // what the class has of the field, with the flags that the VM adds to those it is
+    // declared with
+    let declared = klass(clazz_ref)?
+        .field_info(&field_name)
+        .map_or(modifiers & 0xffff, |field_info| field_info.flags() as i32);
+    let flags = flags_of_a_field(declared, modifiers & STATIC != 0);
+
+    HEAP.set_object_field_value(
+        member_name_ref,
+        "java/lang/invoke/MemberName",
+        "clazz",
+        vec![clazz_ref],
+    )?;
+    HEAP.set_object_field_value(
+        member_name_ref,
+        "java/lang/invoke/MemberName",
+        "flags",
+        vec![flags],
+    )
+}
+
+/// The flags of the member name of a field with the flags `declared`, which is a static one
+/// if `is_static` is set: that it is a field, and the kind of a read of it.
+fn flags_of_a_field(declared: i32, is_static: bool) -> i32 {
+    // MethodHandleNatives.Constants
+    const MN_IS_FIELD: i32 = 0x00040000;
+
+    let kind = match is_static {
+        true => REF_getStatic,
+        false => REF_getField,
+    };
+    set_reference_kind(declared | MN_IS_FIELD, kind)
 }
 
 fn init_from_method_or_constructor(
@@ -262,6 +307,22 @@ fn init_from_method_or_constructor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_tell_a_field_and_the_kind_of_a_read_of_it_by_the_flags() {
+        const PRIVATE_FINAL: i32 = 0x0002 | 0x0010;
+        const KIND_SHIFT: u32 = 24;
+        let of_an_object = flags_of_a_field(PRIVATE_FINAL, false);
+        // what it is declared with stays, and it is a field
+        assert_eq!(of_an_object & 0xffff, PRIVATE_FINAL);
+        assert_eq!(of_an_object & 0x0004_0000, 0x0004_0000);
+        // no method, and no constructor
+        assert_eq!(of_an_object & 0x0003_0000, 0);
+        assert_eq!((of_an_object as u32) >> KIND_SHIFT, REF_getField as u32);
+        let of_a_class = flags_of_a_field(0x0008, true);
+        assert_eq!((of_a_class as u32) >> KIND_SHIFT, REF_getStatic as u32);
+        assert_eq!(of_a_class & 0xffff, 0x0008);
+    }
 
     #[test]
     fn should_call_a_static_method_as_it_is() {

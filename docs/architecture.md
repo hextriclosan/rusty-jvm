@@ -861,7 +861,10 @@ flowchart TD
 ```
 
 A handle made of a `Method` (`MethodHandles.Lookup.unreflect`) is of a member that the VM
-gives its kind by the same rule: static, as it is, of an interface, or virtual.
+gives its kind by the same rule: static, as it is, of an interface, or virtual. A handle made
+of a `Field` (`unreflectGetter`, `unreflectSetter`, `unreflectVarHandle`) is of a member
+with the class that declares the field, the flags of the field, and the kind of a read of
+it, `getstatic` or `getfield`: the JDK makes that the kind of a write for a setter.
 
 #### What the native does
 

@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Lookup.unreflectGetter`, `unreflectSetter` and `unreflectVarHandle` make a handle of a reflected field. The VM ended with a panic there.
 * `InetAddress.getLocalHost`, `InetAddress.getByName` and `getAllByName` find a host by its name: the VM asks the system for the name of this host and for the addresses of a host. It had no natives for that.
 * `java.lang.StackWalker` walks the stack: `walk` gives the frames of the thread with their classes, methods, descriptors and lines, and `getCallerClass` the class of the caller. The VM had no natives for it.
 * `System.getenv` gives the environment of the process: one variable by its name, and all of them as a map. The VM had no native for it.
