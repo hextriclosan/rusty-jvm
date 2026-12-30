@@ -2433,6 +2433,31 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 }
 
 #[test]
+fn should_make_handles_of_a_reflected_field() {
+    // `Lookup.unreflectGetter`, `unreflectSetter` and `unreflectVarHandle`: a method handle or a
+    // var handle that is made of a `java.lang.reflect.Field`. A getter and a setter of a field
+    // of an object, of a static field, of a private field that holds a reference and of a
+    // field of another class; what such a handle tells of itself; a setter of a final field,
+    // which is refused; and a var handle of a field. The output is that of the reference JVM.
+    assert_success(
+        "samples.methodhandles.unreflect.UnreflectedFieldsExample",
+        "of an object: 42 42 (UnreflectedFieldsExample)long (UnreflectedFieldsExample,long)void\n\
+        static: 15 15 ()int (int)void\n\
+        private: first second (UnreflectedFieldsExample)Object\n\
+        of another class: 30\n\
+        info: getField UnreflectedFieldsExample.amount ()long\n\
+        info: putField UnreflectedFieldsExample.amount (long)void\n\
+        info: getStatic UnreflectedFieldsExample.counter ()int\n\
+        info: putStatic UnreflectedFieldsExample.counter (int)void\n\
+        final: fixed\n\
+        no setter: java.lang.IllegalAccessException\n\
+        no setter: java.lang.IllegalAccessException\n\
+        var handle: 42 50 long [class samples.methodhandles.unreflect.UnreflectedFieldsExample]\n\
+        static var handle: 100 100\n",
+    );
+}
+
+#[test]
 fn should_walk_the_stack_with_a_stack_walker() {
     // `java.lang.StackWalker`: the class of the caller of a method, from a class, an object,
     // another class and a lambda; the frames of a chain of calls with their classes, methods,
