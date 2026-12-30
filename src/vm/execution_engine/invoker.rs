@@ -46,145 +46,172 @@ pub(crate) fn invoke(
     class_name: &str,
 ) -> Result<()> {
     if java_method.is_native() {
-        let is_polymorphic = java_method.is_polymorphic_signature();
-        let is_static = java_method.is_static();
+        return invoke_native_method(
+            stack_frames,
+            full_signature,
+            signature_origin,
+            method_args,
+            java_method,
+            class_name,
+        );
+    }
+    let method = java_method.frame_method_of_code()?;
 
-        // The name and the descriptor the call was written with are for a polymorphic method
-        // alone: any other is called as what it is.
-        let (method_name, call_site) = if is_polymorphic {
-            let (method_name, _) = full_signature.split_once(':').ok_or_else(|| {
-                Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
-            })?;
+    // Arguments were popped off the caller's operand stack as raw chunks, losing their tags on
+    // the way. The method's cached mask restores them, exactly as it does for the native frame
+    // above, as they are written into the locals.
+    let ref_chunks = java_method.arg_ref_chunks()?;
+    if ref_chunks.len() != method_args.len() {
+        return Err(Error::new_execution(&format!(
+            "invoking {class_name}.{full_signature}: descriptor describes {} chunks but {} \
+             were supplied",
+            ref_chunks.len(),
+            method_args.len()
+        )));
+    }
+    let frame = stack_frames.new_frame_of(method, method_args, ref_chunks)?;
+    enter_method_monitor(frame, java_method)
+}
 
-            // Only a call-site descriptor describes a polymorphic call's real types; a resolved
-            // method's own is the placeholder. Nothing distinguishes them by inspection, so
-            // provenance has to be carried here rather than guessed at.
-            match signature_origin {
-                SignatureOrigin::CallSite(called) => (method_name, Some(called)),
-                SignatureOrigin::ResolvedMethod => (method_name, None),
-            }
-        } else {
-            ("", None)
-        };
+/// [`invoke`] for a native method: the call of its function, or of the intrinsic that a method
+/// of a polymorphic signature is, and what it returns onto the operand stack of the caller.
+///
+/// It is a function of its own, and no part of [`invoke`]. A call of a native method takes
+/// thousands of machine instructions, and one call more is nothing to it. As a part of
+/// `invoke`, it had that function save registers and take room on the machine stack for it
+/// at each call of a method with a frame, which takes a few hundred.
+#[inline(never)]
+fn invoke_native_method(
+    stack_frames: &mut StackFrames,
+    full_signature: &str,
+    signature_origin: SignatureOrigin<'_>,
+    method_args: &[i32],
+    java_method: &JavaMethod,
+    class_name: &str,
+) -> Result<()> {
+    let is_polymorphic = java_method.is_polymorphic_signature();
+    let is_static = java_method.is_static();
 
-        let result = if is_polymorphic {
-            // Polymorphic intrinsics (MethodHandle/VarHandle) manipulate the caller's top frame
-            // directly, so they must remain on top of the current segment (no synthetic native
-            // frame is pushed) and are dispatched by their normalized `class:method` key rather
-            // than through the libffi-backed built-in native table.
-            //
-            // That rules out the synthetic frame an ordinary native gets, and leaves the arguments
-            // — the receiving `MethodHandle`/`VarHandle` among them — in no frame at all: the
-            // caller popped them, and the target's frame does not exist yet. The gap is not
-            // instantaneous, since a direct handle runs class initialization and a bound handle
-            // re-enters Java before installing that frame. A temporary root scope covers it without
-            // disturbing which frame the wrappers see as the top one.
-            let args = polymorphic_arg_slots(
-                call_site.map(MethodRef::argument_references),
-                !is_static,
-                java_method.arg_ref_chunks()?,
-                method_args,
-            );
-            let _temp_roots = JavaThread::hold_temp_roots(args);
+    // The name and the descriptor the call was written with are for a polymorphic method
+    // alone: any other is called as what it is.
+    let (method_name, call_site) = if is_polymorphic {
+        let (method_name, _) = full_signature.split_once(':').ok_or_else(|| {
+            Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
+        })?;
 
-            trace!("<Calling polymorphic native method> -> {class_name}:{method_name} ({method_args:?})");
-            invoke_polymorphic(class_name, method_name, call_site, method_args).map(Chunks::Handed)
-        } else {
-            trace!("<Calling native method> -> {class_name}:{full_signature} ({method_args:?})");
-
-            // Push a synthetic frame so the native method shows up on the thread's stack chain while
-            // it runs (e.g. as `(Native Method)` in a stack trace captured from a Java callback it
-            // makes), carrying the arguments so its references stay reachable.
-            //
-            // Nothing else holds them: they were popped off the caller's operand stack before
-            // dispatch and exist otherwise only in a Rust slice. Resolving the native's symbol
-            // re-enters Java on its own, so there is a real window in which a receiver or reference
-            // argument would sit in no frame at all.
-            let ref_chunks = java_method.arg_ref_chunks()?;
-            if ref_chunks.len() != method_args.len() {
-                return Err(Error::new_execution(&format!(
-                    "invoking native {class_name}.{full_signature}: argument mismatch: \
-                     descriptor describes {} chunks but {} were supplied",
-                    ref_chunks.len(),
-                    method_args.len()
-                )));
-            }
-            let frame = stack_frames.new_native_frame_of(
-                java_method.frame_method(),
-                method_args,
-                ref_chunks,
-            )?;
-            enter_method_monitor(frame, java_method)?;
-            // The method is called as what it is, which is what was kept of it the first time:
-            // the function of the class that declares it, whatever class the call names.
-            let result = invoke_native(java_method, method_args);
-            // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
-            // it, so pending-exception dispatch below is unaffected by the synthetic frame.
-            stack_frames.propagate_exception();
-            result.map(|returned| {
-                let (chunks, taken) = returned.chunks();
-                Chunks::Returned(chunks, taken)
-            })
-        };
-        let result = result?;
-
-        // JNI spec: if the native method set a pending exception, immediately throw it in Java.
-        if let Some(throwable_ref) = JavaThread::take_pending_exception() {
-            let handler_pc = throw_exception_with_ref(throwable_ref, stack_frames)?;
-            trace!("<JNI pending exception thrown> -> throwable_ref={throwable_ref}, handler_pc={handler_pc}");
-            return Ok(());
-        }
-
-        if is_polymorphic {
-            // Intrinsics that push onto the caller's frame themselves (the `MethodHandle.invoke*`
-            // wrappers) hand back no chunks, and nothing is pushed for them here. The rest return
-            // their result — `VarHandle.compareAndExchange` on a reference field returns a live
-            // object — so it is tagged from the call site's return type. Using the declared
-            // descriptor instead would be wrong in both directions: it calls every result a
-            // reference, and would truncate a `long` result to a single chunk.
-            match call_site {
-                Some(called) if !result.is_empty() => {
-                    push_typed(
-                        last_frame_mut(stack_frames)?,
-                        called.types_of_the_call()?.return_type(),
-                        &result,
-                    )?;
-                }
-                // No descriptor that describes this call, so the chunks go back exactly as the
-                // intrinsic produced them. The placeholder would claim `Object` — one chunk, a
-                // reference — and silently truncate a `long` result to half of itself.
-                _ => {
-                    for result_chunk in result.iter().rev() {
-                        last_frame_mut(stack_frames)?.push(*result_chunk)?;
-                    }
-                }
-            }
-        } else {
-            // An ordinary native's declared return type is accurate, and is what says whether the
-            // untagged chunks it handed back are a reference.
-            push_typed(
-                last_frame_mut(stack_frames)?,
-                java_method.get_method_descriptor().return_type(),
-                &result,
-            )?;
+        // Only a call-site descriptor describes a polymorphic call's real types; a resolved
+        // method's own is the placeholder. Nothing distinguishes them by inspection, so
+        // provenance has to be carried here rather than guessed at.
+        match signature_origin {
+            SignatureOrigin::CallSite(called) => (method_name, Some(called)),
+            SignatureOrigin::ResolvedMethod => (method_name, None),
         }
     } else {
-        let method = java_method.frame_method_of_code()?;
+        ("", None)
+    };
 
-        // Arguments were popped off the caller's operand stack as raw chunks, losing their tags on
-        // the way. The method's cached mask restores them, exactly as it does for the native frame
-        // above, as they are written into the locals.
+    let result = if is_polymorphic {
+        // Polymorphic intrinsics (MethodHandle/VarHandle) manipulate the caller's top frame
+        // directly, so they must remain on top of the current segment (no synthetic native
+        // frame is pushed) and are dispatched by their normalized `class:method` key rather
+        // than through the libffi-backed built-in native table.
+        //
+        // That rules out the synthetic frame an ordinary native gets, and leaves the arguments
+        // — the receiving `MethodHandle`/`VarHandle` among them — in no frame at all: the
+        // caller popped them, and the target's frame does not exist yet. The gap is not
+        // instantaneous, since a direct handle runs class initialization and a bound handle
+        // re-enters Java before installing that frame. A temporary root scope covers it without
+        // disturbing which frame the wrappers see as the top one.
+        let args = polymorphic_arg_slots(
+            call_site.map(MethodRef::argument_references),
+            !is_static,
+            java_method.arg_ref_chunks()?,
+            method_args,
+        );
+        let _temp_roots = JavaThread::hold_temp_roots(args);
+
+        trace!(
+            "<Calling polymorphic native method> -> {class_name}:{method_name} ({method_args:?})"
+        );
+        invoke_polymorphic(class_name, method_name, call_site, method_args).map(Chunks::Handed)
+    } else {
+        trace!("<Calling native method> -> {class_name}:{full_signature} ({method_args:?})");
+
+        // Push a synthetic frame so the native method shows up on the thread's stack chain while
+        // it runs (e.g. as `(Native Method)` in a stack trace captured from a Java callback it
+        // makes), carrying the arguments so its references stay reachable.
+        //
+        // Nothing else holds them: they were popped off the caller's operand stack before
+        // dispatch and exist otherwise only in a Rust slice. Resolving the native's symbol
+        // re-enters Java on its own, so there is a real window in which a receiver or reference
+        // argument would sit in no frame at all.
         let ref_chunks = java_method.arg_ref_chunks()?;
         if ref_chunks.len() != method_args.len() {
             return Err(Error::new_execution(&format!(
-                "invoking {class_name}.{full_signature}: descriptor describes {} chunks but {} \
-                 were supplied",
+                "invoking native {class_name}.{full_signature}: argument mismatch: \
+                 descriptor describes {} chunks but {} were supplied",
                 ref_chunks.len(),
                 method_args.len()
             )));
         }
-        let frame = stack_frames.new_frame_of(method, method_args, ref_chunks)?;
+        let frame = stack_frames.new_native_frame_of(
+            java_method.frame_method(),
+            method_args,
+            ref_chunks,
+        )?;
         enter_method_monitor(frame, java_method)?;
+        // The method is called as what it is, which is what was kept of it the first time:
+        // the function of the class that declares it, whatever class the call names.
+        let result = invoke_native(java_method, method_args);
+        // Plain pop (no ex_pc reset) leaves the caller frame exactly as the native call found
+        // it, so pending-exception dispatch below is unaffected by the synthetic frame.
+        stack_frames.propagate_exception();
+        result.map(|returned| {
+            let (chunks, taken) = returned.chunks();
+            Chunks::Returned(chunks, taken)
+        })
+    };
+    let result = result?;
+
+    // JNI spec: if the native method set a pending exception, immediately throw it in Java.
+    if let Some(throwable_ref) = JavaThread::take_pending_exception() {
+        let handler_pc = throw_exception_with_ref(throwable_ref, stack_frames)?;
+        trace!("<JNI pending exception thrown> -> throwable_ref={throwable_ref}, handler_pc={handler_pc}");
+        return Ok(());
+    }
+
+    if is_polymorphic {
+        // Intrinsics that push onto the caller's frame themselves (the `MethodHandle.invoke*`
+        // wrappers) hand back no chunks, and nothing is pushed for them here. The rest return
+        // their result — `VarHandle.compareAndExchange` on a reference field returns a live
+        // object — so it is tagged from the call site's return type. Using the declared
+        // descriptor instead would be wrong in both directions: it calls every result a
+        // reference, and would truncate a `long` result to a single chunk.
+        match call_site {
+            Some(called) if !result.is_empty() => {
+                push_typed(
+                    last_frame_mut(stack_frames)?,
+                    called.types_of_the_call()?.return_type(),
+                    &result,
+                )?;
+            }
+            // No descriptor that describes this call, so the chunks go back exactly as the
+            // intrinsic produced them. The placeholder would claim `Object` — one chunk, a
+            // reference — and silently truncate a `long` result to half of itself.
+            _ => {
+                for result_chunk in result.iter().rev() {
+                    last_frame_mut(stack_frames)?.push(*result_chunk)?;
+                }
+            }
+        }
+    } else {
+        // An ordinary native's declared return type is accurate, and is what says whether the
+        // untagged chunks it handed back are a reference.
+        push_typed(
+            last_frame_mut(stack_frames)?,
+            java_method.get_method_descriptor().return_type(),
+            &result,
+        )?;
     }
     Ok(())
 }
