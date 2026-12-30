@@ -349,6 +349,13 @@ constants, the loads and the stores of a local, the instructions of the operand 
 arithmetic and the conversions. It reads and writes the slots where they lie. Where an
 instruction has a check that fails, as a division by zero, the code leaves with the frame as
 it was before the instruction, and the interpreter does the instruction and throws.
+
+For `getfield` and `putfield` of a field that the interpreter has found, the code calls a
+function of the VM with the word of the field in an instance and the place of the operands
+(`runtime::get_field`, `runtime::put_field`). The function does what the handler does with
+them, and reads no instruction and looks nothing up. For a null reference the code leaves, as
+for a check that fails. A field that is not found when the method is compiled goes by the
+handler.
 Comparisons, branches and switches are machine code as well, and so are `iinc` and the forms
 of an instruction that take a local by two bytes. A branch that does not go forward polls:
 it looks at the flag that asks its thread to stop and at the flag of an overfull heap, and

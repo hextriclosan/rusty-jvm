@@ -16,7 +16,9 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::heap::layout::testing::layout;
+use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::java_class::Refs;
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod, StackFrame, StackFrames};
@@ -28,12 +30,17 @@ use std::sync::Arc;
 
 /// The constants of the methods of these tests: each call is of a method that takes
 /// nothing and returns an `int`. No test runs the call itself: it has the frames as they
-/// are when the method that was called is about to return, or to throw.
-struct EachCallGivesAnInt;
+/// are when the method that was called is about to return, or to throw. A field takes the
+/// slots that it was found to take, and one slot if nothing is found of it.
+struct EachCallGivesAnInt(Option<&'static Refs>);
 
 impl Constants for EachCallGivesAnInt {
-    fn field_slots(&self, _: u16) -> Option<usize> {
-        Some(1)
+    fn field_slots(&self, index: u16) -> Option<usize> {
+        let found = self.0.and_then(|refs| refs.fields().get(index));
+        Some(match found.map(|field| field.kind) {
+            Some(Kind::Wide) => 2,
+            _ => 1,
+        })
     }
 
     fn call_slots(&self, _: u16) -> Option<(usize, usize)> {
@@ -53,6 +60,15 @@ pub(super) const STACK: usize = 8;
 /// A method of the code `bytecode` with the handlers `handlers`, with [`LOCALS`] locals and
 /// room for [`STACK`] slots on its operand stack. It has no code yet.
 fn method_of(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
+    method_with(bytecode, handlers, None)
+}
+
+/// [`method_of`], of a class whose instructions were found to mean what `refs` has.
+fn method_with(
+    bytecode: &[u8],
+    handlers: Vec<ExceptionTableRecord>,
+    refs: Option<&'static Refs>,
+) -> &'static FrameMethod {
     FrameMethod::new(
         Arc::new("test:()V".to_string()),
         Arc::new("Test".to_string()),
@@ -62,6 +78,7 @@ fn method_of(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static F
         Arc::new(BTreeMap::new()),
         Arc::new(ExceptionTable::new(handlers)),
     )
+    .with_refs(refs)
     .kept()
 }
 
@@ -73,7 +90,13 @@ fn blocks_of(method: &FrameMethod) -> Blocks {
         .iter()
         .map(|record| record.handler_pc() as usize)
         .collect();
-    Blocks::of(method.code(), &handlers, STACK, &EachCallGivesAnInt).unwrap()
+    Blocks::of(
+        method.code(),
+        &handlers,
+        STACK,
+        &EachCallGivesAnInt(method.refs()),
+    )
+    .unwrap()
 }
 
 /// A method of the code `bytecode` with the handlers `handlers`, compiled.
@@ -81,8 +104,9 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
     let method = method_of(bytecode, handlers);
     let blocks = blocks_of(method);
     let generator = super::generator().unwrap();
+    let slots = Slots::new(LOCALS);
     let translated =
-        super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS)).unwrap();
+        super::translate::translate(generator, bytecode, &blocks, slots, None).unwrap();
     method.jit().keep(Compiled::new(translated.entry, blocks));
     method
 }
@@ -92,7 +116,7 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
 pub(super) fn made_of(bytecode: &[u8]) -> Made {
     let blocks = blocks_of(method_of(bytecode, Vec::new()));
     let generator = super::generator().unwrap();
-    super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS))
+    super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS), None)
         .unwrap()
         .made
 }
@@ -117,15 +141,22 @@ pub(super) struct BothWays {
 impl BothWays {
     /// Of the code `bytecode`.
     pub(super) fn of(bytecode: &[u8]) -> Self {
+        Self::of_a_class(bytecode, None)
+    }
+
+    /// Of the code `bytecode`, of a class whose instructions were found to mean what `refs`
+    /// has: the interpreter and the compiler both go by it.
+    pub(super) fn of_a_class(bytecode: &[u8], refs: Option<&'static Refs>) -> Self {
         let instructions = Instructions::of(bytecode).expect("the code of a test can be followed");
         let last = *instructions.starts().last().expect("a test has code");
-        let method = method_of(bytecode, Vec::new());
+        let method = method_with(bytecode, Vec::new(), refs);
         let blocks = blocks_of(method);
         let generator = super::generator().unwrap();
         let slots = Slots::new(LOCALS);
-        let translated =
-            super::translate::translate_to_call(generator, bytecode, &blocks, slots, step_up_to)
-                .unwrap();
+        let translated = super::translate::translate_to_call(
+            generator, bytecode, &blocks, slots, refs, step_up_to,
+        )
+        .unwrap();
         let made = translated.made;
         method.jit().keep(Compiled::new(translated.entry, blocks));
         Self { method, last, made }

@@ -159,6 +159,17 @@ fn every_test_is_told_when_to_compile() -> bool {
         .any(|option| option == "-Xcomp" || option.starts_with("-XX:CompileThreshold="))
 }
 
+/// Whether the options that every VM of the tests gets have every method compiled before it
+/// has run: one of the runs of the suite with the compiler on (`docs/jit.md` §11). `-Xcomp`
+/// there is stronger than the threshold of a test, and the interpreter has found nothing
+/// of a method when its code is made.
+#[cfg(feature = "jit")]
+fn every_method_is_compiled_before_it_runs() -> bool {
+    utils::extra_vm_options()
+        .iter()
+        .any(|option| option == "-Xcomp")
+}
+
 #[test]
 #[cfg(feature = "jit")]
 fn should_tell_the_machine_that_it_generates_code_for() {
@@ -885,6 +896,88 @@ fn should_hand_over_between_the_interpreter_and_compiled_code() {
     assert_eq!(written, expected);
     // `seldom`, with its 500 calls and 1,425 rounds, and `main` are not compiled
     assert_eq!(hot_methods_of(&logged, CLASS), ["hotLoop(I)J", "often(I)I"]);
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
+    // For `getfield` and `putfield` of a field that the interpreter has found, the code calls
+    // a function of the VM with the word of the field, and no handler. The fixture reads and
+    // writes a field of each type, with the least and the largest numbers, fields that a class
+    // above declares and fields of another object, and reads and writes through a reference
+    // that is null: the code leaves there, and the interpreter throws the exception with its
+    // message. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.FieldsOfAnInstanceExample";
+    const VALUES: &str = "Lsamples/jit/FieldsOfAnInstanceExample$Values;";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "round 1: true -2 b -1000 100000 1.5 10000000000 0.3333333333333333 text 1 1 -1 -5000000000 null",
+            "the ends: -128 0 -32768 -2147483648 1 -9223372036854775808 -9223372036854775808",
+            "a field of another object: 9223372035781033983",
+            "a sum of fields in a loop: 166665500",
+            "read of null: Cannot read field \"number\" because \"<parameter1>\" is null, read 999",
+            "write to null: Cannot assign field \"wide\" because \"<parameter1>\" is null, written",
+            "round 2: false -1 c -2000 200000 3.0 20000000000 0.6666666666666666 text 2 2 -2 -10000000000 null",
+            "the ends: 127 65535 32767 2147483647 2143289344 9223372036854775807 -4503599627370496",
+            "a field of another object: -9223372035781033988",
+            "a sum of fields in a loop: 166663500",
+            "read of null: Cannot read field \"number\" because \"<parameter1>\" is null, read 999",
+            "write to null: Cannot assign field \"wide\" because \"<parameter1>\" is null, written",
+        ],
+    );
+
+    // Of each method: its instructions that are machine code, its other instructions, and
+    // how many of those read or write a field, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V".to_string(), 31, 34, 1),
+        (format!("write({VALUES}I)V"), 49, 20, 12),
+        (format!("read({VALUES})Ljava/lang/String;"), 13, 17, 13),
+        (format!("writeTheEnds({VALUES}Z)V"), 33, 17, 7),
+        (format!("readNumbers({VALUES})Ljava/lang/String;"), 7, 11, 7),
+        (format!("ofTheNext({VALUES}I)J"), 18, 17, 16),
+        (format!("sum({VALUES}I)J"), 24, 7, 6),
+        (format!("readOfNull({VALUES})Ljava/lang/String;"), 3, 5, 1),
+        (format!("writeToNull({VALUES})Ljava/lang/String;"), 3, 6, 1),
+    ];
+    let made: Vec<(&str, usize, usize)> = methods
+        .iter()
+        .map(|(method, in_machine_code, others, _)| (method.as_str(), *in_machine_code, *others))
+        .collect();
+    let by_a_function = |compiled: &[(&str, Compiled)], method: &str| {
+        let (_, made) = compiled.iter().find(|(name, _)| *name == method).unwrap();
+        made.by_a_function
+    };
+
+    // With a threshold of 2 a method is compiled when it is called the second time, or in
+    // the rounds of its loop: the interpreter has found each of its fields by then, and each
+    // goes by the function. A run that has every VM compile a method before it runs has
+    // nothing to tell of that.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &made);
+    if !every_method_is_compiled_before_it_runs() {
+        for (method, _, _, fields) in &methods {
+            assert_eq!(by_a_function(&compiled, method), *fields, "{method}");
+        }
+    }
+
+    // With every method compiled before it has run, a field goes by the function only where
+    // a method that ran before has found it: the fields are kept for the class, by the
+    // constant that names each. The first two methods have none found, and go by the handler
+    // for good.
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &made);
+    for (method, _, _, fields) in &methods {
+        let found = by_a_function(&compiled, method);
+        assert!(found <= *fields, "{method}: {found}");
+    }
+    for (method, _, _, _) in &methods[..2] {
+        assert_eq!(by_a_function(&compiled, method), 0, "{method}");
+    }
+    // and `ofTheNext`, which runs after all the fields were read and written, has them all
+    assert_eq!(by_a_function(&compiled, &methods[5].0), 16);
 }
 
 #[test]
