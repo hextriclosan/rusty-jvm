@@ -428,7 +428,7 @@ builtin_natives! {
     "java/lang/Object": instance fn notifyAll() -> void => sn::object::notify_all;
     "java/lang/Object": instance fn wait0(timeout_millis: long) -> void => sn::object::wait0;
 
-    "java/lang/ProcessHandleImpl": static fn initNative() -> void => sn::process_handle::init_native;
+    "java/lang/ProcessHandleImpl": static fn initNative() -> void => sn::process_handle::init;
     "java/lang/ProcessHandleImpl": static fn getCurrentPid0() -> long => sn::process_handle::get_current_pid0;
     "java/lang/ProcessHandleImpl": static fn isAlive0(id: long) -> long => sn::process_handle::is_alive0;
     "java/lang/Runtime": instance fn gc() -> void => sn::runtime::gc;
@@ -470,6 +470,7 @@ builtin_natives! {
     "java/lang/Thread": static fn findScopedValueBindings() -> object => sn::thread::find_scoped_value_bindings;
     "java/lang/Thread": static fn holdsLock(o: object) -> boolean => sn::thread::holds_lock; // todo: implement me
     "java/lang/Thread": static fn getNextThreadIdOffset() -> long => sn::thread::get_next_threadid_offset; // todo: `NEXT_TID_OFFSET` should have volatile semantics
+    "java/lang/Thread": instance fn setNativeName(name: string) -> void => sn::thread::set_native_name;
     "java/lang/Thread": instance fn setPriority0(p: int) -> void => sn::thread::set_priority0;
     "java/lang/Thread": static fn ensureMaterializedForStackWalk(o: object) -> void => sn::thread::ensure_materialized_for_stack_walk;
     "java/lang/Thread": static fn sleepNanos0(nanos: long) -> void => sn::thread::sleep_nanos0;
@@ -732,6 +733,13 @@ builtin_natives! {
 
     "java/lang/ProcessEnvironment": static fn environ() -> byte_array_array => sn::process_environment::environ;
     "java/lang/ProcessImpl": static fn init() -> void => sn::process_environment::init_process_impl;
+    "java/lang/ProcessImpl": instance fn forkAndExec(mode: int, helper: byte_array, program: byte_array, arguments: byte_array, argument_count: int, environment: byte_array, variable_count: int, directory: byte_array, files: int_array, errors_to_output: boolean) -> int => sn::process_impl::fork_and_exec;
+    "java/lang/ProcessHandleImpl": static fn waitForProcessExit0(id: long, reap: boolean) -> int => sn::process_handle::unix::wait_for_process_exit0;
+    "java/lang/ProcessHandleImpl": static fn parent0(id: long, started: long) -> long => sn::process_handle::unix::parent0;
+    "java/lang/ProcessHandleImpl": static fn destroy0(id: long, started: long, force: boolean) -> boolean => sn::process_handle::unix::destroy0;
+    "java/lang/ProcessHandleImpl": static fn getProcessPids0(id: long, ids: long_array, parents: long_array, starts: long_array) -> int => sn::process_handle::unix::get_process_pids0;
+    "java/lang/ProcessHandleImpl$Info": static fn initIDs() -> void => sn::process_handle::init;
+    "java/lang/ProcessHandleImpl$Info": instance fn info0(id: long) -> void => sn::process_handle::unix::info0;
     }
 
     #[cfg(windows)]

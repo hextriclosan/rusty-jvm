@@ -38,6 +38,8 @@ pub(crate) mod platform_native_dispatcher;
 mod preview_features;
 pub(crate) mod process_environment;
 mod process_handle;
+#[cfg(unix)]
+mod process_impl;
 pub(crate) mod properties_provider;
 pub(crate) mod random_access_file;
 mod reference;

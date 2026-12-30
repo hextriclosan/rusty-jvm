@@ -8313,3 +8313,16 @@ fn should_tell_a_program_of_its_threads() {
         ExecutionResult::Success,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn should_start_other_programs() {
+    // `ProcessBuilder` and `ProcessHandle`: the input, the output and the exit codes of other
+    // programs, their environment, directory and files, why one does not start, how one is
+    // ended, and what the system tells of the processes
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.process.ProcessExample",
+        ExecutionResult::Success,
+    );
+}

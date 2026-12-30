@@ -1276,6 +1276,9 @@ sequenceDiagram
 - **The commands of `com.sun.management`** (`DiagnosticCommandMBean`) are not there, and no bean
   tells the time of compilation. A program sees three options of the VM (`InitialHeapSize`,
   `MaxHeapSize`, `ThreadStackSize`), and can change none.
+- **Other programs start on Linux and macOS** (`system_native/process_impl.rs`), and always by a
+  fork, whatever `jdk.lang.Process.launchMechanism` says. Windows has no natives for them, and of
+  `ProcessHandle` only what tells of the process of the VM.
 - **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
   for datagrams, for multicast and for urgent data, none of the options that only some
   systems have, and none for Windows, where the VM has no selectors either. The VM sends no signal to a thread that waits
