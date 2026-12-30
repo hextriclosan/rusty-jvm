@@ -5,6 +5,7 @@ use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, i64_to_vec, vec_to_i64};
+use crate::vm::method_area::asking_loader::asking_loader;
 use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
@@ -328,7 +329,7 @@ pub fn build_methodtype_ref(descriptor: &str) -> Result<i32> {
     let method_type_ref = Executor::invoke_static_method(
         "java/lang/invoke/MethodType",
         "fromMethodDescriptorString:(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/invoke/MethodType;",
-        &[string_ref.into()],
+        &[string_ref.into(), asking_loader().into()],
     )?[0];
     Ok(method_type_ref)
 }

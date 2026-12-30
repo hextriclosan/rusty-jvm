@@ -4,6 +4,7 @@ use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::by_id::ById;
 use crate::vm::method_area::java_class::JavaClass;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::method_area::module_helper::BASE_MODULE;
 use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
@@ -38,6 +39,9 @@ struct ClassEntry {
     klass: Arc<JavaClass>,
     id: usize,
 }
+
+static UNNAMED_MODULE_OF_A_LOADER: KnownField =
+    KnownField::new("java/lang/ClassLoader", "unnamedModule");
 
 const OBJECT: &str = "java/lang/Object";
 const CLASS: &str = "java/lang/Class";
@@ -246,6 +250,9 @@ impl LoadedClasses {
 
             // Create array classes from component up to the full array class (except the last one which is created outside)
             let mut component_type_ref = component_klass.mirror_clazz_ref()?;
+            // an array has the loader of its elements, whoever asked for it (JVMS §5.3.3)
+            let class_loader_ref =
+                Some(HEAP.get_object_field_value(component_type_ref, CLASS, "classLoader")?[0]);
             for padding in (1..dimension as usize).rev() {
                 let name = &fully_qualified_class_name[padding..];
                 let (_klass_id, _name, klass) =
@@ -349,7 +356,10 @@ impl LoadedClasses {
                 Ok::<_, Error>((module_ref, patch))
             } else {
                 // Set unnamed module
-                let module_ref = UNNAMED_MODULE_REF.get().copied().unwrap_or(0); // todo: use unnamed module per classloader
+                let module_ref = match class_loader_ref {
+                    None | Some(0) => UNNAMED_MODULE_REF.get().copied().unwrap_or(0),
+                    Some(loader_ref) => UNNAMED_MODULE_OF_A_LOADER.reference(loader_ref)?,
+                };
                 Ok::<_, Error>((module_ref, false))
             }
         })?;
