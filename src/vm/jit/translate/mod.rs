@@ -17,7 +17,8 @@
 //! An instruction of one of the groups that have a file here is machine code: it reads and
 //! writes the slots of the frame where they lie, and calls nothing. A few call a small
 //! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
-//! and `putfield` for a field that the interpreter has found. Every other instruction is
+//! and `putfield` for a field that the interpreter has found. A static field that the
+//! interpreter keeps is read and written where it is. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -42,6 +43,7 @@ mod fields;
 mod loads;
 mod math;
 mod stack;
+mod static_fields;
 mod stores;
 
 use super::blocks::Blocks;
@@ -368,6 +370,28 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Writes the reference `reference`, 32 bits, to the slot `slot`.
+    fn put_reference(&mut self, slot: usize, reference: Value) {
+        self.put(slot, Slot::TAG_OF_A_REFERENCE, reference);
+    }
+
+    /// Reads the word of 64 bits at `place`, a place of the VM that stays for as long as the
+    /// VM runs, as one step that no other thread gets into.
+    fn word_at(&mut self, place: usize) -> Value {
+        let place = self.builder.ins().iconst(types::I64, place as i64);
+        self.builder
+            .ins()
+            .atomic_load(types::I64, MemFlagsData::new(), place)
+    }
+
+    /// Writes `word`, 64 bits, to the place `place` of the VM, as [`Self::word_at`] reads it.
+    fn put_word_at(&mut self, place: usize, word: Value) {
+        let place = self.builder.ins().iconst(types::I64, place as i64);
+        self.builder
+            .ins()
+            .atomic_store(MemFlagsData::new(), word, place);
+    }
+
     /// Where the slot `slot` is: for a function of the VM that reads and writes the slots of
     /// an instruction itself.
     fn place_of(&mut self, slot: usize) -> Value {
@@ -432,7 +456,8 @@ fn in_machine_code(
         || stack::translate(code, op, depth)
         || math::translate(code, op, operands, pc, depth)
         || conversions::translate(code, op, depth)
-        || fields::translate(code, op, operands, pc, depth);
+        || fields::translate(code, op, operands, pc, depth)
+        || static_fields::translate(code, op, operands, depth);
     if goes_on {
         return Some(Flow::On);
     }

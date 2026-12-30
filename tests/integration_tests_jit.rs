@@ -982,6 +982,96 @@ fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_read_and_write_a_static_field_in_machine_code() {
+    // The code reads and writes a static field where it is, once the interpreter keeps the
+    // field for the class of the method, which it does when the class that declares the field
+    // is initialized. The fixture reads and writes a static field of each type, with the least
+    // and the largest numbers, a volatile one, and fields of other classes whose initializers
+    // write a line: one class is first used when the method that uses it has its code, and a
+    // read of a field that the class above declares initializes that class alone. Each class
+    // is initialized where it is when the program is interpreted: the three ways write what
+    // the reference JVM writes.
+    const CLASS: &str = "samples.jit.StaticFieldsOfAClassExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "round 1: true -2 b -1000 100000 1.5 10000000000 0.3333333333333333 text 1 1 -1",
+            "the ends: -128 0 -32768 -2147483648 1 -9223372036854775808 -9223372036854775808",
+            "Counter is initialized",
+            "of another class: 303000000101",
+            "a sum in a loop: 166665500",
+            "a class that is used late: -1",
+            "Above is initialized",
+            "a field of the class above: 1",
+            "round 2: false -1 c -2000 200000 3.0 20000000000 0.6666666666666666 text 2 2 -2",
+            "the ends: 127 65535 32767 2147483647 2143289344 9223372036854775807 -4503599627370496",
+            "of another class: 612000000103",
+            "a sum in a loop: 166663500",
+            "a class that is used late: -1",
+            "Below is initialized",
+            "a field of the class above: 3",
+            "round 3: false 0 d -3000 300000 4.5 30000000000 1.0 text 3 3 -3",
+            "the ends: 127 65535 32767 2147483647 2143289344 9223372036854775807 -4503599627370496",
+            "of another class: 930000000106",
+            "a sum in a loop: 166662500",
+            "Late is initialized",
+            "a class that is used late: 10",
+            "a field of the class above: 3",
+        ],
+    );
+
+    // Of each method: its instructions of the groups that are machine code whatever is kept,
+    // its other instructions, and how many of those read or write a static field that is kept
+    // when the method is compiled at its second call, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 19, 27, 6),
+        ("write(I)V", 34, 18, 11),
+        ("read()Ljava/lang/String;", 0, 14, 11),
+        ("writeTheEnds(Z)V", 26, 17, 7),
+        ("readNumbers()Ljava/lang/String;", 0, 11, 7),
+        ("count(I)J", 7, 9, 7),
+        ("sum(I)J", 17, 7, 6),
+        // the class of its field is not initialized when it is compiled: by the handler,
+        // which initializes the class at the third call
+        ("late(I)I", 6, 3, 0),
+        // one of its two fields is of a class that is initialized after it is compiled
+        ("inherited(I)I", 8, 3, 1),
+        ("told(Ljava/lang/String;I)I", 2, 3, 1),
+    ];
+    let made: Vec<(&str, usize, usize)> = methods
+        .iter()
+        .map(|(method, of_the_groups, others, _)| (*method, *of_the_groups, *others))
+        .collect();
+    let of = |compiled: &[(&str, Compiled)], method: &str| {
+        let (_, made) = compiled.iter().find(|(name, _)| *name == method).unwrap();
+        (made.in_machine_code, made.by_a_function)
+    };
+
+    // With a threshold of 2 a method is compiled when it is called the second time, or in
+    // the rounds of its loop: the fields that it read and wrote before are kept, and are
+    // machine code. A run that has every VM compile a method before it runs has nothing to
+    // tell of that.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &made);
+    if !every_method_is_compiled_before_it_runs() {
+        for (method, of_the_groups, _, kept) in &methods {
+            assert_eq!(of(&compiled, method), (of_the_groups + kept, 0), "{method}");
+        }
+    }
+
+    // With every method compiled before it has run, the first two have no field kept: their
+    // static fields go by the handler for good.
+    let compiled = compiled_of_the_class(&before_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    assert_made(&compiled, &made);
+    for (method, of_the_groups, _, _) in &methods[..2] {
+        assert_eq!(of(&compiled, method), (*of_the_groups, 0), "{method}");
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

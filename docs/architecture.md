@@ -356,6 +356,13 @@ function of the VM with the word of the field in an instance and the place of th
 them, and reads no instruction and looks nothing up. For a null reference the code leaves, as
 for a check that fails. A field that is not found when the method is compiled goes by the
 handler.
+
+A static field that the interpreter keeps for the class of the method is read and written by
+the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
+The code does that in one step that no other thread gets into, as the interpreter does, so
+that a `volatile` field is what it has to be. The interpreter keeps a static field once the
+class that declares it is initialized. Until then `getstatic` and `putstatic` go by the
+handler, which initializes the class at the moment it has to be.
 Comparisons, branches and switches are machine code as well, and so are `iinc` and the forms
 of an instruction that take a local by two bytes. A branch that does not go forward polls:
 it looks at the flag that asks its thread to stop and at the flag of an overfull heap, and
