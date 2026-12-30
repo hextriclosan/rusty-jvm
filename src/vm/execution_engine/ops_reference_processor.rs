@@ -6,7 +6,7 @@ use crate::vm::exception::helpers::{
     throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, store_ex_pc};
-use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
+use crate::vm::execution_engine::invoker::{arguments_off_the_stack, invoke_from_the_stack};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
@@ -17,7 +17,6 @@ use crate::vm::helper::argument_length;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
-use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef, Target};
@@ -26,7 +25,6 @@ use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
 use jdescriptor::MethodDescriptor;
-use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
 use std::sync::Arc;
 use tracing::trace;
@@ -112,9 +110,10 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             stack_frame.incr_pc();
 
             let called = called_method(stack_frame, index, ConstantPool::get_full_method_info)?;
-            let method_args = get_args(stack_frames, called.argument_chunks() + 1)?;
-            let reference = *method_args
-                .first()
+            // the object is below the arguments, which stay where they are until the call
+            let chunks = called.argument_chunks() + 1;
+            let reference = stack_frame
+                .value_below_the_top(chunks)
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
 
             if reference == 0 {
@@ -125,18 +124,18 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             let exact_implementation = implementation(&called, reference, "virtual_method")?;
             let class_name = exact_implementation.class_name();
             let full_signature = called.signature();
-            invoke(
-                stack_frames,
-                full_signature,
-                SignatureOrigin::CallSite(&called),
-                &method_args,
-                &exact_implementation,
-                class_name,
-            )?;
             trace!(
-                "INVOKEVIRTUAL -> invoked {class_name}.{full_signature}({method_args:?}) via {}.{full_signature}",
+                "INVOKEVIRTUAL -> invoked {class_name}.{full_signature}({:?}) via {}.{full_signature}",
+                arguments_on_top(stack_frames, chunks),
                 called.class_name()
             );
+            invoke_from_the_stack(
+                stack_frames,
+                &called,
+                &exact_implementation,
+                chunks,
+                class_name,
+            )?;
         }
         INVOKESPECIAL => {
             store_ex_pc(stack_frames)?;
@@ -155,20 +154,14 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
                 }
             };
             let java_method = target.method();
-            let method_args = get_args(stack_frames, target.argument_chunks() + 1)?;
+            let chunks = target.argument_chunks() + 1;
             let class_name = java_method.class_name();
-            invoke(
-                stack_frames,
-                called.signature(),
-                SignatureOrigin::CallSite(&called),
-                &method_args,
-                java_method,
-                class_name,
-            )?;
             trace!(
-                "INVOKESPECIAL -> {class_name}.{}({method_args:?})",
-                called.signature()
+                "INVOKESPECIAL -> {class_name}.{}({:?})",
+                called.signature(),
+                arguments_on_top(stack_frames, chunks)
             );
+            invoke_from_the_stack(stack_frames, &called, java_method, chunks, class_name)?;
         }
         INVOKESTATIC => {
             store_ex_pc(stack_frames)?;
@@ -200,25 +193,18 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
                     }
                 }
             };
-            let method_args = get_args(stack_frames, target.argument_chunks())?;
-            invoke(
-                stack_frames,
-                called.signature(),
-                SignatureOrigin::CallSite(&called),
-                &method_args,
-                target.method(),
-                class_name,
-            )?;
+            let chunks = target.argument_chunks();
             trace!(
-                "INVOKESTATIC -> {class_name}.{}({method_args:?})",
-                called.signature()
+                "INVOKESTATIC -> {class_name}.{}({:?})",
+                called.signature(),
+                arguments_on_top(stack_frames, chunks)
             );
+            invoke_from_the_stack(stack_frames, &called, target.method(), chunks, class_name)?;
         }
         INVOKEINTERFACE => {
             store_ex_pc(stack_frames)?;
             let index = last_frame_mut(stack_frames)?.extract_two_bytes() as u16;
             let arg_num = last_frame_mut(stack_frames)?.extract_one_byte() as usize;
-            let method_args = get_args(stack_frames, arg_num)?;
 
             let stack_frame = last_frame_mut(stack_frames)?;
             let zero = stack_frame.extract_one_byte();
@@ -237,8 +223,9 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             if !called.is_of_interface() {
                 return Err(no_method_info(index, stack_frame.current_class_name()));
             }
-            let reference = *method_args
-                .first()
+            // the object is below the arguments, which stay where they are until the call
+            let reference = stack_frame
+                .value_below_the_top(arg_num)
                 .ok_or_else(|| Error::new_execution("Error getting reference from method_args"))?;
 
             if reference == 0 {
@@ -249,18 +236,18 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             let java_method = implementation(&called, reference, "interface implementation")?;
             let exact_class_name = java_method.class_name();
             let full_signature = called.signature();
-            invoke(
-                stack_frames,
-                full_signature,
-                SignatureOrigin::CallSite(&called),
-                &method_args,
-                &java_method,
-                exact_class_name,
-            )?;
             trace!(
-                "INVOKEINTERFACE -> {exact_class_name}.{full_signature}({method_args:?}) on instance {}",
+                "INVOKEINTERFACE -> {exact_class_name}.{full_signature}({:?}) on instance {}",
+                arguments_on_top(stack_frames, arg_num),
                 HEAP.get_instance_name(reference).unwrap_or_default()
             );
+            invoke_from_the_stack(
+                stack_frames,
+                &called,
+                &java_method,
+                arg_num,
+                exact_class_name,
+            )?;
         }
         INVOKEDYNAMIC => {
             store_ex_pc(stack_frames)?;
@@ -495,86 +482,16 @@ pub fn prepare_invoke_context(
     let arg_num = argument_length(method_descriptor.parameter_types())?;
     let arg_num = arg_num + if use_self_ref { 1 } else { 0 };
 
-    Ok(get_args(stack_frames, arg_num as usize)?.to_vec())
+    Ok(arguments_off_the_stack(stack_frames, arg_num as usize)?.to_vec())
 }
 
-/// How many arguments a call has at most to keep them where they are taken, and off the heap.
-const FEW_ARGUMENTS: usize = 8;
-
-/// The arguments of a call as its instruction took them off the frame, the receiver first.
-enum Arguments {
-    Few([i32; FEW_ARGUMENTS], usize),
-    Many(Vec<i32>),
-}
-
-impl Deref for Arguments {
-    type Target = [i32];
-
-    fn deref(&self) -> &[i32] {
-        match self {
-            Arguments::Few(few, number) => &few[..*number],
-            Arguments::Many(many) => many,
-        }
-    }
-}
-
-impl Debug for Arguments {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        Debug::fmt(&**self, f)
-    }
-}
-
-fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Arguments> {
-    let stack_frame = last_frame_mut(stack_frames)?;
-    let mut few = [0; FEW_ARGUMENTS];
-    let mut many = Vec::new();
-    let arguments = match few.get_mut(..arg_num) {
-        Some(few) => few,
-        None => {
-            many.resize(arg_num, 0);
-            &mut many[..]
-        }
-    };
-    // the last of them is on top
-    for argument in arguments.iter_mut().rev() {
-        *argument = stack_frame.pop();
-    }
-
-    Ok(if arg_num <= FEW_ARGUMENTS {
-        Arguments::Few(few, arg_num)
-    } else {
-        Arguments::Many(many)
-    })
-}
-
-/// A call for the code of the just-in-time compiler, which has the method at hand
-/// (`jit::runtime`): of `java_method`, which is what the constant `called` means for the
-/// instruction, or for the object that the instruction is run on. The frame on top is past
-/// the instruction, with the `chunks` chunks of the call on its operand stack: the arguments,
-/// and below them the object, if the method is called on one. `class_name` is the class that
-/// the handler of the instruction names for the call.
-///
-/// It is what the handlers of the four instructions do once they have found the method, and
-/// is kept the same as they are. The handlers do not call it: made a part of them, it
-/// changed the code of the handlers, and a call by the interpreter took 14 machine
-/// instructions more.
-#[cfg_attr(optimized, inline(always))]
-pub(super) fn call_found(
-    stack_frames: &mut StackFrames,
-    called: &MethodRef,
-    java_method: &JavaMethod,
-    chunks: usize,
-    class_name: &str,
-) -> Result<()> {
-    let method_args = get_args(stack_frames, chunks)?;
-    invoke(
-        stack_frames,
-        called.signature(),
-        SignatureOrigin::CallSite(called),
-        &method_args,
-        java_method,
-        class_name,
-    )
+/// The `chunks` values on top of the operand stack of the frame on top, the lowest first: the
+/// arguments of a call, for the log, before the call moves them.
+fn arguments_on_top(stack_frames: &StackFrames, chunks: usize) -> Vec<i32> {
+    stack_frames
+        .last()
+        .map(|frame| frame.values_on_top(chunks))
+        .unwrap_or_default()
 }
 
 /// The method an `invoke` instruction means: kept with its class, or read for this one call.
@@ -819,42 +736,4 @@ fn static_field(stack_frame: &mut StackFrame, current_class_name: &str) -> Resul
         }
     }
     Ok(StaticField::Found(field))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frames_with(values: &[i32]) -> StackFrames {
-        let mut frame = StackFrame::for_test(0, values.len());
-        for &value in values {
-            frame.push(Slot::Ref(value)).unwrap();
-        }
-        StackFrames::new(vec![frame])
-    }
-
-    #[test]
-    fn should_take_the_arguments_of_a_call_in_the_order_they_were_pushed() {
-        let mut stack_frames = frames_with(&[1, 2, 3, 4]);
-
-        let arguments = get_args(&mut stack_frames, 3).unwrap();
-
-        assert_eq!(&*arguments, &[2, 3, 4]);
-        assert_eq!(format!("{arguments:?}"), "[2, 3, 4]");
-        // what the call does not take stays
-        let left: i32 = last_frame_mut(&mut stack_frames).unwrap().pop();
-        assert_eq!(left, 1);
-    }
-
-    #[test]
-    fn should_take_more_arguments_than_it_keeps_off_the_heap() {
-        for number in [0, 1, FEW_ARGUMENTS, FEW_ARGUMENTS + 1, 255] {
-            let pushed: Vec<i32> = (1..=number as i32).collect();
-            let mut stack_frames = frames_with(&pushed);
-
-            let arguments = get_args(&mut stack_frames, number).unwrap();
-
-            assert_eq!(&*arguments, &pushed[..], "{number} arguments");
-        }
-    }
 }
