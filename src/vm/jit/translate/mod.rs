@@ -62,7 +62,7 @@ use super::log::Made;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
     layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
-    way_to_an_object, Entry, WayToAnObject, GOES_ON, LEFT, ON,
+    waits_for_a_constant, way_to_an_object, Entry, WayToAnObject, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -98,18 +98,25 @@ pub(in crate::vm::jit) struct Translated {
 /// has run it, and its class has what is found.
 ///
 /// It tells no for an instruction of a class that keeps nothing, and for one whose constant
-/// is found and has no better code: a call of a native method, as one.
+/// is found and has no better code: a call of a native method, as one. It tells no as well
+/// for an `ldc` of a constant that the class has no place to keep.
 pub(in crate::vm::jit) fn waits_for_what_is_not_found(
     refs: Option<&'static Refs>,
     op: u8,
     operands: &[u8],
 ) -> bool {
-    let (Some(refs), [high, low, ..]) = (refs, operands) else {
+    // `ldc` has the index of its constant in one byte, and the others have theirs in two
+    let index = match (op, operands) {
+        (LDC, [index, ..]) => u16::from(*index),
+        (_, [high, low, ..]) if op != LDC => u16::from_be_bytes([*high, *low]),
+        _ => return false,
+    };
+    let Some(refs) = refs else {
         return false;
     };
-    let index = u16::from_be_bytes([*high, *low]);
     let called = || refs.methods().kept(index);
     match op {
+        LDC | LDC_W | LDC2_W => waits_for_a_constant(refs, index),
         GETFIELD | PUTFIELD => refs.fields().get(index).is_none(),
         GETSTATIC | PUTSTATIC => refs.fields().static_at(index).is_none(),
         NEW => layout_of_new(refs, index).is_none(),
@@ -386,8 +393,21 @@ impl Code<'_, '_> {
 
     /// Writes `null` to the slot `slot`: a reference to nothing.
     fn put_null(&mut self, slot: usize) {
-        let null = self.builder.ins().iconst(types::I32, 0);
-        self.put(slot, Slot::TAG_OF_A_REFERENCE, null);
+        self.put_the_reference(slot, 0);
+    }
+
+    /// Writes the reference `reference`, which is known when the method is compiled, to the
+    /// slot `slot`: null, or a reference to an object that the VM holds for good.
+    fn put_the_reference(&mut self, slot: usize, reference: i32) {
+        let reference = self.builder.ins().iconst(types::I32, i64::from(reference));
+        self.put(slot, Slot::TAG_OF_A_REFERENCE, reference);
+    }
+
+    /// Writes the 64 bits `bits`, which are no reference, to the slot `slot` and the one
+    /// after it: a `long`, or the bits of a `double`.
+    fn put_wide_number(&mut self, slot: usize, bits: i64) {
+        let value = self.builder.ins().iconst(types::I64, bits);
+        self.put_long(slot, value);
     }
 
     /// Puts `value`, 32 bits with the tag `tag`, in the slot `slot`: in a register for a slot
@@ -1316,6 +1336,7 @@ mod tests {
     use crate::vm::heap::layout::testing::layout;
     use crate::vm::jit::both_ways::{run_both_ways, BothWays};
     use crate::vm::method_area::class_refs::ClassRef;
+    use crate::vm::method_area::constant_refs::Loaded;
     use crate::vm::method_area::java_method::JavaMethod;
     use crate::vm::method_area::method_refs::{MethodRef, Target};
     use crate::vm::stack::slot::Slot;
@@ -1404,6 +1425,27 @@ mod tests {
         assert!(waits(INVOKESPECIAL, 4));
         called.keep_of_special(Target::new(a_method("m")).unwrap());
         assert!(!waits(INVOKESPECIAL, 4));
+    }
+
+    #[test]
+    fn should_tell_that_a_load_of_a_constant_waits_until_the_constant_is_loaded() {
+        let refs = Refs::for_a_test_that_loads(8, [(1, false), (2, true)]);
+        let waits =
+            |op: u8, operands: &[u8]| waits_for_what_is_not_found(Some(refs), op, operands);
+        // `ldc` has its constant in one byte, and the other two have theirs in two
+        assert!(waits(LDC, &[1]) && waits(LDC_W, &[0, 1]) && waits(LDC2_W, &[0, 2]));
+        // a constant that the class has no place for is never kept: its load waits for
+        // nothing
+        assert!(!waits(LDC, &[4]) && !waits(LDC_W, &[0, 4]) && !waits(LDC2_W, &[0, 4]));
+        // nor does an instruction that is cut short, or one of a class that keeps nothing
+        assert!(!waits(LDC, &[]) && !waits(LDC_W, &[0]));
+        assert!(!waits_for_what_is_not_found(None, LDC, &[1]));
+
+        refs.constants().keep(1, Loaded::Value(7));
+        assert!(!waits(LDC, &[1]) && !waits(LDC_W, &[0, 1]));
+        assert!(waits(LDC2_W, &[0, 2]));
+        refs.constants().keep(2, Loaded::Wide(7));
+        assert!(!waits(LDC2_W, &[0, 2]));
     }
 
     /// The locals of the tests of the operand stack: a number, a reference, a `long` in two

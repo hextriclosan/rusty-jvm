@@ -91,6 +91,12 @@ impl ConstantRefs {
         (place != NO_PLACE).then_some((usize::from(place & NUMBER), place & WIDE != 0))
     }
 
+    /// Whether what is loaded for the constant at `index` is kept here once it is found: an
+    /// instruction of the class loads the constant, and it has a place.
+    pub(crate) fn keeps(&self, index: u16) -> bool {
+        self.place(index).is_some()
+    }
+
     /// What was kept for the constant at `index`, `None` if nothing was yet.
     pub(crate) fn get(&self, index: u16) -> Option<Loaded> {
         let (number, wide) = self.place(index)?;
@@ -195,6 +201,20 @@ mod tests {
         // nor for the entry after the long
         assert_eq!(refs.keep(7, Loaded::Value(9)), Loaded::Value(9));
         assert_eq!(refs.get(7), None);
+    }
+
+    #[test]
+    fn should_tell_which_constants_it_keeps_once_they_are_loaded() {
+        let refs = ConstantRefs::new(6, [(1, false), (3, true)]);
+        // those that an instruction loads, before anything is loaded and after
+        assert!(refs.keeps(1) && refs.keeps(3));
+        refs.keep(1, Loaded::Value(5));
+        assert!(refs.keeps(1));
+        // and no other: the padding after a constant of two slots, a constant that no
+        // instruction loads, and one that the class has not
+        assert!(!refs.keeps(0) && !refs.keeps(2) && !refs.keeps(4) && !refs.keeps(5));
+        assert!(!refs.keeps(6) && !refs.keeps(u16::MAX));
+        assert!(!ConstantRefs::new(0, []).keeps(0));
     }
 
     #[test]
