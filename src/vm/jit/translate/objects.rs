@@ -50,6 +50,8 @@ pub(super) fn translate(
         let (Some(class), Some(top)) = (kept, depth.checked_sub(1)) else {
             return false;
         };
+        // the function reads the reference off the frame, and writes its answer there
+        code.write_back(depth);
         let place = code.place_of(code.of_the_stack(top));
         code.cast(op == CHECKCAST, place, class)
     };

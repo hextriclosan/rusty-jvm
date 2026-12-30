@@ -42,13 +42,12 @@ pub(super) fn load(code: &mut Code<'_, '_>, kind: u8, local: usize, depth: usize
             code.put_value(top, value);
         }
         LLOAD | DLOAD => {
-            let (low, high) = (code.value_of(local), code.value_of(local + 1));
-            code.put_value(top, low);
-            code.put_value(top + 1, high);
+            let value = code.long_of(local);
+            code.put_long(top, value);
         }
         _ => {
-            let reference = code.whole(local);
-            code.put_whole(top, reference);
+            let reference = code.slot(local);
+            code.put_slot(top, reference);
         }
     }
     true

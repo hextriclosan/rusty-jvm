@@ -944,6 +944,45 @@ fn should_count_the_instructions_that_wait_as_it_makes_the_code() {
 }
 
 #[test]
+fn should_have_what_is_below_the_arguments_of_a_call_in_the_frame() {
+    let class = Calls::new();
+    let twice = class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    //  0 iload_0, 1 iconst_3, 2 iload_0, 3 invokestatic #1, 6 iadd, 7 iadd, 8 ireturn: two
+    // numbers are on the operand stack below the argument, in registers until the call
+    let caller = class.method(
+        2,
+        "(I)I",
+        &[
+            ILOAD_0,
+            ICONST_3,
+            ILOAD_0,
+            INVOKESTATIC,
+            0,
+            1,
+            IADD,
+            IADD,
+            IRETURN,
+        ],
+        Vec::new(),
+        Called::Static,
+    );
+    // the method that is called has no code yet: the call leaves, and the loop goes on
+    class.compile(caller);
+    for n in [0, 21, -4] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n + 3 + 2 * n]), "{n}");
+        assert_eq!((entered, called), (2, 0));
+    }
+    // and with code: the function of the VM calls it, and the code of the caller goes on
+    class.compile(twice);
+    for n in [0, 21, -4, 1_000_000] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n + 3 + 2 * n]), "{n}");
+        assert_eq!((entered, called), (1, 1));
+    }
+}
+
+#[test]
 fn should_leave_at_a_call_that_the_machine_stack_has_no_room_for() {
     let class = Calls::new();
     let twice = class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);

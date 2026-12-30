@@ -34,6 +34,12 @@ impl Slots {
     pub(super) fn of_the_stack(self, above_the_bottom: usize) -> usize {
         self.locals + above_the_bottom
     }
+
+    /// How many slots the slot `slot` is above the first one of the operand stack, if it is
+    /// a slot of the operand stack, and no local.
+    pub(super) fn above_the_bottom(self, slot: usize) -> Option<usize> {
+        slot.checked_sub(self.locals)
+    }
 }
 
 /// Where the tag of the slot `slot` is, in bytes from the first slot of the frame.
@@ -49,6 +55,18 @@ pub(super) fn value_at(slot: usize) -> i32 {
 /// Where the slot `slot` starts, in bytes from the first slot of the frame.
 pub(super) fn slot_at(slot: usize) -> i32 {
     at(slot, 0)
+}
+
+/// How many bits the value of a slot is shifted to the left in the slot read whole, as one
+/// number of 64 bits: by where the value is in the slot, and by the order of the bytes of
+/// the machine. The word at the lower place is the low half on a little-endian machine, and
+/// the high half on a big-endian one.
+pub(super) fn value_in_whole() -> u32 {
+    let from_the_low_end = match cfg!(target_endian = "big") {
+        true => Slot::BYTES - Slot::VALUE_AT - 4,
+        false => Slot::VALUE_AT,
+    };
+    from_the_low_end as u32 * 8
 }
 
 /// A frame has 65,535 locals and as many slots of operand stack at the most, so the place of
@@ -75,6 +93,37 @@ mod tests {
         assert_eq!(slots.of_the_stack(4), 7);
         // a method with no local has its operand stack first
         assert_eq!(Slots::new(0).of_the_stack(0), 0);
+    }
+
+    #[test]
+    fn should_tell_where_the_value_is_in_a_slot_read_whole() {
+        for slot in [
+            Slot::Value(0x1234_5678),
+            Slot::Ref(0x0abc_def1),
+            Slot::Value(-1),
+            Slot::Ref(0),
+            Slot::Value(i32::MIN),
+        ] {
+            // the slot as the machine reads its eight bytes as one number
+            // SAFETY: a slot is eight bytes, a tag of four and a value of four, and each
+            // has every bit written.
+            let whole = unsafe { std::mem::transmute::<Slot, u64>(slot) };
+            let value = match slot {
+                Slot::Value(value) | Slot::Ref(value) => value,
+            };
+            assert_eq!((whole >> value_in_whole()) as u32, value as u32, "{slot:?}");
+        }
+    }
+
+    #[test]
+    fn should_tell_which_slots_are_of_the_operand_stack() {
+        let slots = Slots::new(3);
+        assert_eq!(slots.above_the_bottom(0), None);
+        assert_eq!(slots.above_the_bottom(2), None);
+        assert_eq!(slots.above_the_bottom(3), Some(0));
+        assert_eq!(slots.above_the_bottom(7), Some(4));
+        assert_eq!(slots.above_the_bottom(slots.of_the_stack(5)), Some(5));
+        assert_eq!(Slots::new(0).above_the_bottom(0), Some(0));
     }
 
     #[test]
