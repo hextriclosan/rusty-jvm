@@ -15,11 +15,13 @@
 //!   ([`translate_on_an_object`]). It is no native method and no `synchronized` one.
 //! - **is short, and one run of instructions**: no branch, so no loop and no poll, no handler
 //!   of an exception, and no local but its arguments.
-//! - **calls nothing, and makes no object**: its instructions are loads and stores of its
-//!   locals, constants, arithmetic, conversions, and reads of fields and of elements. Each of
-//!   them is machine code that calls no function of the VM which looks at a frame.
+//! - **calls only such methods, and makes no object**: its instructions are loads and stores
+//!   of its locals, constants, arithmetic, conversions, and reads of fields and of elements.
+//!   Each of them is machine code that calls no function of the VM which looks at a frame.
+//!   An `invokestatic` or an `invokespecial` of a method that is such a one itself is no
+//!   call either: the code has the instructions of that method too ([`MOST_DEEP`]).
 //! - **writes at the most once, last**: one store to a field or to an element, as the last
-//!   thing before its return.
+//!   thing before its return, by itself or by a method that it calls.
 //!
 //! **Its locals are the arguments, where they are.** The arguments of the call are on the
 //! operand stack of the frame of the caller, in registers mostly. The instructions of the
@@ -43,8 +45,8 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{Blocks, Constants};
 use crate::vm::jit::runtime::{
-    finalizer_declared_flag, method_to_have_inside, methods_of_the_classes_at_hand,
-    notes_a_finalizer,
+    finalizer_declared_flag, method_of_a_call, method_to_have_inside,
+    methods_of_the_classes_at_hand, notes_a_finalizer,
 };
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
@@ -55,6 +57,16 @@ use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Value};
 /// How many bytes of code a method has at the most for the code of its callers to have its
 /// instructions. A method that reads a field and returns it has five.
 const MOST_BYTES: usize = 32;
+
+/// How many methods the code has inside one another at the most, for one call: the method of
+/// the call, a method that it calls, and so on. A constructor has the constructor of its
+/// superclass inside, down to that of `Object`, and the method of a lambda has the method
+/// with its body.
+const MOST_DEEP: usize = 4;
+
+/// How many bytes of code the methods of one call have at the most, all of them together,
+/// for the code to have their instructions.
+const MOST_BYTES_OF_A_CALL: usize = 64;
 
 /// Writes the instructions of the method that the call `call` at `pc` calls by `called`, in
 /// place of the call, if the method is one that the code can have in itself. The method that
@@ -73,7 +85,7 @@ pub(super) fn translate(
         // which method a call on an object runs is told by the object
         Call::Virtual | Call::Interface => return false,
     };
-    // a method inside another has nothing inside itself: it calls nothing
+    // the call of a method inside is written with the method ([`write_a_call`])
     if code.inside.is_some() {
         return false;
     }
@@ -83,7 +95,7 @@ pub(super) fn translate(
     let Some(arguments_at) = depth.checked_sub(chunks) else {
         return false;
     };
-    let Some(blocks) = blocks_of_a_method_to_have_inside(method, chunks) else {
+    let Some(blocks) = blocks_of_a_method_to_have_inside(method, chunks, 1) else {
         return false;
     };
 
@@ -96,7 +108,7 @@ pub(super) fn translate(
     });
     code.slots = code.slots.inside(arguments_at, method.locals());
     code.refs = method.refs();
-    let returned = write(code, special, method, &blocks, arguments_at);
+    let returned = write(code, special, method, &blocks, arguments_at, 1);
     (code.slots, code.refs) = (of_the_caller.0, of_the_caller.1);
     code.inside = None;
 
@@ -153,7 +165,7 @@ pub(super) fn translate_on_an_object(
     let to_have_inside: Vec<_> = at_hand
         .into_iter()
         .filter_map(|(class, method)| {
-            let blocks = blocks_of_a_method_to_have_inside(method, chunks)?;
+            let blocks = blocks_of_a_method_to_have_inside(method, chunks, 1)?;
             Some((class, method, blocks))
         })
         .collect();
@@ -208,7 +220,7 @@ pub(super) fn translate_on_an_object(
         code.held = before.clone();
         code.slots = code.slots.inside(arguments_at, method.locals());
         code.refs = method.refs();
-        let written = write(code, false, method, &blocks, arguments_at);
+        let written = write(code, false, method, &blocks, arguments_at, 1);
         (code.slots, code.refs) = of_the_caller;
         match written.and_then(|written| returns.value_of(written)) {
             Some(value) => {
@@ -282,6 +294,15 @@ impl Returns {
         })
     }
 
+    /// How many slots of the operand stack what is returned takes.
+    fn slots(self) -> usize {
+        match self {
+            Returns::Nothing => 0,
+            Returns::Value | Returns::Reference => 1,
+            Returns::Wide => 2,
+        }
+    }
+
     /// The type of the value that the code has what is returned as, if anything is returned.
     fn bits(self) -> Option<types::Type> {
         match self {
@@ -318,44 +339,90 @@ enum Returned {
 }
 
 /// The blocks of `method`, which a call gives `chunks` chunks of arguments, if the code of a
-/// caller can have its instructions: one block, of instructions that
-/// [`can_be_inside`] says yes to, in a method with no handler and no local but its arguments.
-fn blocks_of_a_method_to_have_inside(method: &FrameMethod, chunks: usize) -> Option<Blocks> {
-    let bytecode = method.code();
-    let fits = method.locals() == chunks
-        && method.exception_table().records().is_empty()
-        && can_be_inside(bytecode);
-    if !fits {
-        return None;
-    }
+/// caller can have its instructions: one run of instructions that [`fits_inside`] says yes
+/// to, in a method with no handler and no local but its arguments. `deep` tells how many
+/// methods are inside one another with it: 1 for the method of the call of the code.
+///
+/// The blocks tell how deep the operand stack is at each instruction. They are more than one
+/// where the method calls: a call ends a block.
+fn blocks_of_a_method_to_have_inside(
+    method: &'static FrameMethod,
+    chunks: usize,
+    deep: usize,
+) -> Option<Blocks> {
+    fits_inside(method, chunks, deep)?;
     let found = Found(method.refs());
-    let blocks = Blocks::of(bytecode, &[], method.operand_stack_slots(), &found).ok()?;
-    (blocks.blocks().len() == 1).then_some(blocks)
+    Blocks::of(method.code(), &[], method.operand_stack_slots(), &found).ok()
 }
 
-/// Whether the instructions `bytecode` of a method are such that the code of a caller can
-/// have them: few, in one run that ends in a return, each of them a read
-/// ([`reads`]), but for one that writes ([`writes`]), which is the last before the return.
-fn can_be_inside(bytecode: &[u8]) -> bool {
-    if bytecode.len() > MOST_BYTES {
-        return false;
+/// What the code takes on with a method that it has inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fit {
+    /// How many bytes of code the method has, with those of the methods that it calls.
+    bytes: usize,
+    /// Whether the method writes what the program has, by itself or by a method it calls.
+    writes: bool,
+}
+
+/// Whether the code of a caller can have the instructions of `method`, which a call gives
+/// `chunks` chunks of arguments, as the method number `deep` of the methods that are inside
+/// one another: `None` if not.
+///
+/// The method has no handler and no local but its arguments. Its instructions are few, in
+/// one run that ends in a return. Each of them is a read ([`reads`]), or a call of a method
+/// that fits itself, by `invokestatic` or by `invokespecial`, but for one that writes: an
+/// instruction that does ([`writes`]), or a call of a method that does. It is the last
+/// before the return.
+fn fits_inside(method: &'static FrameMethod, chunks: usize, deep: usize) -> Option<Fit> {
+    let bytecode = method.code();
+    let of_one_method = bytecode.len() <= MOST_BYTES
+        && method.locals() == chunks
+        && method.exception_table().records().is_empty();
+    if deep > MOST_DEEP || !of_one_method {
+        return None;
     }
+    let mut fit = Fit {
+        bytes: bytecode.len(),
+        writes: false,
+    };
     let mut pc = 0;
-    let mut wrote = false;
     while let Some(length) = instruction_length(bytecode, pc) {
         let op = bytecode[pc];
         let next = pc + length;
         if matches!(op, IRETURN..=RETURN) {
-            return next == bytecode.len();
+            let fits = next == bytecode.len() && fit.bytes <= MOST_BYTES_OF_A_CALL;
+            return fits.then_some(fit);
         }
         // nothing comes after the one write but the return
-        if wrote || !(reads(op) || writes(op)) {
-            return false;
+        if fit.writes {
+            return None;
         }
-        wrote = writes(op);
+        match op {
+            INVOKESTATIC | INVOKESPECIAL => {
+                let index = u16::from_be_bytes([*bytecode.get(pc + 1)?, *bytecode.get(pc + 2)?]);
+                let (called, chunks) = called_inside(method.refs(), index, op == INVOKESPECIAL)?;
+                let of_the_called = fits_inside(called, chunks, deep + 1)?;
+                fit.bytes += of_the_called.bytes;
+                fit.writes = of_the_called.writes;
+            }
+            _ if reads(op) => {}
+            _ if writes(op) => fit.writes = true,
+            _ => return None,
+        }
         pc = next;
     }
-    false
+    None
+}
+
+/// The method that an `invokestatic` calls by the constant at `index` of a class with the
+/// constants `refs`, or an `invokespecial` if `special` is set, with the chunks of its call:
+/// as the interpreter keeps it. `None` for a method that the code cannot call by itself.
+fn called_inside(
+    refs: Option<&'static Refs>,
+    index: u16,
+    special: bool,
+) -> Option<(&'static FrameMethod, usize)> {
+    method_to_have_inside(method_of_a_call(refs?, index, special)?, special)
 }
 
 /// Whether the instruction `op` changes nothing but the operand stack and the locals of its
@@ -394,9 +461,9 @@ fn writes(op: u8) -> bool {
 }
 
 /// What the blocks of a method ask of the constants of its class, by what the interpreter
-/// has found of them (`refs`): a field takes the slots that it was found to take. A field
-/// that is not found has no code yet, and a method that calls is not one to have inside
-/// another.
+/// has found of them (`refs`): a field takes the slots that it was found to take, and a call
+/// those of the method that was read for it. A field that is not found has no code yet, nor
+/// has a call by a constant that no instruction has read.
 struct Found(Option<&'static Refs>);
 
 impl Constants for Found {
@@ -410,8 +477,10 @@ impl Constants for Found {
         })
     }
 
-    fn call_slots(&self, _: u16) -> Option<(usize, usize)> {
-        None
+    fn call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        let called = self.0?.methods().kept(index)?;
+        let returns = Returns::by(called.signature())?;
+        Some((called.argument_chunks(), returns.slots()))
     }
 
     fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
@@ -421,14 +490,16 @@ impl Constants for Found {
 
 /// Writes the instructions of `method`, whose code is the one block of `blocks`, for a call
 /// with its arguments from the slot `arguments_at` of the operand stack of the frame on: an
-/// `invokespecial` if `special` is set. Returns what the method returns, or `None` if an
-/// instruction has no machine code: what is written by then only reads.
+/// `invokespecial` if `special` is set. `deep` tells how many methods are inside one another
+/// with it. Returns what the method returns, or `None` if an instruction has no machine
+/// code: what is written by then only reads.
 fn write(
     code: &mut Code<'_, '_>,
     special: bool,
-    method: &FrameMethod,
+    method: &'static FrameMethod,
     blocks: &Blocks,
     arguments_at: usize,
+    deep: usize,
 ) -> Option<Returned> {
     if special {
         // a call on null throws before the method runs: the interpreter makes that call
@@ -445,6 +516,9 @@ fn write(
     }
 
     let bytecode = method.code();
+    // as the frame of the caller counts its operand stack: the locals of the method are
+    // slots of it, and the operand stack of the method is above them
+    let stack_at = arguments_at + method.locals();
     let mut pc = 0;
     while pc < bytecode.len() {
         let length = instruction_length(bytecode, pc)?;
@@ -458,14 +532,66 @@ fn write(
             RETURN => return Some(Returned::Nothing),
             _ => {}
         }
-        // as the frame of the caller counts its operand stack: the locals of the method are
-        // slots of it, and the operand stack of the method is above them
-        code.start_an_instruction(arguments_at + method.locals() + depth);
+        code.start_an_instruction(stack_at + depth);
         let operands = &bytecode[pc + 1..pc + length];
-        if in_machine_code(code, op, operands, pc, depth, None) != Some(Flow::On) {
-            return None;
+        match op {
+            INVOKESTATIC | INVOKESPECIAL => {
+                let index = u16::from_be_bytes([*operands.first()?, *operands.get(1)?]);
+                write_a_call(code, op == INVOKESPECIAL, index, (stack_at, depth), deep)?;
+            }
+            _ => {
+                if in_machine_code(code, op, operands, pc, depth, None) != Some(Flow::On) {
+                    return None;
+                }
+            }
         }
         pc += length;
     }
     None
+}
+
+/// Writes the call that a method inside makes by the constant at `index`, an `invokestatic`,
+/// or an `invokespecial` if `special` is set: the instructions of the method that it calls,
+/// which is one to have inside as well. The method that calls is the method number `deep`
+/// of those inside one another. It runs the call with `depth` slots on its operand stack,
+/// which starts at the slot `stack_at` of the operand stack of the frame.
+///
+/// What the method returns is on the operand stack of the method that calls, where the first
+/// argument was. `None` if the method is not one to have inside, or if one of its
+/// instructions has no machine code: what is written by then only reads.
+fn write_a_call(
+    code: &mut Code<'_, '_>,
+    special: bool,
+    index: u16,
+    (stack_at, depth): (usize, usize),
+    deep: usize,
+) -> Option<()> {
+    let (method, chunks) = called_inside(code.refs, index, special)?;
+    let arguments_at = depth.checked_sub(chunks)?;
+    let blocks = blocks_of_a_method_to_have_inside(method, chunks, deep + 1)?;
+
+    let of_the_caller = (code.slots, code.refs);
+    let top = code.of_the_stack(arguments_at);
+    code.slots = code.slots.inside(arguments_at, method.locals());
+    code.refs = method.refs();
+    let returned = write(
+        code,
+        special,
+        method,
+        &blocks,
+        stack_at + arguments_at,
+        deep + 1,
+    );
+    (code.slots, code.refs) = of_the_caller;
+
+    // the arguments are gone, and what the method returns is where the first of them was
+    let returned = returned?;
+    code.held.truncate(stack_at + arguments_at);
+    match returned {
+        Returned::Nothing => {}
+        Returned::Value(value) => code.put_value(top, value),
+        Returned::Reference(reference) => code.put_reference(top, reference),
+        Returned::Wide(value) => code.put_long(top, value),
+    }
+    Some(())
 }

@@ -207,10 +207,14 @@ impl BothWays {
     /// before the last instruction with the frame written back. The two frames have to be
     /// the same: the pc, the values, and their tags.
     pub(super) fn run(&self, set_up: impl Fn(&mut StackFrame)) -> Frame {
-        // the interpreter goes one instruction at a time, until the frame is at the last one
+        // The interpreter goes one instruction at a time, until the frame is at the last one:
+        // the frame of the test, and not one of a method that it calls.
         let mut by_the_interpreter = StackFrames::new(vec![self.frame(&set_up)]);
         let mut steps = 0;
-        while by_the_interpreter.last().unwrap().pc() != self.last {
+        let is_at_the_last = |frames: &StackFrames| {
+            frames.iter().count() == 1 && frames.last().unwrap().pc() == self.last
+        };
+        while !is_at_the_last(&by_the_interpreter) {
             interpreted(&mut by_the_interpreter, 1).unwrap();
             steps += 1;
             assert!(steps < 1_000_000, "the method of the test does not end");
@@ -1183,23 +1187,29 @@ fn should_call_a_method_that_is_not_one_to_have_inside() {
     // at 5, so the one with a branch is  0 iload_0, 1 ifeq 6, 4 iconst_1, 5 ireturn,
     // 6 iconst_2, 7 ireturn
     let with_a_branch = [ILOAD_0, IFEQ, 0, 5, ICONST_1, IRETURN, ICONST_2, IRETURN];
-    // with two writes: not here, as it needs a field. With a call:
-    //  0 iload_0, 1 invokestatic #1, 4 ireturn
+    // with two writes: not here, as it needs a field. With a call of a method that is not
+    // one to have inside, as it has a branch:  0 iload_0, 1 invokestatic #1, 4 ireturn
     let with_a_call = [ILOAD_0, INVOKESTATIC, 0, 1, IRETURN];
+    // with a call by a constant that no instruction has read:
+    //  0 iload_0, 1 invokestatic #7, 4 ireturn
+    let with_a_call_not_found = [ILOAD_0, INVOKESTATIC, 0, 7, IRETURN];
     // longer than a small method is: 33 bytes
     let mut long = vec![ILOAD_0];
     long.extend([ICONST_1, IADD].repeat(15));
     long.extend([NOP, IRETURN]);
     assert_eq!(long.len(), 33);
-    for (bytecode, locals) in [
-        (&with_a_branch[..], 1),
-        (&with_a_call[..], 1),
-        (&long[..], 1),
+    for (bytecode, locals, runs) in [
+        (&with_a_branch[..], 1, true),
+        (&with_a_call[..], 1, true),
+        // the tests have no table of classes to find the method of that constant in
+        (&with_a_call_not_found[..], 1, false),
+        (&long[..], 1, true),
         // with a local that is no argument
-        (&TWICE[..], 2),
+        (&TWICE[..], 2, true),
     ] {
         let class_of_this = Calls::new();
-        class_of_this.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+        let branches = class_of_this.small_method(1, 1, "(I)I", &with_a_branch, Called::Static);
+        class_of_this.compile(branches);
         let callee = class_of_this.small_method(locals, 3, "(I)I", bytecode, Called::Static);
         //  0 iload_0, 1 invokestatic #3, 4 ireturn
         let caller = class_of_this.method(
@@ -1215,12 +1225,273 @@ fn should_call_a_method_that_is_not_one_to_have_inside() {
             (1, 1, 1),
             "{bytecode:?}"
         );
+        if !runs {
+            continue;
+        }
         class_of_this.compile(callee);
         let (ended, _, called) = run_the_calls(caller, |frame| frame.set_local(0, 5));
         assert!(ended.is_ok(), "{bytecode:?}: {ended:?}");
         assert!(called >= 1, "{bytecode:?}");
     }
     let _ = class;
+}
+
+#[test]
+fn should_have_a_small_method_that_calls_a_small_method_inside() {
+    let class = Calls::new();
+    class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+    // a method that calls it:  0 iload_0, 1 invokestatic #1, 4 iconst_1, iadd, ireturn
+    class.small_method(1, 3, "(I)I", &TWICE_AND_ONE, Called::Static);
+    //  0 iload_0 (below the call), 1 iload_0, 2 invokestatic #3, 5 iadd, 6 ireturn
+    let caller = class.method(
+        2,
+        "(I)I",
+        &[ILOAD_0, ILOAD_0, INVOKESTATIC, 0, 3, IADD, IRETURN],
+        Vec::new(),
+        Called::Static,
+    );
+    // the call is among the instructions in machine code, and so is the call inside it
+    assert_eq!(made_of_the_caller(&class, caller), (4, 0, 1));
+    for n in [0, 7, -3, i32::MAX] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, n));
+        assert_eq!(ended, Ok(vec![n.wrapping_mul(3).wrapping_add(1)]), "{n}");
+        // the code calls no code and does not leave
+        assert_eq!((entered, called), (1, 0), "{n}");
+    }
+}
+
+#[test]
+fn should_give_a_method_inside_a_method_inside_its_arguments() {
+    let class = Calls::new();
+    //  0 lload_0, 1 iload_2, 2 i2l, 3 lsub, 4 lreturn: a `long` less an `int`
+    let less = [LLOAD_0, ILOAD_2, I2L, LSUB, LRETURN];
+    class.small_method(3, 1, "(JI)J", &less, Called::Static);
+    //  0 iload_0, 1 i2l (below the call), 2 lload_1, 3 iload_0, 4 invokestatic #1, 7 lmul,
+    //  8 lreturn: the `int` times what the first method gives
+    let times = [
+        ILOAD_0,
+        I2L,
+        LLOAD_1,
+        ILOAD_0,
+        INVOKESTATIC,
+        0,
+        1,
+        LMUL,
+        LRETURN,
+    ];
+    class.small_method(3, 3, "(IJ)J", &times, Called::Static);
+    //  0 iload_0 (below the call), 1 iload_0, 2 lload_1, 3 invokestatic #3, 6 l2i, 7 iadd,
+    //  8 ireturn
+    let caller = class.method(
+        2,
+        "(IJ)I",
+        &[
+            ILOAD_0,
+            ILOAD_0,
+            LLOAD_1,
+            INVOKESTATIC,
+            0,
+            3,
+            L2I,
+            IADD,
+            IRETURN,
+        ],
+        Vec::new(),
+        Called::Static,
+    );
+    assert_eq!(made_of_the_caller(&class, caller), (6, 0, 1));
+    for (i, j) in [(3i32, 5_000_000_000i64), (-7, 11), (0, i64::MIN)] {
+        let (ended, entered, called) = run_the_calls(caller, |frame| {
+            frame.set_local(0, i);
+            frame.set_local(1, j);
+        });
+        let times = i64::from(i).wrapping_mul(j.wrapping_sub(i64::from(i)));
+        assert_eq!(ended, Ok(vec![i.wrapping_add(times as i32)]), "{i} {j}");
+        assert_eq!((entered, called), (1, 0), "{i} {j}");
+    }
+}
+
+#[test]
+fn should_have_the_methods_of_a_call_on_an_object_inside_one_another() {
+    let class = Calls::new();
+    // a class with a field that the interpreter has found, by the constant 9
+    let of_a_class = layout(990_350, 24, &[("Test", &[("number", "I")])]);
+    let number = of_a_class.field("Test", "number").unwrap();
+    class.refs.fields().note(9, number);
+    let object = HEAP.create_instance(JavaInstance::new(of_a_class));
+    // As a constructor and the one of its superclass:  0 return, which `invokespecial`
+    // calls, and  0 aload_0, 1 invokespecial #1, 4 aload_0, 5 iload_1, 6 putfield #9, 9 return
+    class.small_method(1, 1, "()V", &[RETURN], Called::OnAnObject);
+    let sets = [
+        ALOAD_0,
+        INVOKESPECIAL,
+        0,
+        1,
+        ALOAD_0,
+        ILOAD_1,
+        PUTFIELD,
+        0,
+        9,
+        RETURN,
+    ];
+    class.small_method(2, 3, "(I)V", &sets, Called::OnAnObject);
+    //  0 iload_1 (below the call), 1 aload_0, 2 iload_1, 3 invokespecial #3, 6 return
+    let caller = [ILOAD_1, ALOAD_0, ILOAD_1, INVOKESPECIAL, 0, 3, RETURN];
+    let both_ways = BothWays::of_a_class(&caller, Some(class.refs));
+    assert_eq!(
+        (both_ways.made.in_machine_code, both_ways.made.by_a_function),
+        (4, 0)
+    );
+    let (_, _, stack) = both_ways.run(|frame| {
+        frame.set_local_slot(0, Slot::Ref(object));
+        frame.set_local(1, 77);
+    });
+    assert_eq!(stack, [Slot::Value(77)]);
+    assert_eq!(HEAP.get_object_field_word(object, number.word).unwrap(), 77);
+
+    // On null the code leaves at its own call, whichever method inside finds it, with the
+    // operand stack as it was before that call: nothing is written.
+    let (pc, _, stack) = both_ways.run_the_code(|frame| {
+        frame.set_local_slot(0, Slot::Ref(0));
+        frame.set_local(1, 5);
+    });
+    assert_eq!(pc, 3);
+    assert_eq!(stack, [Slot::Value(5), Slot::Ref(0), Slot::Value(5)]);
+    assert_eq!(HEAP.get_object_field_word(object, number.word).unwrap(), 77);
+}
+
+#[test]
+fn should_leave_at_the_call_of_the_code_when_a_method_inside_a_method_inside_fails_a_check() {
+    let class = Calls::new();
+    //  0 iload_0, 1 iload_1, 2 idiv, 3 ireturn
+    let divides = [ILOAD_0, ILOAD_1, IDIV, IRETURN];
+    class.small_method(2, 1, "(II)I", &divides, Called::Static);
+    //  0 iload_1 (below the call), 1 iload_0, 2 iload_1, 3 invokestatic #1, 6 iadd, 7 ireturn
+    let calls_it = [ILOAD_1, ILOAD_0, ILOAD_1, INVOKESTATIC, 0, 1, IADD, IRETURN];
+    class.small_method(2, 3, "(II)I", &calls_it, Called::Static);
+    //  0 iload_0 (below the call), 1 iload_0, 2 iload_1, 3 invokestatic #3, 6 iadd, 7 return
+    let caller = [ILOAD_0, ILOAD_0, ILOAD_1, INVOKESTATIC, 0, 3, IADD, RETURN];
+    let both_ways = BothWays::of_a_class(&caller, Some(class.refs));
+    assert_eq!(
+        (both_ways.made.in_machine_code, both_ways.made.by_a_function),
+        (5, 0)
+    );
+    for (a, b) in [(100, 7), (-9, 2), (i32::MIN, -1)] {
+        let (_, _, stack) = both_ways.run(|frame| {
+            frame.set_local(0, a);
+            frame.set_local(1, b);
+        });
+        let sum = a.wrapping_add(b).wrapping_add(a.wrapping_div(b));
+        assert_eq!(stack, [Slot::Value(sum)], "{a} / {b}");
+    }
+    // A division by zero in the method that is two calls deep leaves at the call of the
+    // code, with the operand stack as it was before that call: the interpreter makes the
+    // calls from there, each in a frame of its own.
+    let (pc, _, stack) = both_ways.run_the_code(|frame| {
+        frame.set_local(0, 100);
+        frame.set_local(1, 0);
+    });
+    assert_eq!(pc, 3);
+    assert_eq!(stack, [Slot::Value(100), Slot::Value(100), Slot::Value(0)]);
+}
+
+#[test]
+fn should_call_a_method_whose_calls_are_too_deep_or_too_long_or_come_after_a_write() {
+    //  0 iload_0, 1 invokestatic #n, 4 ireturn, for the constant n
+    let calls = |constant: u8| [ILOAD_0, INVOKESTATIC, 0, constant, IRETURN];
+    // What the code makes of a caller of the method of the constant 3: the three counts of
+    // its log.
+    let made_of_a_caller = |class: &Calls| {
+        let caller = class.method(2, "(I)I", &calls(3), Vec::new(), Called::Static);
+        made_of_the_caller(class, caller)
+    };
+
+    // Four methods inside one another are the most: the method of the constant 3 calls
+    // that of 4, and so on down to 6, which calls the one that doubles.
+    let class = Calls::new();
+    class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+    class.small_method(1, 6, "(I)I", &calls(1), Called::Static);
+    class.small_method(1, 5, "(I)I", &calls(6), Called::Static);
+    class.small_method(1, 4, "(I)I", &calls(5), Called::Static);
+    let four_deep = class.small_method(1, 3, "(I)I", &calls(4), Called::Static);
+    // five deep: the call is made, by the function of the VM
+    assert_eq!(made_of_a_caller(&class), (1, 1, 1));
+    // The method that is called has the four below it inside: its own call is no call.
+    assert_eq!(made_of_the_caller(&class, four_deep), (2, 0, 1));
+    let caller = class.method(7, "(I)I", &calls(4), Vec::new(), Called::Static);
+    assert_eq!(made_of_the_caller(&class, caller), (2, 0, 1));
+    let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, 21));
+    assert_eq!((ended, entered, called), (Ok(vec![42]), 1, 0));
+
+    // The methods of one call have 64 bytes together at the most. Two of 31 bytes and one
+    // of 5 are 67:  0 iload_0, thirteen times iconst_1 and iadd, 27 invokestatic, 30 ireturn
+    let long_and_calls = |constant: u8| {
+        let mut long = vec![ILOAD_0];
+        long.extend([ICONST_1, IADD].repeat(13));
+        long.extend([INVOKESTATIC, 0, constant, IRETURN]);
+        assert_eq!(long.len(), 31);
+        long
+    };
+    let class = Calls::new();
+    class.small_method(1, 1, "(I)I", &calls(8), Called::Static);
+    class.small_method(1, 8, "(I)I", &TWICE, Called::Static);
+    class.small_method(1, 4, "(I)I", &long_and_calls(1), Called::Static);
+    class.small_method(1, 3, "(I)I", &long_and_calls(4), Called::Static);
+    assert_eq!(made_of_a_caller(&class), (1, 1, 1));
+    // with one of them alone, 31 bytes and 5 and 4, the call is no call
+    let caller = class.method(7, "(I)I", &calls(4), Vec::new(), Called::Static);
+    assert_eq!(made_of_the_caller(&class, caller), (2, 0, 1));
+
+    // Nothing comes after the one write but the return: a method that calls after it
+    // wrote, and one that calls a method that writes and then goes on, are called.
+    let of_a_class = layout(990_351, 24, &[("Test", &[("number", "I")])]);
+    let number = of_a_class.field("Test", "number").unwrap();
+    //  0 aload_0, 1 iload_1, 2 putfield #9, 5 iload_1, 6 invokestatic #1, 9 ireturn
+    let writes_and_calls = [
+        ALOAD_0,
+        ILOAD_1,
+        PUTFIELD,
+        0,
+        9,
+        ILOAD_1,
+        INVOKESTATIC,
+        0,
+        1,
+        IRETURN,
+    ];
+    //  0 aload_0, 1 iload_1, 2 putfield #9, 5 return
+    let writes = [ALOAD_0, ILOAD_1, PUTFIELD, 0, 9, RETURN];
+    //  0 aload_0, 1 iload_1, 2 invokestatic #4, 5 iload_1, 6 iconst_1, 7 iadd, 8 ireturn
+    let calls_and_goes_on = [
+        ALOAD_0,
+        ILOAD_1,
+        INVOKESTATIC,
+        0,
+        4,
+        ILOAD_1,
+        ICONST_1,
+        IADD,
+        IRETURN,
+    ];
+    //  0 iload_1 (below the call), 1 aload_0, 2 iload_1, 3 invokestatic #4, 6 ireturn
+    let calls_and_returns = [ILOAD_1, ALOAD_0, ILOAD_1, INVOKESTATIC, 0, 4, IRETURN];
+    let signature = "(Ljava/lang/Object;I)I";
+    //  0 aload_0, 1 iload_1, 2 invokestatic #3, 5 ireturn
+    let calls_the_third = [ALOAD_0, ILOAD_1, INVOKESTATIC, 0, 3, IRETURN];
+    for (third, counts) in [
+        (&writes_and_calls[..], (2, 1, 1)),
+        (&calls_and_goes_on[..], (2, 1, 1)),
+        // with the return alone after the call of the method that writes, the call is no call
+        (&calls_and_returns[..], (3, 0, 1)),
+    ] {
+        let class = Calls::new();
+        class.refs.fields().note(9, number);
+        class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+        class.small_method(2, 4, "(Ljava/lang/Object;I)V", &writes, Called::Static);
+        class.small_method(2, 3, signature, third, Called::Static);
+        let caller = class.method(2, signature, &calls_the_third, Vec::new(), Called::Static);
+        assert_eq!(made_of_the_caller(&class, caller), counts, "{third:?}");
+    }
 }
 
 #[test]
@@ -1723,6 +1994,32 @@ fn should_take_what_a_call_on_an_object_returns_whichever_way_it_is_made() {
     let (ended, _, called) = run_the_calls(caller, on(met));
     assert_eq!(ended, Ok(vec![7 + 5_000_000_007i64 as i32 + 1_000]));
     assert_eq!(called, 0);
+}
+
+#[test]
+fn should_have_what_the_method_of_a_class_calls_inside_a_call_on_an_object() {
+    let signature = "(Ljava/lang/Object;)I";
+    let callers: [((u8, bool), &[u8]); 2] = [
+        ((5, false), &VALUE_AND_TEN),
+        ((6, true), &VALUE_BY_THE_INTERFACE_AND_TEN),
+    ];
+    for (constant, bytecode) in callers {
+        let class = Calls::new();
+        let object = object_of_a_class(71);
+        class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
+        // As the method of the class of a lambda, which calls the method with the body:
+        //  0 iconst_3, 1 invokestatic #1, 4 ireturn
+        let calls = [ICONST_3, INVOKESTATIC, 0, 1, IRETURN];
+        class.small_method_of_the_class_of(1, object, constant, "()I", &calls);
+        let caller = class.method(2, signature, bytecode, Vec::new(), Called::Static);
+        class.compile(caller);
+
+        // the code calls no code: the method of the class and what it calls are inside
+        let on_it = |frame: &mut StackFrame| frame.set_local(0, Slot::Ref(object));
+        let (ended, entered, called) = run_the_calls(caller, on_it);
+        assert_eq!(ended, Ok(vec![16]), "{constant:?}");
+        assert_eq!((entered, called), (1, 0), "{constant:?}");
+    }
 }
 
 #[test]

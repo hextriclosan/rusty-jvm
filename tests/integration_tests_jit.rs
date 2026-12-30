@@ -1765,14 +1765,16 @@ fn should_have_a_small_method_inside_the_code_that_calls_it() {
     }
     // the one with a branch is called, and has code
     assert_compiled(&compiled, &["isSmall(I)Z"]);
-    // a constructor has the one of `Object` in itself, and a method the one of its
-    // superclass
-    for method in ["$Shape.<init>(I)V", "$Square.twiceTheCorners()I"] {
-        assert_eq!(by_a_function_of(&compiled, method), 0, "{method}");
-    }
-    // the loop of fields makes an object and calls its constructor: the two methods that
-    // write are inside it
-    assert_eq!(by_a_function_of(&compiled, "fields(I)J"), 2);
+    // a constructor has the one of `Object` in itself
+    assert_eq!(by_a_function_of(&compiled, "$Shape.<init>(I)V"), 0);
+    // A method that calls the one of its superclass is inside the loop that calls it, with
+    // that one inside it: it has no code of its own.
+    let calls_the_superclass = "$Square.twiceTheCorners()I";
+    assert!(!names_of(&compiled).contains(&calls_the_superclass));
+    // The method of the loop of fields makes an object. The constructor, which has that of
+    // `Object` inside and writes a field last, is inside it, and so are the two methods
+    // that write.
+    assert_eq!(by_a_function_of(&compiled, "fields(I)J"), 1);
 }
 
 #[test]
@@ -1827,6 +1829,68 @@ fn should_have_the_small_method_of_a_class_inside_a_call_on_an_object() {
     assert_compiled(&compiled, &["$Line.late()I", "$Dot.late()I"]);
     // and so are those of a call that has met three classes
     assert_compiled(&compiled, &["$Line.sides()I", "$Dot.sides()I"]);
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_have_small_methods_inside_one_another_in_the_code_that_calls_them() {
+    // A small method that calls a small method, by `invokestatic` or by `invokespecial`, is
+    // inside the code of a caller with the method that it calls, up to four of them inside
+    // one another. The fixture has static methods three calls deep; a constructor with
+    // those of its superclasses, down to that of `Object`, and a field written last; four
+    // lambdas, whose classes have a method that calls the method with the body; six methods
+    // that call each other, which is deeper than the code takes; and a division by zero and
+    // a read of a field of null, each three calls deep: the exception has the frames of the
+    // three methods, with their lines. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.SmallMethodsInsideOneAnotherExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "statics: 22501500",
+            "constructors: 13495500 Empty",
+            "lambdas: 27048000",
+            "deep: 4516500",
+            "thrown: 58354 | / by zero in divided:71 from dividedAndOne:75 from dividedTwice:79 from thrown:159 | Cannot read field \"id\" because \"<parameter1>\" is null in idOf:83 from idOfAndOne:87 from idOfTwice:91 from thrown:164",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+
+    // With a threshold of 2 a loop gets its code when it has run a round. The methods that
+    // only such a loop calls, and those that they call, are never called again: they have
+    // no code of their own. Among them are the methods of the classes of the lambdas, and
+    // the methods with the bodies of the lambdas.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    let names = names_of(&compiled);
+    for inside in [
+        "scaled(IJ)J",
+        "twiceAndOne(I)I",
+        "$Named.<init>(I)V",
+        "$Named.idTwice()I",
+        "$Empty.<init>()V",
+    ] {
+        assert!(!names.contains(&inside), "{inside}");
+    }
+    let of_a_lambda = names
+        .iter()
+        .find(|name| name.contains("Lambda") || name.contains("lambda$"));
+    assert_eq!(of_a_lambda, None);
+    // the loop of static methods calls nothing
+    assert_eq!(by_a_function_of(&compiled, "statics(I)J"), 0);
+
+    // Of the six methods that call each other, the code of the loop calls the first, which
+    // calls the second, which has the four after it inside.
+    assert_compiled(&compiled, &["six(I)I", "five(I)I"]);
+    assert_eq!(by_a_function_of(&compiled, "deep(I)J"), 1);
+    assert_eq!(by_a_function_of(&compiled, "six(I)I"), 1);
+    assert_eq!(by_a_function_of(&compiled, "five(I)I"), 0);
+    for inside in ["four(I)I", "three(I)I", "two(I)I", "one(I)I"] {
+        assert!(!names.contains(&inside), "{inside}");
+    }
 }
 
 #[test]
