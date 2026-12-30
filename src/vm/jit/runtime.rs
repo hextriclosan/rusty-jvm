@@ -18,6 +18,7 @@ use crate::vm::heap::java_instance::{
 use crate::vm::heap::layout::Layout;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRef;
+use crate::vm::method_area::constant_refs::Loaded;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::java_method::JavaMethod;
@@ -320,6 +321,20 @@ pub(super) fn method_of_a_call(
     }?;
     let chunks = target.argument_chunks() + usize::from(special);
     runs_in_a_frame(target.method(), chunks).then_some(called)
+}
+
+/// What the interpreter keeps for the constant at `index` that an `ldc` loads, of the class
+/// that `refs` is of: the number, or the reference to an object that the VM holds for good.
+/// `None` if the constant was not loaded yet, or is none that is kept.
+pub(super) fn loaded_constant(refs: &Refs, index: u16) -> Option<Loaded> {
+    refs.constants().get(index)
+}
+
+/// Whether the load of the constant at `index`, of the class that `refs` is of, waits for the
+/// interpreter to load the constant: it will be kept, and is not yet.
+pub(super) fn waits_for_a_constant(refs: &Refs, index: u16) -> bool {
+    let constants = refs.constants();
+    constants.keeps(index) && constants.get(index).is_none()
 }
 
 /// The constant at `index`, of the class that `refs` is of, if compiled code can call by it

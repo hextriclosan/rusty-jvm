@@ -1655,6 +1655,61 @@ fn should_have_the_operand_stack_in_the_frame_where_the_vm_looks() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_the_constants_that_were_loaded_in_the_code() {
+    // `ldc`, `ldc_w` and `ldc2_w` put what the interpreter keeps for their constant on the
+    // operand stack, by machine code that has the number or the reference in itself. The
+    // loops of the fixture load an `int`, two `long`s, a `float` and two `double`s that no
+    // instruction has in itself, strings and classes, and ask whether the string of a
+    // constant is one object whichever code loads it. The three ways write what the
+    // reference JVM writes.
+    const CLASS: &str = "samples.jit.LoadedConstantsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "mixed: -2087402786609576711",
+            "parts: 6.161124919083855E11",
+            "objects: 61000",
+            "a string is one object: 6000",
+        ],
+    );
+    let numbers = ["mixed(I)J", "parts(I)D"];
+    let of = |compiled: &[(&str, Compiled)], method: &str| -> Vec<Compiled> {
+        let of_the_method = compiled.iter().filter(|(compiled, _)| *compiled == method);
+        of_the_method.map(|(_, compiled)| *compiled).collect()
+    };
+
+    // A method that is compiled when it has run a round has loaded the constants of its
+    // loop: all of it is machine code, but for its return.
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_in_machine_code_or_by_the_handler(&compiled);
+    if !every_method_is_compiled_before_it_runs() {
+        for method in numbers {
+            let [made] = of(&compiled, method)[..] else {
+                panic!("{method} is compiled once");
+            };
+            assert_eq!(made.by_the_handler, 1, "{method}");
+        }
+    }
+
+    // A method that is compiled before it has run has loaded none: its loads go by the
+    // handler, which loads the constants and keeps them, and the method is compiled again
+    // with them when its code has waited long (`docs/jit.md` §3).
+    let first = compiled_of_the_class(&before_it_ran, CLASS);
+    let again = compiled_again_of_the_class(&before_it_ran, CLASS);
+    for method in numbers {
+        let [first] = of(&first, method)[..] else {
+            panic!("{method} is compiled once at first");
+        };
+        // the four loads of its loop, and its return
+        assert_eq!(first.by_the_handler, 5, "{method}");
+        let last = *of(&again, method).last().expect("it is compiled again");
+        assert_eq!(last.by_the_handler, 1, "{method}");
+        assert_eq!(last.in_machine_code, first.in_machine_code + 4, "{method}");
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

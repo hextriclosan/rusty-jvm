@@ -126,6 +126,21 @@ impl Refs {
         }))
     }
 
+    /// For a unit test of the compiler: [`Self::for_a_test`], of a class whose instructions
+    /// load the constants `loads`, each with whether it is a `long` or a `double`.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn for_a_test_that_loads(
+        constants: usize,
+        loads: impl IntoIterator<Item = (usize, bool)>,
+    ) -> &'static Self {
+        Box::leak(Box::new(Self {
+            fields: FieldRefs::new(constants, constants),
+            methods: MethodRefs::new(constants, 0..constants),
+            classes: ClassRefs::new(constants, 0..constants),
+            constants: ConstantRefs::new(constants, loads),
+        }))
+    }
+
     pub(crate) fn classes(&self) -> &ClassRefs {
         &self.classes
     }
