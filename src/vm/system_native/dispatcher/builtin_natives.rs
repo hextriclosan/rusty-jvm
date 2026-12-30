@@ -164,6 +164,7 @@ jni_types! {
     file                      : ref   | i32  | jobject      | "Ljava/io/File;";
     file_descriptor           : ref   | i32  | jobject      | "Ljava/io/FileDescriptor;";
     inet_address              : ref   | i32  | jobject      | "Ljava/net/InetAddress;";
+    inet_address_array        : ref   | i32  | jobjectArray | "[Ljava/net/InetAddress;";
     network_interface         : ref   | i32  | jobject      | "Ljava/net/NetworkInterface;";
     print_stream              : ref   | i32  | jobject      | "Ljava/io/PrintStream;";
     byte_buffer               : ref   | i32  | jobject      | "Ljava/nio/ByteBuffer;";
@@ -518,7 +519,11 @@ builtin_natives! {
     "java/net/InetAddress": static fn isIPv4Available() -> boolean => sn::inet_address::is_ipv4_available;
     "java/net/InetAddress": static fn isIPv6Supported() -> boolean => sn::inet_address::is_ipv6_supported;
     "java/net/Inet4Address": static fn init() -> void => sn::inet_address::init;
+    "java/net/Inet4AddressImpl": instance fn getLocalHostName() -> string => sn::inet_address_impl::get_local_host_name;
+    "java/net/Inet4AddressImpl": instance fn lookupAllHostAddr(host: string) -> inet_address_array => sn::inet_address_impl::lookup_all_host_addr_of_ipv4;
     "java/net/Inet6Address": static fn init() -> void => sn::inet_address::init;
+    "java/net/Inet6AddressImpl": instance fn getLocalHostName() -> string => sn::inet_address_impl::get_local_host_name;
+    "java/net/Inet6AddressImpl": instance fn lookupAllHostAddr(host: string, characteristics: int) -> inet_address_array => sn::inet_address_impl::lookup_all_host_addr;
 
     "java/net/NetworkInterface": static fn init() -> void => sn::network_interface::init;
     "java/net/NetworkInterface": static fn getAll() -> network_interface_array => sn::network_interface::get_all;

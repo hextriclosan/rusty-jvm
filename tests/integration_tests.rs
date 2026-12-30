@@ -3284,6 +3284,20 @@ fn should_match_host_locale_properties(#[case] locale_envs: &[(&str, &str)]) {
 }
 
 #[test]
+fn should_find_hosts_by_their_names() {
+    // The name of this host, and the addresses of a host by its name: the local host, the
+    // addresses of `localhost` in the order of the JDK, an address that is written as numbers,
+    // and a name that no host has, which throws `UnknownHostException`. What a system knows
+    // of its hosts differs from machine to machine: the output is that of the reference JVM
+    // on the same one.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.network.hostnames.HostNamesExample",
+        Success,
+    );
+}
+
+#[test]
 fn should_read_the_environment_of_the_process() {
     // `System.getenv`: a variable by its name, one with an empty value, one with a `=` in its
     // value, one that is not set, a name in lower case, which only Windows finds, and all of

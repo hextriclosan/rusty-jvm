@@ -327,6 +327,26 @@ fn create_inet_address(address: &NetAddr, interface_ref: i32) -> Result<i32> {
     }
 }
 
+/// The `InetAddress` of `ip`, as a lookup of the host `host_name_ref` gives it: an address
+/// with the name of the host that was looked up. One of IPv6 has the scope `scope_id` if
+/// that is not zero, as a number, with no interface named for it.
+pub(crate) fn create_inet_address_of_a_host(
+    ip: IpAddr,
+    scope_id: u32,
+    host_name_ref: i32,
+) -> Result<i32> {
+    let address = NetAddr {
+        ip,
+        scope_id: scope_id as i32,
+        broadcast: None,
+        prefix: None,
+    };
+    let address_ref = create_inet_address(&address, 0)?;
+    let holder_ref = HEAP.get_object_field_value(address_ref, INET_ADDRESS, "holder")?[0];
+    set_field(holder_ref, INET_ADDRESS_HOLDER, "hostName", host_name_ref)?;
+    Ok(address_ref)
+}
+
 fn create_inet4_address(ip: Ipv4Addr) -> Result<i32> {
     let address_ref = Executor::invoke_default_constructor(INET4_ADDRESS)?;
     let holder_ref = HEAP.get_object_field_value(address_ref, INET_ADDRESS, "holder")?[0];
