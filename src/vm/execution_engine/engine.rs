@@ -198,6 +198,14 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// Forgets what VM code noted as in flight for the instruction that is done: what a step
+    /// does first for the instruction before it. Compiled code has it done after an
+    /// instruction that it does by a function of its own, which makes an object: the object
+    /// is in the frame by then.
+    pub(crate) fn forget_what_is_in_flight(&self) {
+        self.in_flight.release();
+    }
+
     /// [`Self::step`] as a function that is called: for compiled code, which does by it each
     /// instruction it has no machine code for. The loop of a run with no compiler has the
     /// step as a part of itself.

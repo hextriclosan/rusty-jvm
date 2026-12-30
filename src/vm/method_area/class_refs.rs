@@ -80,6 +80,15 @@ impl ClassRefs {
     }
 }
 
+impl ClassRefs {
+    /// The class the constant at `index` names, if it was read and is kept: for whoever only
+    /// goes by what was found, as the just-in-time compiler does.
+    pub(crate) fn kept(&self, index: u16) -> Option<&ClassRef> {
+        let number = self.numbers.get(usize::from(index))?;
+        self.found.get(usize::from(*number))?.get()
+    }
+}
+
 /// A constant that names a class, read out of the pool, and what was found for it so far.
 #[derive(Debug)]
 pub(crate) struct ClassRef {
@@ -159,6 +168,18 @@ mod tests {
 
     fn class_ref() -> ClassRef {
         ClassRef::new("Shape".to_string())
+    }
+
+    #[test]
+    fn should_give_a_class_that_is_kept_only_once_it_was_read() {
+        let refs = ClassRefs::new(4, [2]);
+        assert!(refs.kept(2).is_none());
+        refs.get_or_read(2, || Ok(ClassRef::new("Shape".to_string())))
+            .unwrap();
+        assert_eq!(refs.kept(2).unwrap().name(), "Shape");
+        // a constant that names no class, and one that the class does not have
+        assert!(refs.kept(1).is_none());
+        assert!(refs.kept(9).is_none());
     }
 
     #[test]

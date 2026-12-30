@@ -11,10 +11,11 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::Element;
-use crate::vm::heap::layout::Kind;
+use crate::vm::heap::java_instance::{Element, JavaInstance};
+use crate::vm::heap::layout::{Kind, Layout};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::field::FieldValue;
+use crate::vm::method_area::java_class::Refs;
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
@@ -382,6 +383,66 @@ pub(super) unsafe extern "C" fn put_field(below: *mut Slot, word: u64, kind: u64
     match HEAP.set_object_field_word(reference, word as usize, value) {
         Ok(()) => GOES_ON,
         Err(_) => LEFT,
+    }
+}
+
+/// The layout that the interpreter keeps for the class that the constant at `index` names, of
+/// the class that `refs` is of: what `new` makes an instance by, kept once the class is
+/// initialized. `None` if nothing is kept yet.
+pub(super) fn layout_of_new(refs: &Refs, index: u16) -> Option<&'static Layout> {
+    refs.classes().kept(index)?.of_new()
+}
+
+/// `new` for compiled code, of a class whose layout the interpreter keeps, which it does once
+/// the class is initialized: makes an instance by `layout`, every field of it zero, and puts
+/// the reference to it on the operand stack of the frame.
+///
+/// The instruction is the one at `pc`, and the operand stack is `depth` slots deep before it.
+/// Both are written to the frame first, as [`step`] writes them: the heap may be collected to
+/// make room for the instance, and the roots of a frame are told by where it is.
+///
+/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: there is no room for the
+/// instance. The frame is then as it was before the instruction, and the interpreter does the
+/// instruction, and throws the `OutOfMemoryError`.
+///
+/// It never unwinds into the code that called it: a panic is kept in the context, as [`step`]
+/// keeps one.
+///
+/// # Safety
+///
+/// `context` is what [`enter`] gave the code, and `layout` the layout that the code was made
+/// with, which lives as long as the VM does.
+pub(super) unsafe extern "C" fn new_instance(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    layout: *const Layout,
+) -> i64 {
+    // SAFETY: as in `step`, and a layout is kept for good.
+    let (context, layout) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*layout) };
+    if !context.write_back(pc, depth) {
+        return LEFT;
+    }
+    let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // the locals that hold a reference are told by the instruction that the frame is at
+        context.frames.last_mut()?.set_bci(pc as usize);
+        let instance = JavaInstance::new(layout);
+        gc::make_room(instance.size()).ok()?;
+        let reference = HEAP.create_instance(instance);
+        let frame = context.frames.last_mut()?;
+        frame.push(Slot::Ref(reference)).ok()
+    }));
+    match made {
+        Ok(Some(())) => {
+            // the instance is in the frame, which holds it from here on
+            context.run.forget_what_is_in_flight();
+            GOES_ON
+        }
+        Ok(None) => LEFT,
+        Err(panic) => {
+            context.panicked = Some(panic);
+            LEFT
+        }
     }
 }
 
