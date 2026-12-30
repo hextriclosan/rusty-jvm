@@ -61,13 +61,13 @@ use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
     array_length, call_interface, call_special, call_static, call_virtual, cast, drem, frem,
-    get_element, get_field, leaves_at, new_instance, number_of, overfull_flag, poll, put_element,
-    put_field, return_, step, Entry, GOES_ON, LEFT, ON,
+    get_element, leaves_at, new_instance, number_of, overfull_flag, poll, put_element, return_,
+    step, way_to_an_instance, Entry, WayToAnInstance, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
-use crate::vm::heap::layout::{Field, Kind, Layout};
+use crate::vm::heap::layout::{Kind, Layout};
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
@@ -138,8 +138,6 @@ struct Code<'a, 'b> {
     /// What the interpreter has found of the constants of the method's class, if anything is
     /// kept of it: the code is made by what is found when the method is compiled.
     refs: Option<&'static Refs>,
-    /// `runtime::get_field` and `runtime::put_field`, as the code calls them.
-    of_fields: [(SigRef, usize); 2],
     /// `runtime::get_element` and `runtime::put_element`, as the code calls them, and
     /// `runtime::array_length`.
     of_elements: [(SigRef, usize); 2],
@@ -153,6 +151,8 @@ struct Code<'a, 'b> {
     /// Where the code goes by the number of a block, or leaves if the number is of none:
     /// with what a function of the VM returned that can leave the frame elsewhere.
     dispatch: Block,
+    /// The way from a reference to a word of an instance.
+    to_an_instance: WayToAnInstance,
 }
 
 /// The instructions that call a method by a function of the VM which calls the code of the
@@ -277,6 +277,114 @@ impl Code<'_, '_> {
         self.builder.ins().jump(self.leave, &[]);
 
         self.builder.switch_to_block(holds);
+    }
+
+    /// [`Self::leave_if`] for an instruction with more checks than one: all of them leave
+    /// by one piece of code, `leaving`, which is written with the first.
+    fn leave_by(&mut self, leaving: &mut Option<Block>, fails: Value, pc: usize, depth: usize) {
+        let holds = self.builder.create_block();
+        match *leaving {
+            Some(written) => {
+                self.builder.ins().brif(fails, written, &[], holds, &[]);
+            }
+            None => {
+                let block = self.builder.create_block();
+                self.builder.set_cold_block(block);
+                self.builder.ins().brif(fails, block, &[], holds, &[]);
+                self.builder.switch_to_block(block);
+                let (signature, address) = self.leaves_at;
+                let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
+                let at = self.builder.ins().iconst(types::I64, pc as i64);
+                let deep = self.builder.ins().iconst(types::I64, depth as i64);
+                self.builder
+                    .ins()
+                    .call_indirect(signature, leaves_at, &[self.context, at, deep]);
+                self.builder.ins().jump(self.leave, &[]);
+                *leaving = Some(block);
+            }
+        }
+        self.builder.switch_to_block(holds);
+    }
+
+    /// Where the word `word` is of the instance that `reference` refers to, 32 bits that the
+    /// instruction at `pc` has from its operand stack of `depth` slots: for a field that the
+    /// code reads and writes in place. It goes the way of the heap: the chunk of the
+    /// reference, its slot, the object, and what describes the object.
+    ///
+    /// The code leaves at the instruction, with nothing of it done, where the interpreter
+    /// fails for the reference: it is null or no reference of an object, the object is no
+    /// instance, or the instance has no such word. The interpreter then does the
+    /// instruction, and throws.
+    fn word_of_an_instance(
+        &mut self,
+        reference: Value,
+        word: usize,
+        pc: usize,
+        depth: usize,
+    ) -> Value {
+        let way = self.to_an_instance;
+        let (flags, mut leaving) = (Self::flags(), None);
+        // null, and what is no reference: no chunk has a number of such bits
+        let none = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThanOrEqual, reference, 0);
+        self.leave_by(&mut leaving, none, pc, depth);
+
+        // the chunk, which is not made for a reference that was never given out
+        let reference = self.builder.ins().uextend(types::I64, reference);
+        let chunk = self
+            .builder
+            .ins()
+            .ushr_imm_u(reference, i64::from(way.bits_of_a_slot));
+        let chunk = self.builder.ins().ishl_imm_u(chunk, 3);
+        let chunks = self.builder.ins().iconst(types::I64, way.chunks as i64);
+        let chunk = self.builder.ins().iadd(chunks, chunk);
+        let slots = self
+            .builder
+            .ins()
+            .atomic_load(types::I64, MemFlagsData::new(), chunk);
+        let none = self.builder.ins().icmp_imm_s(IntCC::Equal, slots, 0);
+        self.leave_by(&mut leaving, none, pc, depth);
+
+        // the slot, which is null for an object that was collected
+        let slot = self
+            .builder
+            .ins()
+            .band_imm_u(reference, (1i64 << way.bits_of_a_slot) - 1);
+        let slot = self.builder.ins().ishl_imm_u(slot, 3);
+        let slot = self.builder.ins().iadd(slots, slot);
+        let object = self
+            .builder
+            .ins()
+            .atomic_load(types::I64, MemFlagsData::new(), slot);
+        let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
+        self.leave_by(&mut leaving, none, pc, depth);
+
+        // what describes the object: an instance, with the word
+        let described_by = self.builder.ins().load(types::I64, flags, object, 0);
+        let kind = self
+            .builder
+            .ins()
+            .load(types::I8, flags, described_by, way.kind_at);
+        let words =
+            self.builder
+                .ins()
+                .load(types::I64, flags, described_by, way.number_of_words_at);
+        let other = self.builder.ins().icmp_imm_s(
+            IntCC::NotEqual,
+            kind,
+            i64::from(way.kind_of_an_instance),
+        );
+        let short =
+            self.builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, words, word as i64);
+        let fails = self.builder.ins().bor(other, short);
+        self.leave_by(&mut leaving, fails, pc, depth);
+
+        let at = i64::from(way.words_at) + 8 * word as i64;
+        self.builder.ins().iadd_imm_s(object, at)
     }
 
     /// Reads the `float` of the slot `slot`.
@@ -436,26 +544,6 @@ impl Code<'_, '_> {
     fn place_of(&mut self, slot: usize) -> Value {
         let at = i64::from(frame::slot_at(slot));
         self.builder.ins().iadd_imm_s(self.first_slot, at)
-    }
-
-    /// Has the function of the VM for a field of an instance read `field`, or write it if
-    /// `writes` is set, with the operands of the instruction at `place`: the slot of the
-    /// reference to the instance. Returns what the function returns: zero if it did what
-    /// the instruction does, and another number if the code has to leave.
-    fn field(&mut self, writes: bool, place: Value, field: Field) -> Value {
-        let (signature, address) = self.of_fields[usize::from(writes)];
-        let function = self.builder.ins().iconst(types::I64, address as i64);
-        let word = self.builder.ins().iconst(types::I64, field.word as i64);
-        let kind = self
-            .builder
-            .ins()
-            .iconst(types::I64, number_of(field.kind) as i64);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, function, &[place, word, kind]);
-        self.calls_a_function = true;
-        self.builder.inst_results(call)[0]
     }
 
     /// Has the function of the VM for an element of an array load one of the kind `kind`, or
@@ -702,10 +790,6 @@ pub(in crate::vm::jit) fn translate_to_call(
         }
         field_signature.returns.push(AbiParam::new(types::I64));
         let field_signature = builder.import_signature(field_signature);
-        let of_fields = [
-            (field_signature, get_field as *const () as usize),
-            (field_signature, put_field as *const () as usize),
-        ];
         // an element of an array, loaded and stored: the place of the operands, and what the
         // element is; and the length of an array: the place of the reference
         let mut element_signature = Signature::new(call_conv);
@@ -779,13 +863,13 @@ pub(in crate::vm::jit) fn translate_to_call(
             remainders,
             calls_a_function: false,
             refs,
-            of_fields,
             of_elements,
             of_the_length,
             of_new,
             of_casts,
             of_calls,
             dispatch,
+            to_an_instance: way_to_an_instance(),
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

@@ -95,6 +95,12 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// Where a layout has its kind, a byte, and how many words a block of it has, from where
+    /// the layout starts: for the code of the just-in-time compiler, which asks an object
+    /// both before it reads a word of it.
+    pub(crate) const KIND_AT: usize = std::mem::offset_of!(Layout, kind);
+    pub(crate) const WORDS_AT: usize = std::mem::offset_of!(Layout, words);
+
     /// The layout of the class of the id `klass_id`, whose instances take `size` bytes of the
     /// Java heap. `classes` are the classes it has fields of, `java.lang.Object` first and
     /// itself last, each with the names and types of the fields it declares.
