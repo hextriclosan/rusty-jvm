@@ -17,8 +17,9 @@
 //! An instruction of one of the groups that have a file here is machine code: it reads and
 //! writes the slots of the frame where they lie, and calls nothing. A few call a small
 //! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
-//! and `putfield` for a field that the interpreter has found. A static field that the
-//! interpreter keeps is read and written where it is. Every other instruction is
+//! and `putfield` for a field that the interpreter has found, the array loads and stores but
+//! `aastore`, and `arraylength`. A static field that the interpreter keeps is read and
+//! written where it is. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -34,6 +35,7 @@
 //! nothing of the instruction done, and the interpreter does the instruction and throws. So
 //! a frame that the code left is always as the interpreter has it.
 
+mod arrays;
 mod comparisons;
 mod constants;
 mod control;
@@ -51,13 +53,13 @@ use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
-    drem, frem, get_field, leaves_at, number_of, overfull_flag, poll, put_field, step, Entry,
-    GOES_ON, LEFT, ON,
+    array_length, drem, frem, get_element, get_field, leaves_at, number_of, overfull_flag, poll,
+    put_element, put_field, step, Entry, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
-use crate::vm::heap::layout::Field;
+use crate::vm::heap::layout::{Field, Kind};
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -128,6 +130,10 @@ struct Code<'a, 'b> {
     refs: Option<&'a Refs>,
     /// `runtime::get_field` and `runtime::put_field`, as the code calls them.
     of_fields: [(SigRef, usize); 2],
+    /// `runtime::get_element` and `runtime::put_element`, as the code calls them, and
+    /// `runtime::array_length`.
+    of_elements: [(SigRef, usize); 2],
+    of_the_length: (SigRef, usize),
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -419,6 +425,39 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Has the function of the VM for an element of an array load one of the kind `kind`, or
+    /// store one if `stores` is set, with the operands of the instruction at `place`: the
+    /// slot of the reference to the array. Returns what the function returns: zero if it did
+    /// what the instruction does, and another number if the code has to leave.
+    fn element(&mut self, stores: bool, place: Value, kind: Kind) -> Value {
+        let (signature, address) = self.of_elements[usize::from(stores)];
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let kind = self
+            .builder
+            .ins()
+            .iconst(types::I64, number_of(kind) as i64);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &[place, kind]);
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
+    /// Has the function of the VM for `arraylength` put the length of the array where the
+    /// reference to it is, at `place`. Returns what the function returns, as
+    /// [`Self::element`] does.
+    fn length(&mut self, place: Value) -> Value {
+        let (signature, address) = self.of_the_length;
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &[place]);
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -457,7 +496,8 @@ fn in_machine_code(
         || math::translate(code, op, operands, pc, depth)
         || conversions::translate(code, op, depth)
         || fields::translate(code, op, operands, pc, depth)
-        || static_fields::translate(code, op, operands, depth);
+        || static_fields::translate(code, op, operands, depth)
+        || arrays::translate(code, op, pc, depth);
     if goes_on {
         return Some(Flow::On);
     }
@@ -543,6 +583,23 @@ pub(in crate::vm::jit) fn translate_to_call(
             (field_signature, get_field as *const () as usize),
             (field_signature, put_field as *const () as usize),
         ];
+        // an element of an array, loaded and stored: the place of the operands, and what the
+        // element is; and the length of an array: the place of the reference
+        let mut element_signature = Signature::new(call_conv);
+        for _ in 0..2 {
+            element_signature.params.push(AbiParam::new(types::I64));
+        }
+        element_signature.returns.push(AbiParam::new(types::I64));
+        let element_signature = builder.import_signature(element_signature);
+        let of_elements = [
+            (element_signature, get_element as *const () as usize),
+            (element_signature, put_element as *const () as usize),
+        ];
+        let mut length_signature = Signature::new(call_conv);
+        length_signature.params.push(AbiParam::new(types::I64));
+        length_signature.returns.push(AbiParam::new(types::I64));
+        let length_signature = builder.import_signature(length_signature);
+        let of_the_length = (length_signature, array_length as *const () as usize);
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -588,6 +645,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             calls_a_function: false,
             refs,
             of_fields,
+            of_elements,
+            of_the_length,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

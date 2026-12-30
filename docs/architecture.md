@@ -357,6 +357,12 @@ them, and reads no instruction and looks nothing up. For a null reference the co
 for a check that fails. A field that is not found when the method is compiled goes by the
 handler.
 
+The array loads, the array stores but `aastore`, and `arraylength` go the same way, by
+`runtime::get_element`, `runtime::put_element` and `runtime::array_length`. These functions
+have the null check and the check of the index, and the code leaves where one fails, so that
+the interpreter throws the exception with its message. `aastore` stays with the handler,
+which asks whether what it stores fits the array.
+
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
 The code does that in one step that no other thread gets into, as the interpreter does, so
