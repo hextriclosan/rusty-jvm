@@ -3421,6 +3421,18 @@ fn should_tell_the_components_of_a_record() {
 }
 
 #[test]
+fn should_throw_what_a_class_loader_threw() {
+    // `Class.forName` of a class and of arrays of it with a class loader that throws: the caller
+    // gets the exception of the loader, the very same. If the loader returns null or a class of
+    // another name, the VM tells that the class was not found.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.forname.loaderexception.ExceptionOfClassLoaderExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_give_the_access_flags_of_classes_and_members() {
     // `accessFlags()` of classes, fields, constructors, methods and parameters, with `strictfp`,
     // which only the class files of old releases have, and of primitive types and arrays, which

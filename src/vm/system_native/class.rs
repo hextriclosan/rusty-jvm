@@ -101,7 +101,8 @@ pub(crate) fn for_name0_with_caller(
 ///
 /// A name that is none is refused with a `ClassNotFoundException`, in the words of the
 /// reference JVM: a name with a slash as it is, and any other that is no name of a class
-/// ([`Named::of`]) as it is with slashes for its dots.
+/// ([`Named::of`]) as it is with slashes for its dots. So is the name of a class that is not
+/// found, unless its loader threw: that exception goes to the caller as it is.
 pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Result<i32> {
     // JDK 25 gives the native what it was given, also no name at all. From JDK 26 on the Java
     // code of `Class.forName` looks at the name first, and throws this exception itself.
@@ -120,24 +121,10 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
         return Ok(0);
     };
 
-    // Who did not find a class tells of it in a `ClassNotFoundException`: a loader of the
-    // class that it was to load, with dots, and the VM, where there is no loader, of the class
-    // that it was asked for, with slashes.
     match named {
         Named::Class => {
-            let Some(reflection_ref) = find_class(&internal_name, name_ref, loader_ref) else {
-                // fixme: samples.reflection.trivial.forname.NonExisting prints stacktrace here
-                // https://github.com/hextriclosan/rusty-jvm/issues/676
-                // ```
-                // Exception in thread "system" java.lang.ClassNotFoundException: samples.reflection.trivial.forname.NonExisting
-                // 	at jdk.internal.loader.BuiltinClassLoader.loadClass(BuiltinClassLoader.java:580)
-                // 	at java.lang.ClassLoader.loadClass(ClassLoader.java:490)```
-                let not_found = if loader_ref == 0 {
-                    &internal_name
-                } else {
-                    &name
-                };
-                set_pending_class_not_found_exception(not_found)?;
+            let Some(reflection_ref) = find_class(&internal_name, name_ref, loader_ref)? else {
+                set_pending_class_not_found_exception(&internal_name)?;
                 return Ok(0);
             };
             if initialize {
@@ -147,18 +134,12 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
         }
         Named::ArrayOfPrimitives => clazz_ref(&internal_name),
         Named::ArrayOf(element) => {
-            let element_name = element.replace('/', ".");
             let element_name_ref = match loader_ref {
                 0 => 0,
-                _ => StringPoolHelper::create_string(&element_name)?,
+                _ => StringPoolHelper::create_string(&element.replace('/', "."))?,
             };
-            if find_class(element, element_name_ref, loader_ref).is_none() {
-                let not_found = if loader_ref == 0 {
-                    &internal_name
-                } else {
-                    &element_name
-                };
-                set_pending_class_not_found_exception(not_found)?;
+            if find_class(element, element_name_ref, loader_ref)?.is_none() {
+                set_pending_class_not_found_exception(&internal_name)?;
                 return Ok(0);
             }
             clazz_ref(&internal_name)
@@ -168,26 +149,31 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
 
 /// The mirror of the class `internal_name`, found by the class loader `loader_ref`, or by the
 /// VM itself where that is null: the bootstrap loader. `name_ref` is the name with dots, as a
-/// loader takes it. `None` if the class is not found.
+/// loader takes it.
+///
+/// `None` if the class is not found: by the VM, or by a loader that returned null or a class of
+/// another name. What a loader throws is the error, whatever it is: most loaders tell of a
+/// class they did not find by a `ClassNotFoundException` of their own.
 ///
 /// The VM has the classes of the primitive types by their letters, `I` for `int`: no class is
 /// found by such a name, as none is by `int`.
-fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Option<i32> {
+fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Result<Option<i32>> {
     if PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name) {
-        return None;
+        return Ok(None);
     }
     if loader_ref == 0 {
-        return clazz_ref(internal_name).ok();
+        return Ok(clazz_ref(internal_name).ok());
     }
-    Executor::invoke_non_static_method(
-        "java/lang/ClassLoader",
+    let returned = Executor::invoke_virtual_method(
         "loadClass:(Ljava/lang/String;)Ljava/lang/Class;",
         loader_ref,
         &[name_ref.into()],
-    )
-    .ok()
-    .and_then(|returned| returned.first().copied())
-    .filter(|mirror_ref| *mirror_ref != 0)
+    )?;
+    let mirror_ref = returned.first().copied().unwrap_or(0);
+    if mirror_ref == 0 || klass(mirror_ref)?.this_class_name() != internal_name {
+        return Ok(None);
+    }
+    Ok(Some(mirror_ref))
 }
 
 /// What a name that `Class.forName` takes is the name of, with slashes for its dots.

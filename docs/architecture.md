@@ -188,13 +188,17 @@ flowchart TD
     E --> A
     L -- "not found" --> X3["ClassNotFoundException"]
     E -- "not found" --> X3
+    L -- "the loader throws" --> X4["the exception of the loader"]
+    E -- "the loader throws" --> X4
     L --> I["initialize it, if asked"]
 ```
 
-A `ClassNotFoundException` tells of the class that was not found as the reference JVM does.
-A loader tells of the class that it was to load, with dots: `no.such.Class` for
-`[Lno.such.Class;`. Where there is no loader the VM tells of the name it was asked for, with
-slashes: `[Lno/such/Class;`.
+What a loader throws goes to the caller of `Class.forName` as it is, of whatever class it is.
+A loader that does not find a class throws a `ClassNotFoundException` of its own, which names
+the class that it was to load, with dots: `no.such.Class` for `[Lno.such.Class;`. Where there
+is no loader, or where it returns null or a class of another name, the VM throws the
+`ClassNotFoundException`. It has the name that the VM was asked for, with slashes:
+`[Lno/such/Class;`.
 
 No class is found by the letter of a primitive type, `I` or `Z`, as none is by `int`. The VM
 has the classes of the primitive types by those letters, for itself.

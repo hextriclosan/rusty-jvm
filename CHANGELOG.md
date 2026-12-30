@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Class.forName` calls the `loadClass` of the class of the loader, where it called that of `java.lang.ClassLoader` always, and throws what the loader threw, where it threw a new `ClassNotFoundException`
 * `Class.getModifiers` of a class of arrays gives the access of the class of its elements: a class of arrays of a private class is private. It was public always
 * `accessFlags()` of a class, a field, a method, a constructor and a parameter gives their flags. The VM had no native for the version of a class file, which tells the JDK what the flags mean. A Minecraft server asks for them when it makes its world
 * `Class.getRecordComponents` gives the components of a record, with their types, accessors and annotations. The VM had no native for it, so a library that reads or makes records by reflection, as Gson does, failed
