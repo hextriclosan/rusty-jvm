@@ -306,6 +306,42 @@ the object survives until the thread itself is up — until it ends.
 `System.gc()` (`Runtime.gc()`) stops the world and collects the garbage, which
 [garbage_collection.md](garbage_collection.md) describes.
 
+**Taking turns.** A thread that wants to run again while the world is stopped is
+*held back* until the world starts: it came back from a sleep, a wait, a lock, a
+blocking call or native code, or it stopped at a poll. A thread that stops the world
+again and again, as one that collects in a loop does, is back to stop it before a
+thread that it held back has woken up. Two rules keep it from holding the others
+back for good:
+
+| Rule | What it means |
+|---|---|
+| a stop waits for the threads that the last stop held back | Each of them runs again before the world stops anew. It needs only the lock of the world for that, so the wait is short. |
+| the stops happen in the order in which they were asked for | A thread that waits to stop the world, as one that has to collect, goes before a thread that asks later. |
+
+```mermaid
+sequenceDiagram
+    participant C as a thread that collects in a loop
+    participant W as the world
+    participant T as a thread that slept
+    C->>W: stop
+    T->>W: the sleep is over
+    Note over T: held back
+    C->>W: start
+    C->>W: stop again
+    Note over W: T was held back: it goes first
+    W->>T: run
+    T->>W: stops at its next poll, or is safe again
+    W->>C: stopped
+```
+
+A thread that came back with a lock gave the lock up while it was held back, as
+whoever stopped the world may need it. When it runs, it takes the lock again:
+
+| The lock | How the thread takes it again |
+|---|---|
+| of a condition (`safepoint::wait`, `wait_for`) | with a plain `lock()`, as a running thread takes it anywhere. Its holders keep it for a moment only. |
+| one whose holder may run Java (`safepoint::lock`, `lock_reentrant`) | only if it is free. If another thread has it by then, the thread is safe again and waits for it anew: it never waits for such a lock while it runs. |
+
 **Stack traces.** `Thread.getStackTrace()` on another thread raises that thread's
 flag only. The target reaches the poll, **collects its own stack**, hands the
 owned frame data to the dumper via a mutex, and stays safe until the dumper has
@@ -321,7 +357,9 @@ VM code keeps that true by five rules:
 1. **Whatever may block goes in `safepoint::blocking(|| ...)`**: a read from a
    pipe, a sleep, a join. Whatever waits on a condition variable uses
    `safepoint::wait` or `wait_for`. A thread that blocks while running keeps the
-   world from ever stopping.
+   world from ever stopping. The lock of such a condition is one of those that
+   are only ever held for a moment (rule 2): a thread that comes back from the
+   wait while the world is stopped takes it again as it is, when it runs.
 2. **A lock whose holder may run Java while holding it is taken with
    `safepoint::lock`** (`lock_reentrant` for the class initialization lock). Its
    holder can be stopped at a poll with the lock still held; a thread that waited

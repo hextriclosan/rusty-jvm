@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A thread that comes back from a sleep, from a wait on a monitor, from a lock or from native code while another thread collects the heap again and again goes on after one collection. It was held back for as long as the other thread started its next collection first: ten naps of a millisecond took 25 s on a fast machine, and two hundred take 0.4 s. A thread that waits to collect has its turn the same way
 * `Float.intBitsToFloat`, and with it `Math.nextUp`, `Math.ulp` and `Math.scalb` of a `float`, `Random.nextFloat`, `DataInputStream.readFloat` and `ByteBuffer.getFloat`: each of them stopped the VM
 * A call through a method handle is four to five times as fast, and joining strings with `+` takes about a third less time
 * A method called by reflection or by a method handle runs what the class of the object has for it. `Method.invoke` could run the method of the superclass in place of the one that overrides it, and failed on an abstract method; a handle of a method of an interface stopped the VM

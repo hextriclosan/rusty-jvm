@@ -266,6 +266,29 @@ most new objects have the hash code of one that was collected: {again}
 }
 
 #[test]
+fn should_let_a_thread_that_was_held_back_go_on_before_the_next_collection() {
+    // A thread that comes back to run Java while the heap is being collected is held back until
+    // the collection is over. Another thread collects all the time here, and asks for its next
+    // collection at once, before a thread that it held back has woken up. The VM lets that
+    // thread go on first, and gives a thread that waits to collect its turn before one that asks
+    // later. The fixture sleeps twenty times and waits on a monitor twenty times meanwhile, and
+    // is done in a second. A VM that let the collecting thread go first each time took 25 s for
+    // ten naps on a fast machine, and minutes under a collection at every poll: it is stopped
+    // here when it takes that long. Output matches the reference JVM, which takes from nine
+    // seconds to minutes for it.
+    let output = utils::get_output_with_idle_stdin(
+        &["samples.gc.GcHeldBackThreadsExample"],
+        utils::patience(),
+    );
+    assert_eq!(
+        output,
+        "naps while another thread collects: 20 came to 190\n\
+         waits on a monitor: 20 came to 190\n\
+         the thread that collected is done\n"
+    );
+}
+
+#[test]
 fn should_collect_while_a_thread_is_in_native_code() {
     // A thread that is in the native code of a library is not waited for: it counts as stopped
     // where it is, with what it was handed on file. One thread stays in native code until it is
