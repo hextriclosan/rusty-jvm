@@ -3398,6 +3398,18 @@ fn should_take_user_properties_from_the_os() {
 }
 
 #[test]
+fn should_tell_the_parameters_of_a_method_and_their_annotations() {
+    // The names and the flags of the parameters of methods and constructors compiled with
+    // `-parameters`, the names that the JDK makes for a method compiled without it, and the
+    // annotations of each parameter.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.parameters.ReflectedParametersExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_make_checksums_of_bytes_arrays_and_buffers() {
     // CRC-32, CRC-32C and Adler-32 of one byte, of a part of an array, of a buffer on the heap
     // and of a direct one, and a GZIP stream, whose reader takes its header byte by byte.

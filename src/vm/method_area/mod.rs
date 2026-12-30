@@ -13,5 +13,6 @@ pub(crate) mod lookup;
 pub(crate) mod method_area;
 pub(crate) mod method_refs;
 pub(crate) mod module_helper;
+mod parameter_annotations;
 pub(crate) mod primitives_helper;
 pub(crate) mod reference_locals;

@@ -11,6 +11,7 @@ use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::LocalVariableInfo;
 use jclassmodel::modifiers::MethodModifier;
+use jclassmodel::ParameterInfo;
 use jdescriptor::MethodDescriptor;
 use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
@@ -31,6 +32,10 @@ pub(crate) struct JavaMethod {
     name: String,
     annotation_default_raw: Option<Vec<u8>>,
     annotations_raw: Option<Vec<u8>>,
+    /// The parameters that the class file names, if it was compiled by `javac -parameters`.
+    parameters: Vec<ParameterInfo>,
+    /// Raw `RuntimeVisibleParameterAnnotations` bytes, for reflection to parse.
+    parameter_annotations_raw: Option<Vec<u8>>,
     runtime_visible_annotations: HashSet<String>,
     /// The generic signature of the method, present only when its declaration uses generics.
     signature: Option<String>,
@@ -100,6 +105,8 @@ impl JavaMethod {
             name: name.to_string(),
             annotation_default_raw,
             annotations_raw,
+            parameters: Vec::new(),
+            parameter_annotations_raw: None,
             runtime_visible_annotations,
             signature,
             slot,
@@ -109,6 +116,23 @@ impl JavaMethod {
             polymorphic_signature,
             native_call: OnceBox::new(),
         }
+    }
+
+    /// The method with what the class file has of its parameters beside the descriptor.
+    pub(super) fn with_parameters(
+        mut self,
+        parameters: Vec<ParameterInfo>,
+        parameter_annotations_raw: Option<Vec<u8>>,
+    ) -> Self {
+        self.parameters = parameters;
+        self.parameter_annotations_raw = parameter_annotations_raw;
+        self
+    }
+
+    /// The parameters that the class file names: none if it was compiled without
+    /// `javac -parameters`.
+    pub(crate) fn parameters(&self) -> &[ParameterInfo] {
+        &self.parameters
     }
 
     /// For a unit test of the just-in-time compiler: the method with `frame_method` as what
@@ -280,7 +304,11 @@ impl JavaMethod {
             .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
             .unwrap_or(0);
 
-        let parameter_annotations = 0; // todo: implement me
+        let parameter_annotations = self
+            .parameter_annotations_raw
+            .as_ref()
+            .map(|raw| HEAP.create_byte_array(raw))
+            .unwrap_or(0);
         let annotation_default = self
             .annotation_default_raw
             .as_ref()
@@ -355,7 +383,11 @@ impl JavaMethod {
             .map(|annotations_raw| HEAP.create_byte_array(annotations_raw))
             .unwrap_or(0);
 
-        let parameter_annotations = 0; // todo: implement me
+        let parameter_annotations = self
+            .parameter_annotations_raw
+            .as_ref()
+            .map(|raw| HEAP.create_byte_array(raw))
+            .unwrap_or(0);
 
         let args = &[
             declaring_class_ref.into(),
