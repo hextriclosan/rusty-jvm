@@ -16,7 +16,8 @@
 //!
 //! An instruction of one of the groups that have a file here is machine code: it reads and
 //! writes the slots of the frame where they lie, and calls nothing. A few call a small
-//! function of the VM that is no handler, as `frem` does for its remainder. Every other instruction is
+//! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
+//! and `putfield` for a field that the interpreter has found. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -37,6 +38,7 @@ mod constants;
 mod control;
 mod conversions;
 mod extended;
+mod fields;
 mod loads;
 mod math;
 mod stack;
@@ -46,10 +48,15 @@ use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
-use super::runtime::{drem, frem, leaves_at, overfull_flag, poll, step, Entry, GOES_ON, LEFT, ON};
+use super::runtime::{
+    drem, frem, get_field, leaves_at, number_of, overfull_flag, poll, put_field, step, Entry,
+    GOES_ON, LEFT, ON,
+};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
+use crate::vm::heap::layout::Field;
+use crate::vm::method_area::java_class::Refs;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -114,6 +121,11 @@ struct Code<'a, 'b> {
     /// Whether the instruction that is written calls a function of the VM that is no
     /// handler: the log counts it apart from those that call nothing.
     calls_a_function: bool,
+    /// What the interpreter has found of the constants of the method's class, if anything is
+    /// kept of it: the code is made by what is found when the method is compiled.
+    refs: Option<&'a Refs>,
+    /// `runtime::get_field` and `runtime::put_field`, as the code calls them.
+    of_fields: [(SigRef, usize); 2],
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -356,6 +368,33 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Where the slot `slot` is: for a function of the VM that reads and writes the slots of
+    /// an instruction itself.
+    fn place_of(&mut self, slot: usize) -> Value {
+        let at = i64::from(frame::slot_at(slot));
+        self.builder.ins().iadd_imm_s(self.first_slot, at)
+    }
+
+    /// Has the function of the VM for a field of an instance read `field`, or write it if
+    /// `writes` is set, with the operands of the instruction at `place`: the slot of the
+    /// reference to the instance. Returns what the function returns: zero if it did what
+    /// the instruction does, and another number if the code has to leave.
+    fn field(&mut self, writes: bool, place: Value, field: Field) -> Value {
+        let (signature, address) = self.of_fields[usize::from(writes)];
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let word = self.builder.ins().iconst(types::I64, field.word as i64);
+        let kind = self
+            .builder
+            .ins()
+            .iconst(types::I64, number_of(field.kind) as i64);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &[place, word, kind]);
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -392,7 +431,8 @@ fn in_machine_code(
         || stores::translate(code, op, operands, depth)
         || stack::translate(code, op, depth)
         || math::translate(code, op, operands, pc, depth)
-        || conversions::translate(code, op, depth);
+        || conversions::translate(code, op, depth)
+        || fields::translate(code, op, operands, pc, depth);
     if goes_on {
         return Some(Flow::On);
     }
@@ -409,15 +449,17 @@ fn target_of(operands: &[u8], pc: usize) -> usize {
 }
 
 /// Generates the machine code of a method with the code `code`, cut into `blocks`, for a
-/// frame whose slots are `slots`. The one function of the VM that the code calls is
-/// `runtime::step`.
+/// frame whose slots are `slots`. `refs` is what the interpreter has found of the constants
+/// of the method's class, if anything is kept of it. An instruction that has no machine code
+/// is a call of `runtime::step`.
 pub(in crate::vm::jit) fn translate(
     generator: &Generator,
     code: &[u8],
     blocks: &Blocks,
     slots: Slots,
+    refs: Option<&Refs>,
 ) -> Result<Translated, String> {
-    translate_to_call(generator, code, blocks, slots, step)
+    translate_to_call(generator, code, blocks, slots, refs, step)
 }
 
 /// [`translate`] with `step` as the function that the code calls for an instruction it has
@@ -427,6 +469,7 @@ pub(in crate::vm::jit) fn translate_to_call(
     code: &[u8],
     blocks: &Blocks,
     slots: Slots,
+    refs: Option<&Refs>,
     step: extern "C" fn(*mut c_void, u64, u64, u64) -> i64,
 ) -> Result<Translated, String> {
     // the code calls the VM by its address: nothing is linked
@@ -463,6 +506,18 @@ pub(in crate::vm::jit) fn translate_to_call(
             signature.returns.push(AbiParam::new(of));
             (builder.import_signature(signature), address)
         });
+        // a field of an instance, read and written: the place of the operands, the word of
+        // the field and what it holds
+        let mut field_signature = Signature::new(call_conv);
+        for _ in 0..3 {
+            field_signature.params.push(AbiParam::new(types::I64));
+        }
+        field_signature.returns.push(AbiParam::new(types::I64));
+        let field_signature = builder.import_signature(field_signature);
+        let of_fields = [
+            (field_signature, get_field as *const () as usize),
+            (field_signature, put_field as *const () as usize),
+        ];
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -506,6 +561,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             bytecode: code,
             remainders,
             calls_a_function: false,
+            refs,
+            of_fields,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

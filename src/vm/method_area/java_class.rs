@@ -114,6 +114,18 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
+    /// For a unit test: of a class with `constants` constants, each of which can name a field.
+    /// Nothing is found yet.
+    #[cfg(test)]
+    pub(crate) fn for_a_test(constants: usize) -> &'static Self {
+        Box::leak(Box::new(Self {
+            fields: FieldRefs::new(constants, constants),
+            methods: MethodRefs::new(constants, []),
+            classes: ClassRefs::new(constants, []),
+            constants: ConstantRefs::new(constants, []),
+        }))
+    }
+
     pub(crate) fn classes(&self) -> &ClassRefs {
         &self.classes
     }
@@ -780,6 +792,22 @@ impl JavaClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_have_nothing_found_for_a_class_of_a_test_until_it_is_noted() {
+        use crate::vm::heap::layout::{Field, Kind};
+
+        let refs = Refs::for_a_test(4);
+        assert_eq!(refs.fields().get(3), None);
+        let field = Field {
+            word: 2,
+            kind: Kind::Wide,
+        };
+        refs.fields().note(3, field);
+        assert_eq!(refs.fields().get(3), Some(field));
+        // and a constant that the class does not have names nothing
+        assert_eq!(refs.fields().get(4), None);
+    }
 
     #[test]
     fn should_be_hidden_only_once_it_is_marked() {

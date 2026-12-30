@@ -120,6 +120,12 @@ impl FrameMethod {
         self
     }
 
+    /// What the instructions of the method's class were found to mean, if anything is kept of
+    /// it: the just-in-time compiler makes code by it.
+    pub(crate) fn refs(&self) -> Option<&'static Refs> {
+        self.refs
+    }
+
     /// The same, as the constructor of `java.lang.Object`.
     pub(crate) fn of_the_object_constructor(mut self) -> Self {
         self.object_constructor = true;

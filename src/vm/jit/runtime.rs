@@ -11,6 +11,7 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
+use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
@@ -287,6 +288,93 @@ pub(super) extern "C" fn frem(a: f32, b: f32) -> f32 {
 /// [`frem`] for two numbers of `double`: `drem`.
 pub(super) extern "C" fn drem(a: f64, b: f64) -> f64 {
     a % b
+}
+
+/// What the word of a field holds, as compiled code tells it to [`get_field`] and
+/// [`put_field`]: a number for each kind.
+pub(super) fn number_of(kind: Kind) -> u64 {
+    match kind {
+        Kind::Narrow => NARROW,
+        Kind::Reference => REFERENCE,
+        Kind::Wide => WIDE,
+    }
+}
+
+const NARROW: u64 = 0;
+const REFERENCE: u64 = 1;
+const WIDE: u64 = 2;
+
+/// `getfield` for compiled code, of a field that the interpreter has found: the field is in
+/// the word `word` of an instance, and holds what `kind` says ([`number_of`]).
+///
+/// `top` is where the reference to the instance is, on top of the operand stack. The value of
+/// the field goes there, tagged as a reference if it is one, and into the slot after it as
+/// well if it is a `long` or a `double`: the low half first, as the interpreter keeps it.
+///
+/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: the reference is null, or the
+/// heap has no such word for it. Nothing is written then, and the interpreter does the
+/// instruction, and throws.
+///
+/// # Safety
+///
+/// `top` is where a slot of a frame is, with a slot after it for a field of two slots: the
+/// frame is there for as long as the function runs, and nothing else reads or writes it.
+pub(super) unsafe extern "C" fn get_field(top: *mut Slot, word: u64, kind: u64) -> i64 {
+    // SAFETY: a slot of the frame, as the caller says.
+    let reference = unsafe { top.read() }.value();
+    if reference == 0 {
+        return LEFT;
+    }
+    let Ok(value) = HEAP.get_object_field_word(reference, word as usize) else {
+        return LEFT;
+    };
+    // SAFETY: the slot of the reference, and the one after it for a value of two slots, are
+    // slots of the frame, as the caller says.
+    unsafe {
+        match kind {
+            REFERENCE => top.write(Slot::Ref(value as u32 as i32)),
+            WIDE => {
+                top.write(Slot::Value(value as u32 as i32));
+                top.add(1).write(Slot::Value((value >> 32) as u32 as i32));
+            }
+            _ => top.write(Slot::Value(value as u32 as i32)),
+        }
+    }
+    GOES_ON
+}
+
+/// `putfield` for compiled code, of a field that the interpreter has found: the field is in
+/// the word `word` of an instance, and holds what `kind` says ([`number_of`]).
+///
+/// `below` is where the reference to the instance is on the operand stack: the value to store
+/// is in the slot after it, and in the one after that as well if it is a `long` or a `double`.
+///
+/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: the reference is null, or the
+/// heap has no such word for it. The interpreter does the instruction then, and throws.
+///
+/// # Safety
+///
+/// `below` is where a slot of a frame is, with a slot after it, and one more for a field of
+/// two slots: the frame is there for as long as the function runs, and nothing else reads or
+/// writes it.
+pub(super) unsafe extern "C" fn put_field(below: *mut Slot, word: u64, kind: u64) -> i64 {
+    // SAFETY: slots of the frame, as the caller says.
+    let (reference, low) = unsafe { (below.read().value(), below.add(1).read().value()) };
+    if reference == 0 {
+        return LEFT;
+    }
+    let value = match kind {
+        WIDE => {
+            // SAFETY: a field of two slots has the second of them there, as the caller says.
+            let high = unsafe { below.add(2).read() }.value();
+            u64::from(low as u32) | u64::from(high as u32) << 32
+        }
+        _ => u64::from(low as u32),
+    };
+    match HEAP.set_object_field_word(reference, word as usize, value) {
+        Ok(()) => GOES_ON,
+        Err(_) => LEFT,
+    }
 }
 
 /// Where the flag of an overfull heap is, which compiled code reads where it polls: a byte

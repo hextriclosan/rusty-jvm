@@ -36,6 +36,7 @@ pub(crate) use policy::turn_on_for_this_test;
 pub(crate) use policy::OfMethod;
 
 use crate::vm::error::Result;
+use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::stack_frame::FrameMethod;
 use blocks::{Blocks, Constants};
@@ -127,7 +128,9 @@ fn compile(method: &FrameMethod) {
     let compiled = blocks_of(method).and_then(|blocks| {
         let found = (blocks.blocks().len(), blocks.ways_in().len());
         let slots = frame::Slots::new(method.locals());
-        translated(method, blocks, slots).map(|translated| (found, translated))
+        // what the interpreter has found of the class by now: the code is made by it
+        let refs = method.refs();
+        translated(method, blocks, slots, refs).map(|translated| (found, translated))
     });
     match compiled {
         Ok(((blocks, ways_in), (compiled, made))) => {
@@ -139,14 +142,16 @@ fn compile(method: &FrameMethod) {
 }
 
 /// The machine code of `method`, whose code is cut into `blocks` and whose frames have the
-/// slots `slots`, and what the compiler made of the method.
+/// slots `slots`, and what the compiler made of the method. `refs` is what the interpreter
+/// has found of the constants of the method's class.
 #[cfg(feature = "jit")]
 fn translated(
     method: &FrameMethod,
     blocks: Blocks,
     slots: frame::Slots,
+    refs: Option<&Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
-    let translated = translate::translate(generator()?, method.code(), &blocks, slots)?;
+    let translated = translate::translate(generator()?, method.code(), &blocks, slots, refs)?;
     let compiled = runtime::Compiled::new(translated.entry, blocks);
     Ok((compiled, translated.made))
 }
@@ -158,6 +163,7 @@ fn translated(
     _method: &FrameMethod,
     _blocks: Blocks,
     _slots: frame::Slots,
+    _refs: Option<&Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     Err("this build has no just-in-time compiler".to_string())
 }
