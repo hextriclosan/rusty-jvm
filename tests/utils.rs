@@ -371,10 +371,26 @@ pub fn assert_same_as_reference_jvm_in_new_dir(entry: &str, setup: impl Fn(&Path
     };
 
     let reference_dir = new_dir();
-    let reference_dir_path = reference_dir.path().to_str().unwrap();
-    let reference =
-        run_reference_jvm_with_all_args(&[], entry, &[reference_dir_path], &HashMap::default());
     let dir = new_dir();
+    assert_same_as_reference_jvm_with_the_args(
+        entry,
+        &[reference_dir.path().to_str().unwrap()],
+        &[dir.path().to_str().unwrap()],
+    );
+}
+
+/// [`assert_same_as_reference_jvm`] for a program that takes arguments, whatever its exit code.
+pub fn assert_same_as_reference_jvm_with_args(entry: &str, arguments: &[&str]) {
+    assert_same_as_reference_jvm_with_the_args(entry, arguments, arguments);
+}
+
+fn assert_same_as_reference_jvm_with_the_args(
+    entry: &str,
+    reference_arguments: &[&str],
+    arguments: &[&str],
+) {
+    let reference =
+        run_reference_jvm_with_all_args(&[], entry, reference_arguments, &HashMap::default());
     let expected_result = if reference.exit_code == 0 {
         ExecutionResult::Success
     } else {
@@ -383,7 +399,7 @@ pub fn assert_same_as_reference_jvm_in_new_dir(entry: &str, setup: impl Fn(&Path
     assert_with_all_args(
         &[],
         entry,
-        &[dir.path().to_str().unwrap()],
+        arguments,
         &reference.stdout,
         &reference.stderr,
         expected_result,

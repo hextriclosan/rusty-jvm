@@ -2143,7 +2143,6 @@ fn should_report_uncaught_integral_division_by_zero() {
         r#"Exception in thread "main" java.lang.ArithmeticException: / by zero
 	at samples.arithmetics.divbyzero.IntegralDivisionByZero.divide(IntegralDivisionByZero.java:43)
 	at samples.arithmetics.divbyzero.IntegralDivisionByZero.main(IntegralDivisionByZero.java:15)
-
 "#,
         utils::ExecutionResult::Failure,
         1,
@@ -5106,7 +5105,6 @@ fn should_print_info_about_unhandled_exception() {
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.fun2(UnhandledExceptionExample.java:13)
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.fun1(UnhandledExceptionExample.java:9)
 	at samples.javacore.unhandledexception.UnhandledExceptionExample.main(UnhandledExceptionExample.java:5)
-
 "#
         ),
     );
@@ -5308,6 +5306,19 @@ fn should_show_the_state_and_the_stack_of_a_waiting_thread() {
         &[],
         "samples.concurrency.threads.WaitingThreadStacksExample",
         ExecutionResult::Success,
+    );
+}
+
+#[rstest]
+#[case::main_returns(&[])]
+#[case::main_throws(&["throws"])]
+#[case::main_throws_and_nothing_handles_it(&["throws unhandled"])]
+fn should_end_the_main_thread_when_main_ends(#[case] args: &[&str]) {
+    // The main thread is alive and can be joined like any other. It ends with `main`, and tells of
+    // the exception that ended it, while other threads go on; the shutdown hooks run after them.
+    utils::assert_same_as_reference_jvm_with_args(
+        "samples.concurrency.threads.MainThreadEndExample",
+        args,
     );
 }
 

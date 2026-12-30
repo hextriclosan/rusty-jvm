@@ -42,7 +42,7 @@ rests on.
 A small module owns the VM-side bookkeeping for live threads:
 
 - **`eetop` tokens.** `Thread.isAlive()` is defined as `eetop != 0`, so every
-  started thread is stamped with a unique non-zero token on start and cleared to
+  started thread, and the main thread, is stamped with a unique non-zero token on start and cleared to
   `0` on termination. (The value is otherwise opaque; HotSpot stores a native
   pointer here.)
 - **Non-daemon join registry.** The `JoinHandle` of every non-daemon thread is
@@ -74,9 +74,14 @@ thread's own `Thread.dispatchUncaughtException` (so the message reads
 `eetop`, sets `threadStatus = TERMINATED`, wakes any joiners (§4), and unregisters
 its parker.
 
+**The main thread** gets its `java.lang.Thread` when the VM starts
+(`Executor::attach_current_thread`), and ends as the others do, when `main` returns
+or throws: its uncaught exception is dispatched then, and whoever joins it goes on.
+
 **Shutdown.** Per the Java Language Specification ([JLS §12.8][jls-12.8]) the
-process stays alive until the last non-daemon thread dies. After `main` returns,
-the VM calls `join_all_non_daemon()` (which
+process stays alive until the last non-daemon thread dies. After the main thread
+ended, a thread of the name `DestroyJavaVM` takes its place on the same OS thread,
+as in HotSpot. There the VM calls `join_all_non_daemon()` (which
 loops until the registry drains, so threads spawned *by* other threads are awaited
 too) before running shutdown hooks — regardless of how `main` itself finished.
 Daemon threads are not tracked and are abandoned at process exit, matching Java
@@ -141,7 +146,7 @@ using that exact JVMTI bit encoding:
 | State | Value | Set when |
 |---|---|---|
 | `NEW` | `0x00` | field default / spawn rollback |
-| `RUNNABLE` | `0x05` | at `start0` (before spawn) and for the main thread |
+| `RUNNABLE` | `0x05` | at `start0` (before spawn), for the main thread, and after a wait |
 | `BLOCKED` | `0x401` | contending for a monitor (`enter`, and re-entry after `wait`) |
 | `WAITING` | `0x11` | `Object.wait()` and `LockSupport.park()` with no timeout |
 | `TIMED_WAITING` | `0x21` | `Object.wait(t)`, `LockSupport.parkNanos` and `Thread.sleep` |
@@ -392,8 +397,6 @@ there too.
 
 - **`Thread.getAllStackTraces`** / `dumpThreads` (all-thread enumeration) are not
   wired up yet. The stack of any one thread is there (§11).
-- **The main thread** is not alive for `isAlive()`, so a `join` of it returns at
-  once.
 - **Parallel streams / `ForkJoinPool`** are *correct* (atomic CAS fixed the
   coordination) but too slow to run reliably under interpretation — the pool
   over-provisions one busy-spinning worker per core. The `should_support_java_streams`

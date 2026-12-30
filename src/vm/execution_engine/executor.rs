@@ -140,29 +140,29 @@ impl Executor {
         Ok(instance_ref)
     }
 
-    pub fn create_primordial_thread(args: &[StackValueKind]) -> Result<i32> {
+    /// Gives the calling OS thread, which is none that `Thread.start` made, the
+    /// `java.lang.Thread` of the name `name_ref` in the group `group_ref`, and returns it. The
+    /// thread is up from here on.
+    pub(crate) fn attach_current_thread(group_ref: i32, name_ref: i32) -> Result<i32> {
         let instance_with_default_fields = with_method_area(|method_area| {
             method_area.create_instance_with_default_fields("java/lang/Thread")
         })?;
 
         let thread_obj_ref = HEAP.create_instance(instance_with_default_fields);
-        with_method_area(|area| area.set_system_thread_id(thread_obj_ref))?; //save primordial thread id
-                                                                             // Bind this OS thread's identity before `<init>` runs, since `Thread.<init>` calls
-                                                                             // `currentThread()` (and relies on `parent == this` to recognize the primordial thread).
+        // Bind this OS thread's identity before `<init>` runs, since `Thread.<init>` calls
+        // `currentThread()` (and relies on `parent == this` to recognize such a thread).
         JavaThread::set_current_thread(thread_obj_ref);
-        // Register the main thread so it can be unparked (e.g. LockSupport) by other threads.
+        // Register the thread so it can be unparked (e.g. LockSupport) by other threads.
         threads::register_parker(thread_obj_ref);
+        threads::set_eetop(thread_obj_ref, threads::next_eetop())?;
 
-        let mut new_args = Vec::with_capacity(args.len() + 1);
-        new_args.push(thread_obj_ref.into());
-        new_args.extend_from_slice(args);
         Self::exec(
             "java/lang/Thread",
             "<init>:(Ljava/lang/ThreadGroup;Ljava/lang/String;)V",
-            &new_args,
-            Some("primordial thread creation"),
+            &[thread_obj_ref.into(), group_ref.into(), name_ref.into()],
+            Some("creation of the thread of an attached OS thread"),
         )?;
-        // The main thread is running, not NEW; reflect that in getState().
+        // The thread is running, not NEW; reflect that in getState().
         threads::set_thread_status(thread_obj_ref, threads::thread_status::RUNNABLE);
 
         Ok(thread_obj_ref)
