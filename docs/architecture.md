@@ -996,7 +996,7 @@ method, in its `NativeCall` (`vm/system_native/dispatcher/native_call.rs`):
 | Kept with the method | Found |
 |---|---|
 | the function of the VM's own for it, if there is one | when the method is first called, in the table of built-ins, by the class that declares the method, its name and its descriptor |
-| the function a loaded library has for it | when a call first needs it, by the name the JNI gives the method; looked for again until it is found, as the library may be loaded meanwhile |
+| the function a loaded library has for it | when a call first needs it, by the name the JNI gives the method; looked for again until it is found, as the library may be loaded meanwhile. Where no library has one, the call throws `UnsatisfiedLinkError` with the method in its message: `'void java.lang.ProcessImpl.init()'` |
 | how a function of its descriptor is called (the `libffi` CIF) | at the first call |
 | the `java.lang.Class` a static method is handed | at the first call |
 | what `RegisterNatives` bound to it | whenever native code binds it, and takes it back |

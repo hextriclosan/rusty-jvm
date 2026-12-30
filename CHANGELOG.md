@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A call of a native method that no library has a function for throws `UnsatisfiedLinkError`, with the method in its message as the reference JVM has it, and the program can catch it. The VM ended with an error there.
 * `invokespecial` on null throws `NullPointerException` at the call. A class file of Java 10 or older calls a private method by that instruction: the method ran with `this` as null, so a method that does not look at its object returned, and one that does threw from inside itself, with another message and a frame more in its stack trace
 * A call of a Java method takes 60 to 120 machine instructions less, of about 550: its arguments go from the operand stack of the caller into the locals of the new frame with no copy on the way. A program that calls much takes 4% to 7% fewer machine instructions
 * The interpreter takes 3% to 9% fewer machine instructions for the same program: a release build makes the VM as one unit of generated code, and its file is a seventh smaller
