@@ -71,6 +71,29 @@ pub(crate) fn open0(path_address: i64, flags: i32, mode: i32) -> Result<i32> {
     Ok(fd.into_raw_fd() as i32)
 }
 
+/// `sun.nio.fs.UnixNativeDispatcher.getlinelen(J)I`
+///
+/// Reads the next line of the stream `stream`, and gives its length, or -1 after the last one.
+pub(crate) fn getlinelen(stream: i64) -> Result<i32> {
+    let stream = stream as usize as *mut nix::libc::FILE;
+    let (mut line, mut size) = (std::ptr::null_mut(), 0);
+    // SAFETY: the JDK gives a stream that is open. The call makes the buffer for the line, which
+    // is this function's to free.
+    let (length, at_end) = unsafe {
+        let length = Errno::result(nix::libc::getline(&mut line, &mut size, stream));
+        nix::libc::free(line.cast());
+        (length, nix::libc::feof(stream) != 0)
+    };
+    match length.and_then(|length| i32::try_from(length).map_err(|_| Errno::EOVERFLOW)) {
+        Ok(length) => Ok(length),
+        Err(_) if at_end => Ok(-1),
+        Err(errno) => {
+            set_pending_unix_exception_with_errno(errno as i32)?;
+            Ok(-1)
+        }
+    }
+}
+
 /// `sun.nio.fs.UnixNativeDispatcher.access0(JI)I`
 pub(crate) fn access0(path_ptr: i64, mode: i32) -> Result<i32> {
     let path = cstring_from_i64(path_ptr)?;
@@ -248,10 +271,17 @@ pub(crate) fn closedir(directory: i64) -> Result<()> {
 
 /// `sun.nio.fs.UnixNativeDispatcher.rewind(J)V`
 ///
-/// Has the directory `directory` give its entries from the first one again.
-pub(crate) fn rewind(directory: i64) -> Result<()> {
-    // SAFETY: as for `readdir0`.
-    unsafe { nix::libc::rewinddir(directory as usize as *mut nix::libc::DIR) };
+/// Has the stream `stream`, a `FILE` and not a directory, give its lines from the first one again.
+pub(crate) fn rewind(stream: i64) -> Result<()> {
+    let stream = stream as usize as *mut nix::libc::FILE;
+    // SAFETY: the JDK gives a stream that is open.
+    let failed = unsafe {
+        nix::libc::rewind(stream);
+        nix::libc::ferror(stream) != 0
+    };
+    if failed {
+        set_pending_unix_exception()?;
+    }
     Ok(())
 }
 
@@ -465,9 +495,6 @@ mod directory_tests {
         assert_eq!(entries(opened), expected);
         // after the last entry there is none, and no error
         assert_eq!(next_entry(opened), Ok(None));
-        // from the first one again
-        rewind(opened as usize as i64).unwrap();
-        assert_eq!(entries(opened), expected);
         // SAFETY: the directory that was opened above, closed once.
         assert_eq!(unsafe { nix::libc::closedir(opened) }, 0);
     }
@@ -511,5 +538,22 @@ mod move_and_link_tests {
             Path::new("twin.txt")
         );
         assert_eq!(std::fs::read(at("pointer")).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn should_give_the_length_of_each_line_of_a_stream() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b"one\n\nlast").unwrap();
+        let path = CString::new(file.path().as_os_str().as_bytes()).unwrap();
+        // SAFETY: the two strings end with a zero.
+        let stream = unsafe { nix::libc::fopen(path.as_ptr(), c"r".as_ptr()) };
+        assert!(!stream.is_null());
+        let next = || getlinelen(stream as usize as i64).unwrap();
+        assert_eq!([next(), next(), next(), next()], [4, 1, 4, -1]);
+        // from the first one again
+        rewind(stream as usize as i64).unwrap();
+        assert_eq!([next(), next(), next(), next()], [4, 1, 4, -1]);
+        // SAFETY: the stream that was opened above, closed once.
+        unsafe { nix::libc::fclose(stream) };
     }
 }
