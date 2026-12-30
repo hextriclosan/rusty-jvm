@@ -149,7 +149,7 @@ fn translated(
     method: &FrameMethod,
     blocks: Blocks,
     slots: frame::Slots,
-    refs: Option<&Refs>,
+    refs: Option<&'static Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     let translated = translate::translate(generator()?, method.code(), &blocks, slots, refs)?;
     let compiled = runtime::Compiled::new(translated.entry, blocks);
@@ -163,7 +163,7 @@ fn translated(
     _method: &FrameMethod,
     _blocks: Blocks,
     _slots: frame::Slots,
-    _refs: Option<&Refs>,
+    _refs: Option<&'static Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     Err("this build has no just-in-time compiler".to_string())
 }

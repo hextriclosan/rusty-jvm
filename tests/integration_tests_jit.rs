@@ -1264,6 +1264,71 @@ fn should_collect_a_full_heap_from_compiled_code_as_seldom_as_the_interpreter_do
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_tell_and_cast_the_class_of_an_object_by_a_function() {
+    // For `instanceof` and `checkcast` the code calls a function of the VM that looks up
+    // the answer which the interpreter keeps for the class of the object. The fixture asks
+    // of objects of the class itself, of a class below it, of classes with an interface, of
+    // arrays, of more classes than an instruction keeps at hand, and of null. The second
+    // and the third time a method is called, its objects are of classes that its
+    // instructions did not meet before: the code leaves there, and the interpreter finds
+    // the answer. A cast that fails is thrown by the interpreter, with the message that
+    // tells the two classes. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CastsByAFunctionExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "instances: S------ SQ----- ------O ------- ",
+            "corners of the shapes: 4",
+            "casts: class samples.jit.CastsByAFunctionExample$Circle cannot be cast to class samples.jit.CastsByAFunctionExample$Square (samples.jit.CastsByAFunctionExample$Circle and samples.jit.CastsByAFunctionExample$Square are in unnamed module of loader 'app'); a square of 4; class java.lang.String cannot be cast to class samples.jit.CastsByAFunctionExample$Square (java.lang.String is in module java.base of loader 'bootstrap'; samples.jit.CastsByAFunctionExample$Square is in unnamed module of loader 'app'); null; ",
+            "instances: SQC---- ------- ------- ---AH-- S------ ",
+            "corners of the shapes: 8",
+            "casts: a square of 8; class samples.jit.CastsByAFunctionExample$Stone cannot be cast to class samples.jit.CastsByAFunctionExample$Square (samples.jit.CastsByAFunctionExample$Stone and samples.jit.CastsByAFunctionExample$Square are in unnamed module of loader 'app'); class [I cannot be cast to class samples.jit.CastsByAFunctionExample$Square ([I is in module java.base of loader 'bootstrap'; samples.jit.CastsByAFunctionExample$Square is in unnamed module of loader 'app'); class [Lsamples.jit.CastsByAFunctionExample$Shape; cannot be cast to class samples.jit.CastsByAFunctionExample$Square ([Lsamples.jit.CastsByAFunctionExample$Shape; and samples.jit.CastsByAFunctionExample$Square are in unnamed module of loader 'app'); class samples.jit.CastsByAFunctionExample$Circle cannot be cast to class samples.jit.CastsByAFunctionExample$Square (samples.jit.CastsByAFunctionExample$Circle and samples.jit.CastsByAFunctionExample$Square are in unnamed module of loader 'app'); ",
+            "instances: ------O -----L- ---AH-- ------- SQC---- ------- ",
+            "corners of the shapes: 8",
+            "casts: class java.lang.Integer cannot be cast to class samples.jit.CastsByAFunctionExample$Square (java.lang.Integer is in module java.base of loader 'bootstrap'; samples.jit.CastsByAFunctionExample$Square is in unnamed module of loader 'app'); class java.util.ArrayList cannot be cast to class samples.jit.CastsByAFunctionExample$Square (java.util.ArrayList is in module java.base of loader 'bootstrap'; samples.jit.CastsByAFunctionExample$Square is in unnamed module of loader 'app'); class [Lsamples.jit.CastsByAFunctionExample$Square; cannot be cast to class samples.jit.CastsByAFunctionExample$Square ([Lsamples.jit.CastsByAFunctionExample$Square; and samples.jit.CastsByAFunctionExample$Square are in unnamed module of loader 'app'); class java.lang.Object cannot be cast to class samples.jit.CastsByAFunctionExample$Square (java.lang.Object is in module java.base of loader 'bootstrap'; samples.jit.CastsByAFunctionExample$Square is in unnamed module of loader 'app'); a square of 8; null; ",
+            "a sum in a loop: 4000",
+        ],
+    );
+
+    // Of each method: its instructions that are machine code whatever the interpreter has
+    // found, its other instructions, and how many of those are an `instanceof` or a
+    // `checkcast`, as `javap -c` shows them.
+    let methods = [
+        ("main([Ljava/lang/String;)V", 85, 74, 0),
+        (
+            "instances([Ljava/lang/Object;)Ljava/lang/String;",
+            69,
+            21,
+            7,
+        ),
+        ("corners([Ljava/lang/Object;)I", 25, 6, 2),
+        ("casts([Ljava/lang/Object;)Ljava/lang/String;", 30, 17, 1),
+        ("sum([Ljava/lang/Object;I)J", 29, 9, 4),
+    ];
+    let made: Vec<(&str, usize, usize)> = methods
+        .iter()
+        .map(|(method, of_the_groups, others, _)| (*method, *of_the_groups, *others))
+        .collect();
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        assert_made(&compiled, &made);
+    }
+    // With a threshold of 2 a method gets its code in the second round of its loop, when
+    // the interpreter has read the constants of its casts: each cast goes by the function,
+    // as the two instructions do that take an object out of the array of the loop. A run
+    // that has every VM compile a method before it runs has nothing to tell of that.
+    if !every_method_is_compiled_before_it_runs() {
+        let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+        for (method, _, _, casts) in &methods[1..] {
+            let (_, made) = compiled.iter().find(|(name, _)| name == method).unwrap();
+            assert!(made.by_a_function >= casts + 2, "{method}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

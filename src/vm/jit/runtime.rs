@@ -14,6 +14,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{Element, JavaInstance};
 use crate::vm::heap::layout::{Kind, Layout};
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::safepoint::Safepoint;
@@ -394,6 +395,57 @@ pub(super) unsafe extern "C" fn put_field(below: *mut Slot, word: u64, kind: u64
 /// initialized. `None` if nothing is kept yet.
 pub(super) fn layout_of_new(refs: &Refs, index: u16) -> Option<&'static Layout> {
     refs.classes().kept(index)?.of_new()
+}
+
+/// The class that the interpreter keeps for the constant at `index`, of the class that `refs`
+/// is of, with the answers that `checkcast` and `instanceof` found for it so far. `None` if
+/// no instruction has read the constant yet.
+pub(super) fn class_of_a_cast(refs: &'static Refs, index: u16) -> Option<&'static ClassRef> {
+    refs.classes().kept(index)
+}
+
+/// `instanceof` for compiled code, and `checkcast` if `checks` is not zero, of the class
+/// `class`, which the interpreter keeps for the constant of the instruction with the answers
+/// that it found: whether an object of a class is one of `class`.
+///
+/// `top` is where the reference to the object is, on top of the operand stack. `instanceof`
+/// puts its answer there, one or zero, and zero for null. `checkcast` leaves the reference
+/// where it is, for an object of the class and for null.
+///
+/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: no answer is kept for the
+/// class of the object, or the object cannot be cast. Nothing is written then, and the
+/// interpreter does the instruction: it finds the answer and keeps it, or throws.
+///
+/// # Safety
+///
+/// `top` is where a slot of a frame is: the frame is there for as long as the function runs,
+/// and nothing else reads or writes it. `class` is the class that the code was made with,
+/// which is kept for as long as the VM runs.
+pub(super) unsafe extern "C" fn cast(top: *mut Slot, class: *const ClassRef, checks: u64) -> i64 {
+    // SAFETY: a slot of the frame, and a class that is kept for good, as the caller says.
+    let (reference, class) = unsafe { (top.read().value(), &*class) };
+    let is = match reference {
+        // null is an instance of no class, and can be cast to every class
+        0 => checks != 0,
+        _ => {
+            let kept = HEAP
+                .class_key(reference)
+                .and_then(|of_object| class.is_instance(of_object));
+            let Some(is) = kept else {
+                return LEFT;
+            };
+            is
+        }
+    };
+    match (checks != 0, is) {
+        (true, true) => GOES_ON,
+        (true, false) => LEFT,
+        (false, is) => {
+            // SAFETY: as above.
+            unsafe { top.write(Slot::Value(i32::from(is))) };
+            GOES_ON
+        }
+    }
 }
 
 /// `new` for compiled code, of a class whose layout the interpreter keeps, which it does once
