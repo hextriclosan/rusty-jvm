@@ -20,6 +20,11 @@ pub(crate) fn is_ipv6_supported() -> Result<bool> {
     ipv6_available()
 }
 
+/// Whether the system has IPv4.
+pub(crate) fn ipv4_available() -> Result<bool> {
+    Ok(availability()?.ipv4)
+}
+
 /// Whether IPv6 is used: HotSpot decides it once from the platform support and
 /// `java.net.preferIPv4Stack`.
 pub(crate) fn ipv6_available() -> Result<bool> {

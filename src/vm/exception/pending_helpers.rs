@@ -172,7 +172,8 @@ pub(crate) fn set_pending_interrupted_exception() -> Result<()> {
     set_pending_exception("java/lang/InterruptedException", "<init>:()V", &[])
 }
 
-fn set_pending_exception_with_message(class_name: &str, message: &str) -> Result<()> {
+/// Sets a pending exception of the class `class_name`, made with `message`.
+pub(crate) fn set_pending_exception_with_message(class_name: &str, message: &str) -> Result<()> {
     let message_ref = StringPoolHelper::get_string(message)?;
     set_pending_exception(
         class_name,

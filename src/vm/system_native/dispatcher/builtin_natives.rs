@@ -165,6 +165,7 @@ jni_types! {
     file_descriptor           : ref   | i32  | jobject      | "Ljava/io/FileDescriptor;";
     inet_address              : ref   | i32  | jobject      | "Ljava/net/InetAddress;";
     inet_address_array        : ref   | i32  | jobjectArray | "[Ljava/net/InetAddress;";
+    inet_socket_address_array : ref   | i32  | jobjectArray | "[Ljava/net/InetSocketAddress;";
     network_interface         : ref   | i32  | jobject      | "Ljava/net/NetworkInterface;";
     print_stream              : ref   | i32  | jobject      | "Ljava/io/PrintStream;";
     byte_buffer               : ref   | i32  | jobject      | "Ljava/nio/ByteBuffer;";
@@ -820,16 +821,70 @@ builtin_natives! {
     {
     "sun/nio/ch/NativeThread": static fn current0() -> long => sn::native_thread::current0; // todo: implement this (by 0 we say that the platform can not signal native threads)
     "sun/nio/ch/NativeThread": static fn init() -> void => sn::native_thread::init;  // todo: implement me
+    "sun/nio/ch/NativeThread": static fn supportPendingSignals0() -> boolean => sn::native_thread::support_pending_signals0;
+
+    "sun/nio/ch/IOUtil": static fn fdVal(fd: file_descriptor) -> int => sn::io_util::unix::fd_val;
+    "sun/nio/ch/IOUtil": static fn setfdVal(fd: file_descriptor, value: int) -> void => sn::io_util::unix::setfd_val;
+    "sun/nio/ch/IOUtil": static fn configureBlocking(fd: file_descriptor, blocking: boolean) -> void => sn::io_util::unix::configure_blocking;
+    "sun/nio/ch/IOUtil": static fn makePipe(blocking: boolean) -> long => sn::io_util::unix::make_pipe;
+    "sun/nio/ch/IOUtil": static fn write1(fd: int, b: byte) -> int => sn::io_util::unix::write1;
+    "sun/nio/ch/IOUtil": static fn drain(fd: int) -> boolean => sn::io_util::unix::drain;
+    "sun/nio/ch/IOUtil": static fn drain1(fd: int) -> int => sn::io_util::unix::drain1;
+    "sun/nio/ch/IOUtil": static fn fdLimit() -> int => sn::io_util::unix::fd_limit;
+
+    "sun/nio/ch/Net": static fn initIDs() -> void => sn::net::unix::init_ids;
+    "sun/nio/ch/Net": static fn isIPv6Available0() -> boolean => sn::net::unix::is_ipv6_available0;
+    "sun/nio/ch/Net": static fn isReusePortAvailable0() -> boolean => sn::net::unix::is_reuse_port_available0;
+    "sun/nio/ch/Net": static fn isExclusiveBindAvailable() -> int => sn::net::unix::is_exclusive_bind_available;
+    "sun/nio/ch/Net": static fn shouldShutdownWriteBeforeClose0() -> boolean => sn::net::unix::should_shutdown_write_before_close0;
+    "sun/nio/ch/Net": static fn shouldSetBothIPv4AndIPv6Options0() -> boolean => sn::net::unix::should_set_both_ipv4_and_ipv6_options0;
+    "sun/nio/ch/Net": static fn canIPv6SocketJoinIPv4Group0() -> boolean => sn::net::unix::can_ipv6_socket_join_ipv4_group0;
+    "sun/nio/ch/Net": static fn canJoin6WithIPv4Group0() -> boolean => sn::net::unix::can_join6_with_ipv4_group0;
+    "sun/nio/ch/Net": static fn canUseIPv6OptionsWithIPv4LocalAddress0() -> boolean => sn::net::unix::can_use_ipv6_options_with_ipv4_local_address0;
+    "sun/nio/ch/Net": static fn pollinValue() -> short => sn::net::unix::pollin_value;
+    "sun/nio/ch/Net": static fn polloutValue() -> short => sn::net::unix::pollout_value;
+    "sun/nio/ch/Net": static fn pollerrValue() -> short => sn::net::unix::pollerr_value;
+    "sun/nio/ch/Net": static fn pollhupValue() -> short => sn::net::unix::pollhup_value;
+    "sun/nio/ch/Net": static fn pollnvalValue() -> short => sn::net::unix::pollnval_value;
+    "sun/nio/ch/Net": static fn pollconnValue() -> short => sn::net::unix::pollconn_value;
+    "sun/nio/ch/Net": static fn socket0(prefer_ipv6: boolean, stream: boolean, reuse: boolean, fast_loopback: boolean) -> int => sn::net::unix::socket0;
+    "sun/nio/ch/Net": static fn bind0(fd: file_descriptor, prefer_ipv6: boolean, use_exclusive_bind: boolean, address: inet_address, port: int) -> void => sn::net::unix::bind0;
+    "sun/nio/ch/Net": static fn listen(fd: file_descriptor, backlog: int) -> void => sn::net::unix::listen;
+    "sun/nio/ch/Net": static fn connect0(prefer_ipv6: boolean, fd: file_descriptor, address: inet_address, port: int) -> int => sn::net::unix::connect0;
+    "sun/nio/ch/Net": static fn accept(fd: file_descriptor, new_fd: file_descriptor, addresses: inet_socket_address_array) -> int => sn::net::unix::accept;
+    "sun/nio/ch/Net": static fn shutdown(fd: file_descriptor, how: int) -> void => sn::net::unix::shutdown;
+    "sun/nio/ch/Net": static fn localPort(fd: file_descriptor) -> int => sn::net::unix::local_port;
+    "sun/nio/ch/Net": static fn localInetAddress(fd: file_descriptor) -> inet_address => sn::net::unix::local_inet_address;
+    "sun/nio/ch/Net": static fn remotePort(fd: file_descriptor) -> int => sn::net::unix::remote_port;
+    "sun/nio/ch/Net": static fn remoteInetAddress(fd: file_descriptor) -> inet_address => sn::net::unix::remote_inet_address;
+    "sun/nio/ch/Net": static fn getIntOption0(fd: file_descriptor, may_need_conversion: boolean, level: int, option: int) -> int => sn::net::unix::get_int_option0;
+    "sun/nio/ch/Net": static fn setIntOption0(fd: file_descriptor, may_need_conversion: boolean, level: int, option: int, value: int, is_ipv6: boolean) -> void => sn::net::unix::set_int_option0;
+    "sun/nio/ch/Net": static fn poll(fd: file_descriptor, events: int, timeout: long) -> int => sn::net::unix::poll;
+    "sun/nio/ch/Net": static fn pollConnect(fd: file_descriptor, timeout: long) -> boolean => sn::net::unix::poll_connect;
+    "sun/nio/ch/Net": static fn available(fd: file_descriptor) -> int => sn::net::unix::available;
+
+    "sun/nio/ch/SocketDispatcher": static fn read0(fd: file_descriptor, address: long, len: int) -> int => sn::net::dispatcher::read0;
+    "sun/nio/ch/SocketDispatcher": static fn readv0(fd: file_descriptor, address: long, len: int) -> long => sn::net::dispatcher::readv0;
+    "sun/nio/ch/SocketDispatcher": static fn write0(fd: file_descriptor, address: long, len: int) -> int => sn::net::dispatcher::write0;
+    "sun/nio/ch/SocketDispatcher": static fn writev0(fd: file_descriptor, address: long, len: int) -> long => sn::net::dispatcher::writev0;
+    "sun/nio/ch/UnixDispatcher": static fn init() -> void => sn::net::dispatcher::init;
+    "sun/nio/ch/UnixDispatcher": static fn close0(fd: file_descriptor) -> void => sn::net::dispatcher::close0;
+    "sun/nio/ch/UnixDispatcher": static fn preClose0(fd: file_descriptor) -> void => sn::net::dispatcher::pre_close0;
     }
 
     #[cfg(target_os = "linux")]
     {
     "sun/nio/ch/FileDispatcherImpl": static fn init0() -> void => sn::platform_file_dispatcher::linux::init0;
+    "jdk/net/LinuxSocketOptions": static fn keepAliveOptionsSupported0() -> boolean => sn::net::extended_option_supported0;
+    "jdk/net/LinuxSocketOptions": static fn quickAckSupported0() -> boolean => sn::net::extended_option_supported0;
+    "jdk/net/LinuxSocketOptions": static fn incomingNapiIdSupported0() -> boolean => sn::net::extended_option_supported0;
     }
 
     #[cfg(target_os = "macos")]
     {
     "sun/nio/ch/FileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::unix::force0;
+    "jdk/net/MacOSXSocketOptions": static fn keepAliveOptionsSupported0() -> boolean => sn::net::extended_option_supported0;
+    "jdk/net/MacOSXSocketOptions": static fn ipDontFragmentSupported0() -> boolean => sn::net::extended_option_supported0;
     }
 
     #[cfg(windows)]

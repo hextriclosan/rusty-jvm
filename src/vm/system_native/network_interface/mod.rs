@@ -205,7 +205,7 @@ fn interface_name(name_ref: i32) -> Result<Option<String>> {
 }
 
 /// Reads the address of a `java.net.InetAddress`, or `None` for an unknown family.
-fn java_inet_address(address_ref: i32) -> Result<Option<JavaInetAddress>> {
+pub(crate) fn java_inet_address(address_ref: i32) -> Result<Option<JavaInetAddress>> {
     let holder_ref = HEAP.get_object_field_value(address_ref, INET_ADDRESS, "holder")?[0];
     let family = HEAP.get_object_field_value(holder_ref, INET_ADDRESS_HOLDER, "family")?[0];
     let address = match family {
