@@ -5756,7 +5756,7 @@ fn should_tell_the_log_why_the_vm_runs_a_method() {
     for run in [
         "static initialization jdk/internal/misc/UnsafeConstants",
         "invoke java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/String;)V \
-         Some(\"primordial thread creation\")",
+         Some(\"creation of the thread of an attached OS thread\")",
         "invoke samples/tracing/InstructionTraceExample.main:([Ljava/lang/String;)V None",
     ] {
         let told = format!("TRACE @@@ Entering execute: {run}");
