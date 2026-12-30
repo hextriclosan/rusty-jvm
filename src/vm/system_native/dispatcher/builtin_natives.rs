@@ -765,6 +765,11 @@ builtin_natives! {
     #[cfg(unix)]
     {
     "sun/nio/fs/UnixNativeDispatcher": static fn getcwd() -> byte_array => sn::platform_native_dispatcher::unix::get_cwd;
+    "sun/nio/fs/UnixNativeDispatcher": static fn opendir0(path_ptr: long) -> long => sn::platform_native_dispatcher::unix::opendir0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn fdopendir(dfd: int) -> long => sn::platform_native_dispatcher::unix::fdopendir;
+    "sun/nio/fs/UnixNativeDispatcher": static fn readdir0(directory: long) -> byte_array => sn::platform_native_dispatcher::unix::readdir0;
+    "sun/nio/fs/UnixNativeDispatcher": static fn closedir(directory: long) -> void => sn::platform_native_dispatcher::unix::closedir;
+    "sun/nio/fs/UnixNativeDispatcher": static fn rewind(directory: long) -> void => sn::platform_native_dispatcher::unix::rewind;
     "sun/nio/fs/UnixNativeDispatcher": static fn init() -> int => sn::platform_native_dispatcher::unix::init; // todo: return real capability flags
     "sun/nio/fs/UnixNativeDispatcher": static fn open0(path_ptr: long, flags: int, mode: int) -> int => sn::platform_native_dispatcher::unix::open0;
     "sun/nio/fs/UnixNativeDispatcher": static fn access0(path_ptr: long, mode: int) -> int => sn::platform_native_dispatcher::unix::access0;
