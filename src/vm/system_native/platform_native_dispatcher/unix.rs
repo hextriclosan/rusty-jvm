@@ -1,19 +1,18 @@
+use super::unix_attributes::fchmodat_no_follow_supported0;
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers_unix::{
     set_pending_unix_exception, set_pending_unix_exception_with_errno,
 };
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::i64_to_vec;
-use nix::errno::Errno;
-use nix::fcntl::{open, OFlag};
-use nix::libc::{c_char, fstatat, mode_t, rmdir, strerror_r};
-use nix::sys::stat::{lstat, stat, FileStat, Mode};
+use crate::vm::safepoint;
+use nix::errno::{Errno, ErrnoSentinel};
+use nix::libc::{c_char, c_uint, c_void, mode_t, rmdir, strerror_r};
+use nix::sys::stat::Mode;
 use nix::unistd::{access, getcwd, mkdir, unlink, AccessFlags};
 use realpath_ext::{realpath, RealpathFlags};
 use std::ffi::{CStr, CString, OsString};
-use std::mem::MaybeUninit;
-use std::os::fd::IntoRawFd;
-use std::os::unix::prelude::OsStringExt;
+use std::os::unix::prelude::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 /// `sun.nio.fs.UnixNativeDispatcher.getcwd()[B`
@@ -26,49 +25,84 @@ pub(crate) fn get_cwd() -> Result<i32> {
         }
     };
 
-    let cwd = path
-        .to_string_lossy()
-        .chars()
-        .map(|c| c as i32)
-        .collect::<Vec<_>>();
+    Ok(HEAP.create_byte_array(path.as_os_str().as_bytes()))
+}
 
-    // Allocate the byte array in the heap and return its reference
-    let array_ref = HEAP.create_array_with_values("[B", &cwd);
-
-    Ok(array_ref)
+/// What the system can do, as the constants of `sun.nio.fs.UnixNativeDispatcher` have it.
+mod capability {
+    /// `openat` and the other calls for a path that is relative to an open directory.
+    pub(super) const OPENAT: i32 = 1 << 1;
+    /// `fchmodat` for a symbolic link itself (JDK 27+).
+    pub(super) const FCHMODAT_NOFOLLOW: i32 = 1 << 2;
+    /// Extended attributes.
+    pub(super) const XATTR: i32 = 1 << 3;
+    /// The time when a file was made.
+    pub(super) const BIRTHTIME: i32 = 1 << 16;
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.init()I`
 pub(crate) fn init() -> Result<i32> {
-    Ok(0) // todo: return real capability flags
+    let everywhere = capability::OPENAT | capability::XATTR | capability::BIRTHTIME;
+    Ok(if fchmodat_no_follow_supported0()? {
+        everywhere | capability::FCHMODAT_NOFOLLOW
+    } else {
+        everywhere
+    })
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.open0(JII)I`
-pub(crate) fn open0(path_address: i64, flags: i32, mode: i32) -> Result<i32> {
-    let path = unsafe { CStr::from_ptr(path_address as *const c_char) };
-    let path = match path.to_str() {
-        Ok(path) => path,
-        Err(e) => {
-            return Err(Error::new_native(&format!(
-                "Failed to convert path to string: {}",
-                e
-            )))
-        }
-    };
+pub(crate) fn open0(path_ptr: i64, flags: i32, mode: i32) -> Result<i32> {
+    openat0(nix::libc::AT_FDCWD, path_ptr, flags, mode)
+}
 
-    let fd = match open(
-        path,
-        OFlag::from_bits_truncate(flags),
-        Mode::from_bits_truncate(mode as mode_t),
-    ) {
-        Ok(fd) => fd,
-        Err(errno) => {
-            set_pending_unix_exception_with_errno(errno as i32)?;
-            return Ok(0);
-        }
-    };
+/// `sun.nio.fs.UnixNativeDispatcher.openat0(IJII)I`
+///
+/// Opens the file at a path that is relative to the open directory `dfd`.
+pub(crate) fn openat0(dfd: i32, path_ptr: i64, flags: i32, mode: i32) -> Result<i32> {
+    let path = cstring_from_i64(path_ptr)?;
+    // a pipe opens when another program opens its other end
+    let opened = safepoint::blocking(|| {
+        // SAFETY: the path is a string that ends with a zero.
+        restarted(|| unsafe { nix::libc::openat(dfd, path.as_ptr(), flags, mode as c_uint) })
+    });
+    value_or_throw(opened, -1)
+}
 
-    Ok(fd.into_raw_fd() as i32)
+/// `sun.nio.fs.UnixNativeDispatcher.dup(I)I`
+pub(crate) fn dup(fd: i32) -> Result<i32> {
+    // SAFETY: the call takes a number only.
+    value_or_throw(restarted(|| unsafe { nix::libc::dup(fd) }), -1)
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.close0(I)V`
+pub(crate) fn close0(fd: i32) -> Result<()> {
+    // SAFETY: the JDK closes a file that it opened, once.
+    let closed = safepoint::blocking(|| Errno::result(unsafe { nix::libc::close(fd) }));
+    match closed {
+        // the file is closed after a signal too
+        Err(Errno::EINTR) => Ok(()),
+        closed => throw_if_failed(closed),
+    }
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.read0(IJI)I`
+pub(crate) fn read0(fd: i32, address: i64, count: i32) -> Result<i32> {
+    let buffer = address as usize as *mut c_void;
+    let read = safepoint::blocking(|| {
+        // SAFETY: the JDK gives a buffer of this size.
+        restarted(|| unsafe { nix::libc::read(fd, buffer, count as usize) })
+    });
+    value_or_throw(read.map(|count| count as i32), -1)
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.write0(IJI)I`
+pub(crate) fn write0(fd: i32, address: i64, count: i32) -> Result<i32> {
+    let buffer = address as usize as *const c_void;
+    let written = safepoint::blocking(|| {
+        // SAFETY: the JDK gives a buffer of this size.
+        restarted(|| unsafe { nix::libc::write(fd, buffer, count as usize) })
+    });
+    value_or_throw(written.map(|count| count as i32), -1)
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.getlinelen(J)I`
@@ -81,16 +115,15 @@ pub(crate) fn getlinelen(stream: i64) -> Result<i32> {
     // is this function's to free.
     let (length, at_end) = unsafe {
         let length = Errno::result(nix::libc::getline(&mut line, &mut size, stream));
-        nix::libc::free(line.cast());
+        nix::libc::free(line as *mut c_void);
         (length, nix::libc::feof(stream) != 0)
     };
-    match length.and_then(|length| i32::try_from(length).map_err(|_| Errno::EOVERFLOW)) {
-        Ok(length) => Ok(length),
+    match length {
         Err(_) if at_end => Ok(-1),
-        Err(errno) => {
-            set_pending_unix_exception_with_errno(errno as i32)?;
-            Ok(-1)
-        }
+        length => value_or_throw(
+            length.and_then(|length| i32::try_from(length).map_err(|_| Errno::EOVERFLOW)),
+            -1,
+        ),
     }
 }
 
@@ -104,57 +137,6 @@ pub(crate) fn access0(path_ptr: i64, mode: i32) -> Result<i32> {
     match access(path.as_c_str(), flags) {
         Ok(_) => Ok(0),
         Err(e) => Ok(e as i32),
-    }
-}
-
-/// `sun.nio.fs.UnixNativeDispatcher.stat0(JLsun/nio/fs/UnixFileAttributes;)I`
-pub(crate) fn stat0(path_ptr: i64, attr_ref: i32) -> Result<i32> {
-    let path = cstring_from_i64(path_ptr)?;
-
-    match stat(path.as_c_str()) {
-        Ok(stat) => {
-            copy_stat_attributes(attr_ref, stat)?;
-            Ok(0)
-        }
-        Err(e) => Ok(e as i32),
-    }
-}
-
-/// `sun.nio.fs.UnixNativeDispatcher.lstat0(JLsun/nio/fs/UnixFileAttributes;)V`
-pub(crate) fn lstat0(path_ptr: i64, attr_ref: i32) -> Result<()> {
-    let path = cstring_from_i64(path_ptr)?;
-
-    match lstat(path.as_c_str()) {
-        Ok(stat) => {
-            copy_stat_attributes(attr_ref, stat)?;
-        }
-        Err(errno) => {
-            set_pending_unix_exception_with_errno(errno as i32)?;
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-/// `sun.nio.fs.UnixNativeDispatcher.fstatat0(IJILsun/nio/fs/UnixFileAttributes;)I` (JDK 26+)
-pub(crate) fn fstatat0(dfd: i32, path_ptr: i64, flag: i32, attr_ref: i32) -> Result<i32> {
-    let path = cstring_from_i64(path_ptr)?;
-
-    let mut stat = MaybeUninit::<FileStat>::uninit();
-    // Safety: `path` is a valid NUL-terminated string and `stat` is a writable `struct stat`.
-    if unsafe { fstatat(dfd, path.as_ptr(), stat.as_mut_ptr(), flag) } != 0 {
-        return Ok(Errno::last_raw());
-    }
-    // Safety: `fstatat` succeeded, so it has fully initialized `stat`.
-    copy_stat_attributes(attr_ref, unsafe { stat.assume_init() })?;
-    Ok(0)
-}
-
-/// `sun.nio.fs.UnixNativeDispatcher.fstatat0(IJILsun/nio/fs/UnixFileAttributes;)V` (JDK 25)
-pub(crate) fn fstatat0_throwing(dfd: i32, path_ptr: i64, flag: i32, attr_ref: i32) -> Result<()> {
-    match fstatat0(dfd, path_ptr, flag, attr_ref)? {
-        0 => Ok(()),
-        errno => set_pending_unix_exception_with_errno(errno),
     }
 }
 
@@ -294,6 +276,35 @@ pub(crate) fn rename0(from_ptr: i64, to_ptr: i64) -> Result<()> {
     throw_unless_done(unsafe { nix::libc::rename(from.as_ptr(), to.as_ptr()) })
 }
 
+/// `sun.nio.fs.UnixNativeDispatcher.renameat0(IJIJ)V`
+///
+/// [`rename0`] for paths that are relative to the open directories `from_dfd` and `to_dfd`.
+pub(crate) fn renameat0(from_dfd: i32, from_ptr: i64, to_dfd: i32, to_ptr: i64) -> Result<()> {
+    let (from, to) = (cstring_from_i64(from_ptr)?, cstring_from_i64(to_ptr)?);
+    // SAFETY: the two paths are strings that end with a zero.
+    throw_unless_done(unsafe { nix::libc::renameat(from_dfd, from.as_ptr(), to_dfd, to.as_ptr()) })
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.unlinkat0(IJI)V`
+///
+/// Deletes the file at a path that is relative to the open directory `dfd`.
+pub(crate) fn unlinkat0(dfd: i32, path_ptr: i64, flag: i32) -> Result<()> {
+    let path = cstring_from_i64(path_ptr)?;
+    // SAFETY: the path is a string that ends with a zero.
+    throw_unless_done(unsafe { nix::libc::unlinkat(dfd, path.as_ptr(), flag) })
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.mknod0(JIJ)V`
+///
+/// Makes a file that is no file on the disk, as a pipe with a name.
+pub(crate) fn mknod0(path_ptr: i64, mode: i32, dev: i64) -> Result<()> {
+    let path = cstring_from_i64(path_ptr)?;
+    // SAFETY: the path is a string that ends with a zero.
+    throw_if_failed(restarted(|| unsafe {
+        nix::libc::mknod(path.as_ptr(), mode as mode_t, dev as nix::libc::dev_t)
+    }))
+}
+
 /// `sun.nio.fs.UnixNativeDispatcher.link0(JJ)V`
 ///
 /// Gives the file at the path `existing_ptr` one more name, the path `new_ptr`.
@@ -334,45 +345,44 @@ fn throw_unless_done(returned: nix::libc::c_int) -> Result<()> {
     Ok(())
 }
 
-fn cstring_from_i64(ptr_value: i64) -> Result<CString> {
+/// Makes a call of the system again as long as a signal ends it.
+pub(super) fn restarted<T: ErrnoSentinel + PartialEq>(
+    mut call: impl FnMut() -> T,
+) -> nix::Result<T> {
+    loop {
+        match Errno::result(call()) {
+            Err(Errno::EINTR) => continue,
+            result => return result,
+        }
+    }
+}
+
+/// Throws the `UnixException` of a call of the system that failed.
+pub(super) fn throw_if_failed<T>(result: nix::Result<T>) -> Result<()> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(errno) => set_pending_unix_exception_with_errno(errno as i32),
+    }
+}
+
+/// What a call of the system gave. For one that failed it throws the `UnixException`, and gives
+/// `thrown`.
+pub(super) fn value_or_throw<T>(result: nix::Result<T>, thrown: T) -> Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(errno) => {
+            set_pending_unix_exception_with_errno(errno as i32)?;
+            Ok(thrown)
+        }
+    }
+}
+
+pub(super) fn cstring_from_i64(ptr_value: i64) -> Result<CString> {
     let c_str_ptr = ptr_value as *const c_char;
     if c_str_ptr.is_null() {
         return Err(Error::new_native("Null pointer"));
     }
     unsafe { Ok(CStr::from_ptr(c_str_ptr).to_owned()) }
-}
-
-fn copy_stat_attributes(attr_ref: i32, stat: FileStat) -> Result<()> {
-    let name = "sun/nio/fs/UnixFileAttributes";
-    HEAP.set_object_field_value(attr_ref, name, "st_mode", vec![stat.st_mode as i32])?;
-    HEAP.set_object_field_value(attr_ref, name, "st_ino", i64_to_vec(stat.st_ino as i64))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_dev", i64_to_vec(stat.st_dev as i64))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_rdev", i64_to_vec(stat.st_rdev as i64))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_nlink", vec![stat.st_nlink as i32])?;
-    HEAP.set_object_field_value(attr_ref, name, "st_uid", vec![stat.st_uid as i32])?;
-    HEAP.set_object_field_value(attr_ref, name, "st_gid", vec![stat.st_gid as i32])?;
-    HEAP.set_object_field_value(attr_ref, name, "st_size", i64_to_vec(stat.st_size))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_atime_sec", i64_to_vec(stat.st_atime))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_mtime_sec", i64_to_vec(stat.st_mtime))?;
-    HEAP.set_object_field_value(attr_ref, name, "st_ctime_sec", i64_to_vec(stat.st_ctime))?;
-    HEAP.set_object_field_value(
-        attr_ref,
-        name,
-        "st_atime_nsec",
-        i64_to_vec(stat.st_atime_nsec),
-    )?;
-    HEAP.set_object_field_value(
-        attr_ref,
-        name,
-        "st_mtime_nsec",
-        i64_to_vec(stat.st_mtime_nsec),
-    )?;
-    HEAP.set_object_field_value(
-        attr_ref,
-        name,
-        "st_ctime_nsec",
-        i64_to_vec(stat.st_ctime_nsec),
-    )
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.statvfs0(JLsun/nio/fs/UnixFileStoreAttributes;)V`
@@ -433,16 +443,7 @@ pub(crate) fn realpath0(path_ptr: i64) -> Result<i32> {
         }
     };
 
-    let path_bytes = result_path
-        .to_string_lossy()
-        .chars()
-        .map(|c| c as i32)
-        .collect::<Vec<_>>();
-
-    // Allocate the byte array in the heap and return its reference
-    let array_ref = HEAP.create_array_with_values("[B", &path_bytes);
-
-    Ok(array_ref)
+    Ok(HEAP.create_byte_array(result_path.as_os_str().as_bytes()))
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.strerror(I)[B`
@@ -503,7 +504,6 @@ mod directory_tests {
 #[cfg(test)]
 mod move_and_link_tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
 
     /// The path as a native gets it: the address of a string that ends with a zero.
     fn address_of(path: &CString) -> i64 {
@@ -538,6 +538,35 @@ mod move_and_link_tests {
             Path::new("twin.txt")
         );
         assert_eq!(std::fs::read(at("pointer")).unwrap(), b"changed");
+    }
+    #[test]
+    fn should_make_move_and_delete_a_file_in_an_open_directory() {
+        use std::os::fd::AsRawFd;
+
+        let directory = tempfile::tempdir().unwrap();
+        let opened = std::fs::File::open(directory.path()).unwrap();
+        let dfd = opened.as_raw_fd();
+        let flags = nix::libc::O_CREAT | nix::libc::O_WRONLY;
+        let fd = openat0(dfd, address_of(&c"first".into()), flags, 0o600).unwrap();
+        let content = b"content";
+        let written = write0(fd, content.as_ptr() as usize as i64, 7).unwrap();
+        assert_eq!(written, 7);
+        close0(fd).unwrap();
+
+        let (first, second) = (c"first".into(), c"second".into());
+        renameat0(dfd, address_of(&first), dfd, address_of(&second)).unwrap();
+        assert!(!directory.path().join("first").exists());
+
+        let fd = openat0(dfd, address_of(&second), nix::libc::O_RDONLY, 0).unwrap();
+        let mut buffer = [0u8; 16];
+        let address = buffer.as_mut_ptr() as usize as i64;
+        assert_eq!(read0(fd, address, 16).unwrap(), 7);
+        assert_eq!(&buffer[..7], content);
+        assert_eq!(read0(fd, address, 16).unwrap(), 0);
+        close0(fd).unwrap();
+
+        unlinkat0(dfd, address_of(&second), 0).unwrap();
+        assert!(!directory.path().join("second").exists());
     }
 
     #[test]

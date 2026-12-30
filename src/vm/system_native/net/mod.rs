@@ -31,6 +31,9 @@ pub(crate) mod ios {
     pub(crate) const INTERRUPTED: i32 = -3;
     /// The native threw.
     pub(crate) const THROWN: i32 = -5;
+    /// The system cannot do it with these arguments: the JDK does it another way.
+    #[cfg(target_os = "linux")]
+    pub(crate) const UNSUPPORTED_CASE: i32 = -6;
 }
 
 /// `jdk.net.MacOSXSocketOptions.keepAliveOptionsSupported0()Z` and those like it, of macOS and
