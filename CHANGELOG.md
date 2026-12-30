@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A class has the static fields of the interfaces that it implements: a read that names the class finds the field of its interface, of an interface above that one, or of an interface of a class above it. The VM ended with an error there (`No field ... found in class hierarchy`)
 * A method handle constant of every kind is made: `getStatic`, `putField`, `putStatic` and `invokeSpecial` beside those that were there. A class file of Java 8 has `invokeSpecial` for a reference to a private method (`this::add`): the VM ended with an error there.
 * `Lookup.unreflectGetter`, `unreflectSetter` and `unreflectVarHandle` make a handle of a reflected field. The VM ended with a panic there.
 * `InetAddress.getLocalHost`, `InetAddress.getByName` and `getAllByName` find a host by its name: the VM asks the system for the name of this host and for the addresses of a host. It had no natives for that.

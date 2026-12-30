@@ -319,14 +319,21 @@ fn lookup_for_static_field_in_class(
     class_name: &str,
     field_name: &str,
 ) -> Result<Option<(String, Arc<FieldValue>)>> {
-    match klass.static_field(field_name) {
-        Some(field) => Ok(Some((class_name.to_string(), Arc::clone(&field)))),
-        None => match klass.parent() {
-            Some(parent_class_name) => lookup_for_static_field(parent_class_name, field_name),
-            None => Err(Error::new_execution(&format!(
-                "No field {class_name}.{field_name} found in class hierarchy"
-            ))),
-        },
+    if let Some(field) = klass.static_field(field_name) {
+        return Ok(Some((class_name.to_string(), Arc::clone(&field))));
+    }
+    // The interfaces that the class says it implements come before its superclass (JVMS
+    // §5.4.3.2): a class has the static fields of its interfaces, and of theirs.
+    for interface_name in klass.interfaces().iter() {
+        if let Some(found) = lookup_for_static_field(interface_name, field_name)? {
+            return Ok(Some(found));
+        }
+    }
+    match klass.parent() {
+        Some(parent_class_name) => lookup_for_static_field(parent_class_name, field_name),
+        None => Err(Error::new_execution(&format!(
+            "No field {class_name}.{field_name} found in class hierarchy"
+        ))),
     }
 }
 
