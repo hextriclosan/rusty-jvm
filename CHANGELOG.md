@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A call of a Java method takes 60 to 120 machine instructions less, of about 550: its arguments go from the operand stack of the caller into the locals of the new frame with no copy on the way. A program that calls much takes 4% to 7% fewer machine instructions
 * The interpreter takes 3% to 9% fewer machine instructions for the same program: a release build makes the VM as one unit of generated code, and its file is a seventh smaller
 * A thread that comes back from a sleep, from a wait on a monitor, from a lock or from native code while another thread collects the heap again and again goes on after one collection. It was held back for as long as the other thread started its next collection first: ten naps of a millisecond took 25 s on a fast machine, and two hundred take 0.4 s. A thread that waits to collect has its turn the same way
 * `Float.intBitsToFloat`, and with it `Math.nextUp`, `Math.ulp` and `Math.scalb` of a `float`, `Random.nextFloat`, `DataInputStream.readFloat` and `ByteBuffer.getFloat`: each of them stopped the VM

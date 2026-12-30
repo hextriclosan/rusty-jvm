@@ -1,7 +1,7 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::common::throw_exception_with_ref;
 use crate::vm::execution_engine::common::last_frame_mut;
-use crate::vm::execution_engine::invoker::enter_method_monitor;
+use crate::vm::execution_engine::invoker::{enter_method_monitor, invoke_from_the_stack};
 use crate::vm::execution_engine::opcode::IFEQ;
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::execution_engine::{
@@ -414,8 +414,8 @@ impl<'a> Run<'a> {
     /// instruction is at `pc`, where the frame on top is, and the one after it at `next_pc`.
     ///
     /// The frame is left as the handler leaves it before the call: past the instruction, with
-    /// the place of the call noted. The call is then made as the handler makes it
-    /// (`ops_reference_processor::call_found`). What it fails with is thrown at the
+    /// the place of the call noted. The call is then made by what the handler makes it by
+    /// (`invoker::invoke_from_the_stack`). What it fails with is thrown at the
     /// instruction, as the step throws it: a call that the stack has no room for gets its
     /// `StackOverflowError` here. The call is counted for the poll of the safepoint as an
     /// instruction is.
@@ -452,13 +452,9 @@ impl<'a> Run<'a> {
             }
         };
         let made = match found {
-            Some((method, chunks, class_name)) => ops_reference_processor::call_found(
-                stack_frames,
-                called,
-                method,
-                chunks,
-                class_name,
-            ),
+            Some((method, chunks, class_name)) => {
+                invoke_from_the_stack(stack_frames, called, method, chunks, class_name)
+            }
             // the code is made only for a constant that keeps its method
             None => Err(Error::new_execution(
                 "compiled code calls by a constant that keeps no method",

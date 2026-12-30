@@ -10,6 +10,7 @@ use crate::vm::monitor;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::system_native::dispatcher::invoke::invoke as invoke_native;
 use crate::vm::system_native::dispatcher::polymorphic::invoke_polymorphic;
+use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
 use tracing::trace;
 
@@ -35,6 +36,105 @@ pub(crate) enum SignatureOrigin<'a> {
     /// the real widths — and cannot be told apart from a fitting descriptor by inspection, since a
     /// placeholder with a matching chunk count parses and counts just fine.
     ResolvedMethod,
+}
+
+/// The call of an `invoke` instruction, once its method is found: of `java_method`, with the
+/// `chunks` chunks on top of the operand stack of the frame on top as its arguments, the
+/// object that it is called on first, if it is called on one. `called` is the constant of the
+/// instruction, and `class_name` the class that the instruction names for the call. The frame
+/// is past the instruction.
+///
+/// A method with code gets a frame, and its arguments go from the operand stack into the
+/// locals of that frame with no stop on the way (`StackFrames::new_frame_of_a_call`). A
+/// native method gets them as [`invoke`] hands them on.
+///
+/// The handlers of the four instructions make their call by it, and so does the code of the
+/// just-in-time compiler, which has the method at hand (`Run::call_of_compiled_code`).
+pub(crate) fn invoke_from_the_stack(
+    stack_frames: &mut StackFrames,
+    called: &MethodRef,
+    java_method: &JavaMethod,
+    chunks: usize,
+    class_name: &str,
+) -> Result<()> {
+    if java_method.is_native() {
+        let method_args = arguments_off_the_stack(stack_frames, chunks)?;
+        return invoke_native_method(
+            stack_frames,
+            called.signature(),
+            SignatureOrigin::CallSite(called),
+            &method_args,
+            java_method,
+            class_name,
+        );
+    }
+    let method = java_method.frame_method_of_code()?;
+    // which of the arguments are references is told by the method: the frame tags them so
+    let references = java_method.arg_ref_chunks()?;
+    if references.len() != chunks {
+        return Err(Error::new_execution(&format!(
+            "invoking {class_name}.{}: descriptor describes {} chunks but {chunks} were supplied",
+            called.signature(),
+            references.len(),
+        )));
+    }
+    let frame = stack_frames.new_frame_of_a_call(method, references)?;
+    enter_method_monitor(frame, java_method)
+}
+
+/// How many arguments a call has at most to keep them where they are taken, and off the heap.
+const FEW_ARGUMENTS: usize = 8;
+
+/// The arguments of a call as they were taken off the frame, the receiver first.
+pub(crate) enum Arguments {
+    Few([i32; FEW_ARGUMENTS], usize),
+    Many(Vec<i32>),
+}
+
+impl Deref for Arguments {
+    type Target = [i32];
+
+    fn deref(&self) -> &[i32] {
+        match self {
+            Arguments::Few(few, number) => &few[..*number],
+            Arguments::Many(many) => many,
+        }
+    }
+}
+
+impl Debug for Arguments {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(&**self, f)
+    }
+}
+
+/// Takes the `arg_num` chunks on top of the operand stack of the frame on top off it, as the
+/// arguments of a call, the lowest first: for a native method, and for a call site, which get
+/// their arguments as numbers.
+pub(crate) fn arguments_off_the_stack(
+    stack_frames: &mut StackFrames,
+    arg_num: usize,
+) -> Result<Arguments> {
+    let stack_frame = last_frame_mut(stack_frames)?;
+    let mut few = [0; FEW_ARGUMENTS];
+    let mut many = Vec::new();
+    let arguments = match few.get_mut(..arg_num) {
+        Some(few) => few,
+        None => {
+            many.resize(arg_num, 0);
+            &mut many[..]
+        }
+    };
+    // the last of them is on top
+    for argument in arguments.iter_mut().rev() {
+        *argument = stack_frame.pop();
+    }
+
+    Ok(if arg_num <= FEW_ARGUMENTS {
+        Arguments::Few(few, arg_num)
+    } else {
+        Arguments::Many(many)
+    })
 }
 
 pub(crate) fn invoke(
@@ -259,4 +359,43 @@ pub(crate) fn enter_method_monitor(
     frame.hold_monitor(obj_ref);
     monitor::enter(obj_ref);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::stack::slot::Slot;
+
+    fn frames_with(values: &[i32]) -> StackFrames {
+        let mut frame = StackFrame::for_test(0, values.len());
+        for &value in values {
+            frame.push(Slot::Ref(value)).unwrap();
+        }
+        StackFrames::new(vec![frame])
+    }
+
+    #[test]
+    fn should_take_the_arguments_of_a_call_in_the_order_they_were_pushed() {
+        let mut stack_frames = frames_with(&[1, 2, 3, 4]);
+
+        let arguments = arguments_off_the_stack(&mut stack_frames, 3).unwrap();
+
+        assert_eq!(&*arguments, &[2, 3, 4]);
+        assert_eq!(format!("{arguments:?}"), "[2, 3, 4]");
+        // what the call does not take stays
+        let left: i32 = last_frame_mut(&mut stack_frames).unwrap().pop();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn should_take_more_arguments_than_it_keeps_off_the_heap() {
+        for number in [0, 1, FEW_ARGUMENTS, FEW_ARGUMENTS + 1, 255] {
+            let pushed: Vec<i32> = (1..=number as i32).collect();
+            let mut stack_frames = frames_with(&pushed);
+
+            let arguments = arguments_off_the_stack(&mut stack_frames, number).unwrap();
+
+            assert_eq!(&*arguments, &pushed[..], "{number} arguments");
+        }
+    }
 }

@@ -508,6 +508,50 @@ impl StackFrames {
         self.new_frame_with(method, arguments.len(), 0, arguments, references)
     }
 
+    /// Pushes a new frame of `method` for a call of it by the frame on top, and returns it.
+    /// The arguments of the call are the values on top of the operand stack of that frame,
+    /// one for each of `references`, the receiver first. They are moved from there into the
+    /// first locals of the new frame, with no stop on the way: each as a reference if
+    /// `references` says so of it, as [`Self::new_frame_of`] has them.
+    ///
+    /// It fails as [`Self::new_frame`] does where the Java stack has no room, with the
+    /// arguments still where they were.
+    pub(crate) fn new_frame_of_a_call(
+        &mut self,
+        method: &'static FrameMethod,
+        references: &[bool],
+    ) -> Result<&mut StackFrame> {
+        let (locals, operand_stack) = (method.locals, method.operand_stack);
+        let stack_used = self.stack_used + thread_stack::frame_bytes(locals, operand_stack);
+        if stack_used > self.stack_limit {
+            return Err(Error::stack_overflow());
+        }
+        let no_frame = || Error::new_execution("No stack frame");
+        let caller = self.frames.last_mut().ok_or_else(no_frame)?;
+        let from = caller
+            .top
+            .checked_sub(references.len())
+            .filter(|from| *from >= caller.locals && references.len() <= locals)
+            .ok_or_else(|| caller.has_not_the_arguments(method, references.len()))?;
+        let mut slots = self.spare_slots.pop().unwrap_or_default();
+        slots.clear();
+        let arguments = caller.slots[from..caller.top].iter().zip(references);
+        slots.extend(
+            arguments.map(|(argument, is_reference)| match is_reference {
+                true => Slot::Ref(argument.value()),
+                false => Slot::Value(argument.value()),
+            }),
+        );
+        slots.resize(locals + operand_stack, Slot::Value(0));
+        caller.top = from;
+
+        self.stack_used = stack_used;
+        jit::count_call(method);
+        self.frames
+            .push(StackFrame::at_its_start(method, slots, locals));
+        self.frames.last_mut().ok_or_else(no_frame)
+    }
+
     fn new_frame_with(
         &mut self,
         method: &'static FrameMethod,
@@ -600,6 +644,12 @@ impl StackFrame {
     ) -> Self {
         slots.clear();
         slots.resize(locals + operand_stack, Slot::Value(0));
+        Self::at_its_start(method, slots, locals)
+    }
+
+    /// A frame of `method` at its first instruction, with `slots` as its slots, of which the
+    /// first `locals` are its locals, and nothing on its operand stack.
+    fn at_its_start(method: &'static FrameMethod, slots: Vec<Slot>, locals: usize) -> Self {
         StackFrame {
             method,
             bytecode: &method.bytecode,
@@ -613,6 +663,30 @@ impl StackFrame {
             top: locals,
             at_a_way_in: true,
         }
+    }
+
+    /// The error of a call of `method` with `chunks` chunks of arguments which this frame has
+    /// not on its operand stack, or which the method has no locals for.
+    #[cold]
+    fn has_not_the_arguments(&self, method: &FrameMethod, chunks: usize) -> Error {
+        Error::new_execution(&format!(
+            "a call of {}.{} takes {chunks} chunks of arguments: the operand stack of {}.{} has \
+             {}, and the method has {} locals",
+            method.class_name,
+            method.method_name,
+            self.method.class_name,
+            self.method.method_name,
+            self.top - self.locals,
+            method.locals
+        ))
+    }
+
+    /// The values of the `chunks` slots on top of the operand stack, the lowest first, or of
+    /// as many as it has: for the log, which tells the arguments of a call before they are
+    /// moved.
+    pub(crate) fn values_on_top(&self, chunks: usize) -> Vec<i32> {
+        let from = self.top.saturating_sub(chunks).max(self.locals);
+        self.slots[from..self.top].iter().map(Slot::value).collect()
     }
 
     /// Where the slots of the frame are, its locals first and its operand stack after them:
@@ -636,6 +710,9 @@ impl StackFrame {
 
     /// The value of the slot of the operand stack that is `below` slots below its top: one for
     /// the slot on top. `None` if the operand stack is not so deep.
+    ///
+    /// A call on an object asks it for the object, each time: it is a part of who asks.
+    #[cfg_attr(optimized, inline(always))]
     pub(crate) fn value_below_the_top(&self, below: usize) -> Option<i32> {
         let at = self.top.checked_sub(below)?;
         (below > 0 && at >= self.locals).then(|| self.slots[at].value())
@@ -1372,6 +1449,132 @@ mod frames_of_calls_tests {
         );
         assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7, 9]);
         assert_eq!(frame.pc(), 0);
+    }
+
+    /// A frame with `values` on its operand stack, the first of them lowest, each as a slot
+    /// of the kind that the test says.
+    fn caller_with(values: &[Slot]) -> StackFrame {
+        let mut frame = StackFrame::new(method(2, values.len()));
+        for value in values {
+            frame.push_slot(*value).unwrap();
+        }
+        frame
+    }
+
+    #[test]
+    fn should_move_the_arguments_of_a_call_from_the_operand_stack_into_the_first_locals() {
+        // A value that stays, and the three arguments of the call above it. What the operand
+        // stack has them as does not count: the method tells which are references.
+        let caller = caller_with(&[Slot::Value(1), Slot::Value(7), Slot::Ref(5), Slot::Ref(9)]);
+        let mut stack_frames = StackFrames::new(vec![caller]);
+        let frame = stack_frames
+            .new_frame_of_a_call(method(5, 2), &[true, false, true])
+            .unwrap();
+
+        assert_eq!(
+            locals_of(frame),
+            vec![
+                Slot::Ref(7),
+                Slot::Value(5),
+                Slot::Ref(9),
+                Slot::Value(0),
+                Slot::Value(0)
+            ]
+        );
+        assert_eq!(frame.ref_slots().collect::<Vec<_>>(), vec![7, 9]);
+        assert_eq!((frame.pc(), frame.operand_stack_depth()), (0, 0));
+        // it starts at a way in to the code of its method
+        assert!(frame.is_at_a_way_in());
+
+        // the caller has what the call did not take, and nothing of what it took
+        assert_eq!(stack_frames.iter().count(), 2);
+        let caller = stack_frames.iter().next().unwrap();
+        assert_eq!(caller.operand_stack(), [Slot::Value(1)]);
+        assert_eq!(caller.ref_slots().count(), 0);
+    }
+
+    #[test]
+    fn should_make_the_frame_of_a_call_with_no_arguments() {
+        let mut stack_frames = StackFrames::new(vec![caller_with(&[Slot::Ref(3)])]);
+        let frame = stack_frames.new_frame_of_a_call(method(2, 1), &[]).unwrap();
+        assert_eq!(locals_of(frame), vec![Slot::Value(0), Slot::Value(0)]);
+        let caller = stack_frames.iter().next().unwrap();
+        assert_eq!(caller.operand_stack(), [Slot::Ref(3)]);
+    }
+
+    #[test]
+    fn should_charge_the_frame_of_a_call_as_every_other_frame() {
+        let caller = caller_with(&[Slot::Value(4)]);
+        let of_the_caller = caller.stack_bytes();
+        let mut stack_frames = StackFrames::new(vec![caller]);
+        let frame = stack_frames
+            .new_frame_of_a_call(method(8, 4), &[false])
+            .unwrap();
+        let of_the_frame = frame.stack_bytes();
+        assert_eq!(of_the_frame, StackFrame::new(method(8, 4)).stack_bytes());
+        assert_eq!(stack_frames.stack_used(), of_the_caller + of_the_frame);
+        // and gives it back when the frame returns
+        stack_frames.exit_frame();
+        assert_eq!(stack_frames.stack_used(), of_the_caller);
+    }
+
+    #[test]
+    fn should_refuse_the_frame_of_a_call_past_the_limit_with_the_arguments_where_they_were() {
+        let caller = caller_with(&[Slot::Value(1), Slot::Ref(7)]);
+        let of_the_caller = caller.stack_bytes();
+        let frame_bytes = StackFrame::new(method(8, 4)).stack_bytes();
+        let mut stack_frames = StackFrames {
+            frames: vec![caller],
+            spare_slots: Vec::new(),
+            stack_used: of_the_caller,
+            stack_limit: of_the_caller + frame_bytes - 1,
+        };
+        let error = stack_frames
+            .new_frame_of_a_call(method(8, 4), &[true])
+            .unwrap_err();
+        assert!(matches!(error.kind(), ErrorKind::StackOverflow));
+        assert_eq!(stack_frames.iter().count(), 1);
+        assert_eq!(stack_frames.stack_used(), of_the_caller);
+        let caller = stack_frames.iter().next().unwrap();
+        assert_eq!(caller.operand_stack(), [Slot::Value(1), Slot::Ref(7)]);
+    }
+
+    #[test]
+    fn should_refuse_a_call_whose_arguments_are_not_there() {
+        // more arguments than the operand stack of the caller has
+        let mut stack_frames = StackFrames::new(vec![caller_with(&[Slot::Value(1)])]);
+        let error = stack_frames
+            .new_frame_of_a_call(method(4, 2), &[false, false])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("2 chunks of arguments"),
+            "{error}"
+        );
+        // and more than the method has locals for
+        let both = [Slot::Value(1), Slot::Value(2)];
+        let mut stack_frames = StackFrames::new(vec![caller_with(&both)]);
+        let error = stack_frames
+            .new_frame_of_a_call(method(1, 2), &[false, false])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("the method has 1 locals"),
+            "{error}"
+        );
+        // nothing is taken, and no frame is made
+        assert_eq!(stack_frames.iter().count(), 1);
+        assert_eq!(stack_frames.iter().next().unwrap().operand_stack(), both);
+        // no call by no frame
+        let mut no_frames = StackFrames::new(vec![]);
+        assert!(no_frames.new_frame_of_a_call(method(1, 1), &[]).is_err());
+    }
+
+    #[test]
+    fn should_tell_the_values_on_top_of_the_operand_stack_for_the_log() {
+        let frame = caller_with(&[Slot::Value(1), Slot::Ref(7), Slot::Value(5)]);
+        assert_eq!(frame.values_on_top(2), vec![7, 5]);
+        assert_eq!(frame.values_on_top(0), Vec::<i32>::new());
+        // as many as there are, if it is asked for more
+        assert_eq!(frame.values_on_top(9), vec![1, 7, 5]);
     }
 
     /// A frame is made in the memory of one that returned, and nothing of that one is to show in

@@ -717,25 +717,28 @@ monitors released, before the thread has the segment.
 
 ```mermaid
 flowchart TD
-    INV["an invoke instruction,<br/>its method found (§5.1)"] --> ARGS["take the arguments off the<br/>operand stack of the frame"]
-    ARGS --> ROOM{"room on the thread's<br/>Java stack?"}
+    INV["an invoke instruction,<br/>its method found (§5.1)"] --> ROOM{"room on the thread's<br/>Java stack?"}
     ROOM -- no --> SOE["StackOverflowError"]
     ROOM -- yes --> SLOTS{"slots of a frame<br/>that returned?"}
     SLOTS -- yes --> REUSE["take them, cleared"]
     SLOTS -- no --> ALLOC["allocate them"]
-    REUSE & ALLOC --> LOCALS["the arguments into the first locals,<br/>tagged as references by the<br/>descriptor of the method"]
+    REUSE & ALLOC --> LOCALS["move the arguments from the operand<br/>stack of the caller into the first locals,<br/>tagged as references by the<br/>descriptor of the method"]
     LOCALS --> MON["enter the monitor of a<br/>synchronized method"]
     MON --> RUN["run its instructions"]
     RUN --> RET["return: the value goes on the<br/>operand stack of the caller's frame"]
     RET --> BACK["the slots are kept<br/>for the next call"]
 ```
 
-- **The arguments** leave the operand stack of the caller as bare values, and the descriptor
-  of the method says which of them are references. Up to eight of them are carried over with
-  no memory of their own.
+- **The arguments** go from the operand stack of the caller into the locals of the new
+  frame with no stop on the way (`StackFrames::new_frame_of_a_call`), and the descriptor of
+  the method says which of them are references. The handlers of the four `invoke`
+  instructions and the code of the just-in-time compiler make a call by one function,
+  `invoker::invoke_from_the_stack`.
 - **A native method** gets a frame as well, with its arguments for locals and no operand
   stack: the frame is what shows the method in a stack trace, and what holds its arguments
-  for the collector while it runs.
+  for the collector while it runs. Its arguments leave the operand stack of the caller as
+  bare values first, as its function takes them: up to eight of them are carried over with
+  no memory of their own.
 - **The value a method returns** goes straight on the operand stack of the frame that made
   the call. Only the first frame of a run returns it to the VM code that started the run.
 - **The first frame of a run** is made by the VM code that starts the run, a class
