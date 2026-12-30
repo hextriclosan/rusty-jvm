@@ -1713,6 +1713,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "rusty-jvm"
 version = "0.7.0"
 dependencies = [
+ "adler2",
  "anyhow",
  "assert_cmd",
  "bitflags 2.13.3",
