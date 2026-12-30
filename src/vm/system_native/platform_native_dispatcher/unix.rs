@@ -316,6 +316,8 @@ fn copy_stat_attributes(attr_ref: i32, stat: FileStat) -> Result<()> {
     let name = "sun/nio/fs/UnixFileAttributes";
     HEAP.set_object_field_value(attr_ref, name, "st_mode", vec![stat.st_mode as i32])?;
     HEAP.set_object_field_value(attr_ref, name, "st_ino", i64_to_vec(stat.st_ino as i64))?;
+    HEAP.set_object_field_value(attr_ref, name, "st_dev", i64_to_vec(stat.st_dev as i64))?;
+    HEAP.set_object_field_value(attr_ref, name, "st_rdev", i64_to_vec(stat.st_rdev as i64))?;
     HEAP.set_object_field_value(attr_ref, name, "st_nlink", vec![stat.st_nlink as i32])?;
     HEAP.set_object_field_value(attr_ref, name, "st_uid", vec![stat.st_uid as i32])?;
     HEAP.set_object_field_value(attr_ref, name, "st_gid", vec![stat.st_gid as i32])?;
@@ -341,6 +343,48 @@ fn copy_stat_attributes(attr_ref: i32, stat: FileStat) -> Result<()> {
         "st_ctime_nsec",
         i64_to_vec(stat.st_ctime_nsec),
     )
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.statvfs0(JLsun/nio/fs/UnixFileStoreAttributes;)V`
+///
+/// The size of a block of a file system, and how many blocks it has: all of them, the free ones
+/// and those that a program can use. Like the JDK, it uses `statfs` on macOS, where `statvfs` has
+/// 32-bit block counts.
+pub(crate) fn statvfs0(path_ptr: i64, attr_ref: i32) -> Result<()> {
+    let path = cstring_from_i64(path_ptr)?;
+    let numbers = loop {
+        #[cfg(target_os = "macos")]
+        let numbers = nix::sys::statfs::statfs(path.as_c_str()).map(|stat| {
+            [
+                stat.block_size() as i64,
+                stat.blocks() as i64,
+                stat.blocks_free() as i64,
+                stat.blocks_available() as i64,
+            ]
+        });
+        #[cfg(not(target_os = "macos"))]
+        let numbers = nix::sys::statvfs::statvfs(path.as_c_str()).map(|stat| {
+            [
+                stat.fragment_size() as i64,
+                stat.blocks() as i64,
+                stat.blocks_free() as i64,
+                stat.blocks_available() as i64,
+            ]
+        });
+        match numbers {
+            Ok(numbers) => break numbers,
+            Err(Errno::EINTR) => continue,
+            Err(errno) => return set_pending_unix_exception_with_errno(errno as i32),
+        }
+    };
+    let name = "sun/nio/fs/UnixFileStoreAttributes";
+    for (field, number) in ["f_frsize", "f_blocks", "f_bfree", "f_bavail"]
+        .into_iter()
+        .zip(numbers)
+    {
+        HEAP.set_object_field_value(attr_ref, name, field, i64_to_vec(number))?;
+    }
+    Ok(())
 }
 
 /// `sun.nio.fs.UnixNativeDispatcher.realpath0(J)[B`

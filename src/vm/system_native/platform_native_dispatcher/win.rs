@@ -11,8 +11,9 @@ use winapi::shared::minwindef::{DWORD, FALSE, LPVOID, MAX_PATH, TRUE};
 use winapi::shared::winerror::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, ERROR_NO_TOKEN};
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::fileapi::{
-    CreateDirectoryW, DeleteFileW, FindClose, FindFirstFileW, GetDriveTypeW, GetFileAttributesExW,
-    GetFullPathNameW, GetVolumeInformationW, GetVolumePathNameW, RemoveDirectoryW, SetEndOfFile,
+    CreateDirectoryW, DeleteFileW, FindClose, FindFirstFileW, GetDiskFreeSpaceExW,
+    GetDiskFreeSpaceW, GetDriveTypeW, GetFileAttributesExW, GetFullPathNameW, GetLogicalDrives,
+    GetVolumeInformationW, GetVolumePathNameW, RemoveDirectoryW, SetEndOfFile,
 };
 use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
 use winapi::um::minwinbase::{
@@ -27,7 +28,7 @@ use winapi::um::securitybaseapi::{
 use winapi::um::winbase::{FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM};
 use winapi::um::winnt::{
     SecurityImpersonation, TokenImpersonation, GENERIC_MAPPING, HANDLE, LPCWSTR, PRIVILEGE_SET,
-    PSECURITY_DESCRIPTOR, SECURITY_INFORMATION, WCHAR,
+    PSECURITY_DESCRIPTOR, SECURITY_INFORMATION, ULARGE_INTEGER, WCHAR,
 };
 
 /// `sun.nio.fs.WindowsNativeDispatcher.initIDs()V` (JDK 25-26)
@@ -402,6 +403,62 @@ pub(crate) fn get_volume_information0(address: i64, volume_information_ref: i32)
 
     Ok(())
 }
+
+/// `sun.nio.fs.WindowsNativeDispatcher.GetLogicalDrives()I`
+///
+/// The drives that the system has: the lowest bit is `A:`.
+pub(crate) fn get_logical_drives() -> Result<i32> {
+    let drives = unsafe { GetLogicalDrives() };
+    if drives == 0 {
+        set_pending_windows_exception()?;
+    }
+    Ok(drives as i32)
+}
+
+/// `sun.nio.fs.WindowsNativeDispatcher.GetDiskFreeSpaceEx0(JLsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;)V`
+pub(crate) fn get_disk_free_space_ex0(address: i64, space_ref: i32) -> Result<()> {
+    let (mut usable, mut total, mut free): (ULARGE_INTEGER, ULARGE_INTEGER, ULARGE_INTEGER) =
+        unsafe { zeroed() };
+    let directory = address as usize as LPCWSTR;
+    if unsafe { GetDiskFreeSpaceExW(directory, &mut usable, &mut total, &mut free) } == 0 {
+        return set_pending_windows_exception();
+    }
+    for (field, bytes) in [
+        ("freeBytesAvailable", usable),
+        ("totalNumberOfBytes", total),
+        ("totalNumberOfFreeBytes", free),
+    ] {
+        let bytes = unsafe { *bytes.QuadPart() } as i64;
+        HEAP.set_object_field_value(space_ref, DISK_FREE_SPACE, field, i64_to_vec(bytes))?;
+    }
+    Ok(())
+}
+
+/// `sun.nio.fs.WindowsNativeDispatcher.GetDiskFreeSpace0(JLsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;)V`
+///
+/// Only the size of a sector: the JDK takes the rest from `GetDiskFreeSpaceEx0`.
+pub(crate) fn get_disk_free_space0(address: i64, space_ref: i32) -> Result<()> {
+    let mut sectors_per_cluster = 0 as DWORD;
+    let mut bytes_per_sector = 0 as DWORD;
+    let mut free_clusters = 0 as DWORD;
+    let mut clusters = 0 as DWORD;
+    let result = unsafe {
+        GetDiskFreeSpaceW(
+            address as usize as LPCWSTR,
+            &mut sectors_per_cluster,
+            &mut bytes_per_sector,
+            &mut free_clusters,
+            &mut clusters,
+        )
+    };
+    if result == 0 {
+        return set_pending_windows_exception();
+    }
+    let bytes = i64_to_vec(bytes_per_sector as i64);
+    HEAP.set_object_field_value(space_ref, DISK_FREE_SPACE, "bytesPerSector", bytes)
+}
+
+const DISK_FREE_SPACE: &str = "sun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace";
 
 /// `sun.nio.fs.WindowsNativeDispatcher.getDriveType0(J)I`
 pub(crate) fn get_drive_type0(address: i64) -> Result<i32> {
