@@ -4647,6 +4647,38 @@ fn should_give_the_entries_of_a_directory() {
     );
 }
 
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
+fn should_move_and_link_files() {
+    // `Files.move` gives a file another name: in its directory, in place of a file that is
+    // there (refused without the option for it), in one step, and a directory with what is in
+    // it. `Files.createLink` gives a file one more name, and the file stays when the first
+    // name goes. `Files.createSymbolicLink` makes a link to a file, to a directory and to
+    // nothing, and `Files.readSymbolicLink` tells what a link names. What is not there, a
+    // name that is taken and a file that is no link have the exception of each.
+    let (directory_path, _guard) = tmp_file("moved");
+    assert_success_with_args(
+        "samples.nio.moveandlinkfiles.MoveAndLinkFilesExample",
+        &[&directory_path],
+        "moved: false first\n\
+         the name is taken: other.txt\n\
+         in place of it: false first\n\
+         in one step: false fresh\n\
+         a directory: false leaf\n\
+         nothing to move: missing.txt\n\
+         a link: both true false\n\
+         the name of the link is taken: twin.txt\n\
+         without the first name: both\n\
+         a symbolic link: true names twin.txt and reads both\n\
+         to a directory: true leaf true\n\
+         names nothing: true false gone\n\
+         no link: twin.txt\n\
+         the link moved: true twin.txt true\n\
+         all of it is there: false\n",
+    );
+}
+
 #[test]
 fn should_support_exceptions() {
     let expected_error_text = if cfg!(windows) {

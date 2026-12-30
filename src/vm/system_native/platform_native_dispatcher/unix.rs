@@ -255,6 +255,55 @@ pub(crate) fn rewind(directory: i64) -> Result<()> {
     Ok(())
 }
 
+/// `sun.nio.fs.UnixNativeDispatcher.rename0(JJ)V`
+///
+/// Gives the file at the path `from_ptr` the path `to_ptr`, in place of a file that is there.
+pub(crate) fn rename0(from_ptr: i64, to_ptr: i64) -> Result<()> {
+    let (from, to) = (cstring_from_i64(from_ptr)?, cstring_from_i64(to_ptr)?);
+    // SAFETY: the two paths are strings that end with a zero.
+    throw_unless_done(unsafe { nix::libc::rename(from.as_ptr(), to.as_ptr()) })
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.link0(JJ)V`
+///
+/// Gives the file at the path `existing_ptr` one more name, the path `new_ptr`.
+pub(crate) fn link0(existing_ptr: i64, new_ptr: i64) -> Result<()> {
+    let (existing, new) = (cstring_from_i64(existing_ptr)?, cstring_from_i64(new_ptr)?);
+    // SAFETY: the two paths are strings that end with a zero.
+    throw_unless_done(unsafe { nix::libc::link(existing.as_ptr(), new.as_ptr()) })
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.symlink0(JJ)V`
+///
+/// Makes a symbolic link at the path `link_ptr` that names `target_ptr`.
+pub(crate) fn symlink0(target_ptr: i64, link_ptr: i64) -> Result<()> {
+    let (target, link) = (cstring_from_i64(target_ptr)?, cstring_from_i64(link_ptr)?);
+    // SAFETY: the two paths are strings that end with a zero.
+    throw_unless_done(unsafe { nix::libc::symlink(target.as_ptr(), link.as_ptr()) })
+}
+
+/// `sun.nio.fs.UnixNativeDispatcher.readlink0(J)[B`
+///
+/// What the symbolic link at the path `path_ptr` names, as the bytes the system has it in.
+pub(crate) fn readlink0(path_ptr: i64) -> Result<i32> {
+    let path = cstring_from_i64(path_ptr)?;
+    match nix::fcntl::readlink(path.as_c_str()) {
+        Ok(target) => Ok(HEAP.create_byte_array(&target.into_vec())),
+        Err(errno) => {
+            set_pending_unix_exception_with_errno(errno as i32)?;
+            Ok(0)
+        }
+    }
+}
+
+/// Throws the `UnixException` of the last error of the system if a call of it returned -1.
+fn throw_unless_done(returned: nix::libc::c_int) -> Result<()> {
+    if returned == -1 {
+        set_pending_unix_exception()?;
+    }
+    Ok(())
+}
+
 fn cstring_from_i64(ptr_value: i64) -> Result<CString> {
     let c_str_ptr = ptr_value as *const c_char;
     if c_str_ptr.is_null() {
@@ -377,5 +426,46 @@ mod directory_tests {
         assert_eq!(entries(opened), expected);
         // SAFETY: the directory that was opened above, closed once.
         assert_eq!(unsafe { nix::libc::closedir(opened) }, 0);
+    }
+}
+
+#[cfg(test)]
+mod move_and_link_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    /// The path as a native gets it: the address of a string that ends with a zero.
+    fn address_of(path: &CString) -> i64 {
+        path.as_ptr() as usize as i64
+    }
+
+    #[test]
+    fn should_give_a_file_another_name_one_more_name_and_a_symbolic_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        let c_path = |name: &str| CString::new(at(name).as_os_str().as_bytes()).unwrap();
+        std::fs::write(at("first.txt"), b"content").unwrap();
+
+        // another name: the file is at the new path, and at the old one no more
+        let (first, moved) = (c_path("first.txt"), c_path("moved.txt"));
+        rename0(address_of(&first), address_of(&moved)).unwrap();
+        assert!(!at("first.txt").exists());
+        assert_eq!(std::fs::read(at("moved.txt")).unwrap(), b"content");
+
+        // one more name: both paths are the one file
+        let twin = c_path("twin.txt");
+        link0(address_of(&moved), address_of(&twin)).unwrap();
+        std::fs::write(at("moved.txt"), b"changed").unwrap();
+        assert_eq!(std::fs::read(at("twin.txt")).unwrap(), b"changed");
+
+        // a symbolic link, which names what it was given, as it was given
+        let (target, pointer) = (CString::new("twin.txt").unwrap(), c_path("pointer"));
+        symlink0(address_of(&target), address_of(&pointer)).unwrap();
+        assert!(at("pointer").is_symlink());
+        assert_eq!(
+            std::fs::read_link(at("pointer")).unwrap(),
+            Path::new("twin.txt")
+        );
+        assert_eq!(std::fs::read(at("pointer")).unwrap(), b"changed");
     }
 }
