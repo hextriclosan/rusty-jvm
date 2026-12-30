@@ -1,6 +1,5 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
-use crate::vm::execution_engine::ldc_resolution_manager::LdcConstant;
 use crate::vm::execution_engine::ldc_resolution_manager::LdcResolutionManager;
 use crate::vm::execution_engine::ldc_resolution_manager::MethodTypes;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
@@ -260,15 +259,14 @@ impl MethodArea {
             .map(|constant| constant.slot())
     }
 
-    /// Resolves an `ldc` constant keeping its kind, for callers that must box a numeric constant
-    /// rather than merely place it in a slot.
-    pub(crate) fn resolve_ldc_constant(
+    /// Resolves a constant to the object that it is as a static argument of a bootstrap method.
+    pub(crate) fn resolve_static_argument(
         &self,
         current_class_name: &str,
         cpoolindex: u16,
-    ) -> Result<LdcConstant> {
+    ) -> Result<i32> {
         self.ldc_resolution_manager
-            .resolve_ldc(current_class_name, cpoolindex)
+            .resolve_static_argument(current_class_name, cpoolindex)
     }
 
     pub(crate) fn resolve_ldc2_w(&self, current_class_name: &str, cpoolindex: u16) -> Result<i64> {

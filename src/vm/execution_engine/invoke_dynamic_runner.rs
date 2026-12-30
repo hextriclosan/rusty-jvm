@@ -1,16 +1,15 @@
 use crate::vm::error::{Error, Result};
+use crate::vm::execution_engine::dynamic_constant::static_arguments;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::ldc_resolution_manager::{
-    build_methodtype_ref, resolve_method_handle, LdcConstant,
+    build_methodtype_ref, resolve_method_handle,
 };
 use crate::vm::execution_engine::ops_reference_processor::prepare_invoke_context;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{arg_slots, clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
-use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrames;
 use crate::vm::stack::stack_value::StackValueKind;
@@ -74,12 +73,9 @@ struct BootstrapInfo {
     #[get = "pub"]
     bootstrap_method_descriptor: String,
 
-    /// Bootstrap method arguments provided via the constant pool.
-    ///
-    /// Class references, strings, method handles or numeric constants, resolved but not yet boxed;
-    /// see [`LdcConstant`].
+    /// The static arguments of the bootstrap method, by their indexes in the constant pool.
     #[get = "pub"]
-    bootstrap_args: Vec<LdcConstant>,
+    bootstrap_args: Vec<u16>,
 
     /// The name of the method being dynamically resolved by the `invokedynamic` instruction.
     ///
@@ -94,30 +90,16 @@ struct BootstrapInfo {
     invoke_dynamic_descriptor: String,
 }
 
-impl TryFrom<(BootstrapMethodInfo, &str)> for BootstrapInfo {
+impl TryFrom<BootstrapMethodInfo> for BootstrapInfo {
     type Error = Error;
 
-    fn try_from(value: (BootstrapMethodInfo, &str)) -> Result<Self> {
-        let (value, current_class_name) = value;
-        let bootstrap_args = with_method_area(|area| {
-            value
-                .bootstrap_arguments_cpool_indexes()
-                .iter()
-                //todo: extend with resolve_ldc2_w for long/double
-                //
-                // The constant's kind is kept rather than flattened to raw bits: these are handed
-                // to the bootstrap method as `Object`s, so a numeric constant has to be boxed, and
-                // only the kind says whether that means `Integer` or `Float`.
-                .map(|&cpool_index| area.resolve_ldc_constant(current_class_name, cpool_index))
-                .collect::<Result<Vec<LdcConstant>>>()
-        })?;
-
+    fn try_from(value: BootstrapMethodInfo) -> Result<Self> {
         Ok(BootstrapInfo {
             ref_kind: value.ref_kind().try_into()?,
             bootstrap_method_class: value.class_name().clone(),
             bootstrap_method_name: value.method_name().clone(),
             bootstrap_method_descriptor: value.method_descriptor().clone(),
-            bootstrap_args,
+            bootstrap_args: value.bootstrap_arguments_cpool_indexes().clone(),
             invoke_dynamic_name: value.invoke_dynamic_method_name().clone(),
             invoke_dynamic_descriptor: value.invoke_dynamic_method_descriptor().clone(),
         })
@@ -203,41 +185,13 @@ impl InvokeDynamicRunner {
         Ok(method_handle_dynamic_invoked_ref)
     }
 
-    /// Boxes a numeric bootstrap argument so it can be stored in the `Object[]` handed to the
-    /// bootstrap method.
-    ///
-    /// An `Integer` or `Float` constant is 32 bits of value, not a reference. Storing those bits
-    /// straight into a `[Ljava/lang/Object;` leaves the bootstrap method reading them as an object
-    /// reference; JVMS §5.4.3.6 calls for the boxed form.
-    fn box_bootstrap_arg(argument: &LdcConstant) -> Result<i32> {
-        Ok(match argument {
-            LdcConstant::Int(value) => boxes::boxed(Primitive::Int, (*value).into())?,
-            LdcConstant::Float(value) => boxes::boxed(Primitive::Float, (*value).into())?,
-            LdcConstant::Reference(reference) => *reference,
-        })
-    }
-
     fn prepare_args(
         current_class_name: &str,
         bootstrap_info: &BootstrapInfo,
     ) -> Result<([StackValueKind; 6], TempRootsGuard)> {
-        let bootstrap_args = bootstrap_info.bootstrap_args();
-        let arguments_ref = HEAP.create_array("[Ljava/lang/Object;", bootstrap_args.len() as i32);
-
-        // Each argument below lives only in a Rust local until the bootstrap call takes it, and
-        // every step in between (boxing, handle resolution, interning, method type construction)
-        // runs Java and so can collect — hence a root per argument, added as soon as it exists.
-        // Rooting the array first also covers the boxed constants stored into it, and the guard
-        // goes back to the caller to cover the bootstrap call itself.
-        let mut roots = JavaThread::hold_temp_roots(vec![Slot::Ref(arguments_ref)]);
-
-        bootstrap_args
-            .iter()
-            .enumerate()
-            .try_for_each(|(index, argument)| {
-                let value = Self::box_bootstrap_arg(argument)?;
-                HEAP.set_array_value(arguments_ref, index as i32, vec![value])
-            })?;
+        // The guard goes back to the caller, to cover the bootstrap call itself.
+        let (arguments_ref, mut roots) =
+            static_arguments(current_class_name, bootstrap_info.bootstrap_args())?;
 
         let call_site_clazz = clazz_ref("java/lang/invoke/CallSite")?;
         roots.add_root(Slot::Ref(call_site_clazz));
@@ -302,6 +256,6 @@ impl InvokeDynamicRunner {
             ))
         })?;
 
-        BootstrapInfo::try_from((bootstrap_method_info, current_class_name))
+        BootstrapInfo::try_from(bootstrap_method_info)
     }
 }
