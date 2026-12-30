@@ -13,6 +13,7 @@ use crate::vm::jni::handles;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area;
 use crate::vm::safepoint::StoppedWorld;
+use crate::vm::system_native::management::memory;
 use crate::vm::{PLATFORM_CLASSLOADER_REF, SYSTEM_CLASSLOADER_REF, UNNAMED_MODULE_REF};
 
 /// Every root there is with the world stopped as `world`, by kind. The kind is only for telling
@@ -43,5 +44,6 @@ pub(super) fn all(world: &StoppedWorld) -> Result<Vec<(&'static str, Vec<i32>)>>
         // the first of them, which refers to the next, and so on
         ("the pending references", vec![references::pending_head()]),
         ("an interned string", HEAP.interned_strings()),
+        ("a bean of the heap", memory::roots()),
     ])
 }

@@ -178,10 +178,15 @@ jni_types! {
     first_file                : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$FirstFile;";
     volume_info               : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$VolumeInformation;";
     disk_free_space           : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;";
+    memory_usage              : ref   | i32  | jobject      | "Ljava/lang/management/MemoryUsage;";
+    garbage_collector         : ref   | i32  | jobject      | "Ljava/lang/management/GarbageCollectorMXBean;";
+    garbage_collector_ext     : ref   | i32  | jobject      | "Lcom/sun/management/GarbageCollectorMXBean;";
+    gc_info                   : ref   | i32  | jobject      | "Lcom/sun/management/GcInfo;";
 
     // arrays
     byte_array                : ref   | i32  | jbyteArray   | "[B";
     char_array                : ref   | i32  | jcharArray   | "[C";
+    double_array              : ref   | i32  | jarray       | "[D";
     byte_array_array          : ref   | i32  | jobjectArray | "[[B";
     int_array                 : ref   | i32  | jintArray    | "[I";
     long_array                : ref   | i32  | jarray       | "[J";
@@ -194,6 +199,9 @@ jni_types! {
     method_object_array       : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Method;";
     parameter_object_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Parameter;";
     record_component_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/RecordComponent;";
+    memory_manager_array      : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryManagerMXBean;";
+    memory_pool_array         : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryPoolMXBean;";
+    memory_usage_array        : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryUsage;";
     network_interface_array   : ref   | i32  | jobjectArray | "[Ljava/net/NetworkInterface;";
 }
 
@@ -417,6 +425,9 @@ builtin_natives! {
     "java/lang/Object": instance fn notifyAll() -> void => sn::object::notify_all;
     "java/lang/Object": instance fn wait0(timeout_millis: long) -> void => sn::object::wait0;
 
+    "java/lang/ProcessHandleImpl": static fn initNative() -> void => sn::process_handle::init_native;
+    "java/lang/ProcessHandleImpl": static fn getCurrentPid0() -> long => sn::process_handle::get_current_pid0;
+    "java/lang/ProcessHandleImpl": static fn isAlive0(id: long) -> long => sn::process_handle::is_alive0;
     "java/lang/Runtime": instance fn gc() -> void => sn::runtime::gc;
     "java/lang/Runtime": instance fn maxMemory() -> long => sn::runtime::max_memory;
     "java/lang/Runtime": instance fn availableProcessors() -> int => sn::runtime::available_processors;
@@ -979,6 +990,63 @@ builtin_natives! {
     "sun/nio/ch/KQueue": static fn poll(queue: int, address: long, max_events: int, timeout: long) -> int => sn::net::kqueue::poll;
     }
 
+    {
+    "sun/management/VMManagementImpl": static fn getVersion0() -> string => sn::management::runtime::get_version0;
+    "sun/management/VMManagementImpl": static fn initOptionalSupportFields() -> void => sn::management::runtime::init_optional_support_fields;
+    "sun/management/VMManagementImpl": instance fn isThreadContentionMonitoringEnabled() -> boolean => sn::management::runtime::never_on;
+    "sun/management/VMManagementImpl": instance fn isThreadCpuTimeEnabled() -> boolean => sn::management::runtime::never_on;
+    "sun/management/VMManagementImpl": instance fn isThreadAllocatedMemoryEnabled() -> boolean => sn::management::runtime::never_on;
+    "sun/management/VMManagementImpl": instance fn endAOTRecording() -> boolean => sn::management::runtime::never_on;
+    "sun/management/VMManagementImpl": instance fn getTotalClassCount() -> long => sn::management::runtime::get_total_class_count;
+    "sun/management/VMManagementImpl": instance fn getUnloadedClassCount() -> long => sn::management::runtime::get_unloaded_class_count;
+    "sun/management/VMManagementImpl": instance fn getVerboseClass() -> boolean => sn::management::runtime::get_verbose_class;
+    "sun/management/VMManagementImpl": instance fn getVerboseGC() -> boolean => sn::management::runtime::get_verbose_gc;
+    "sun/management/VMManagementImpl": instance fn getTotalGcCpuTime() -> long => sn::management::runtime::get_total_gc_cpu_time;
+    "sun/management/VMManagementImpl": instance fn getProcessId() -> int => sn::management::runtime::get_process_id;
+    "sun/management/VMManagementImpl": instance fn getVmArguments0() -> string_array => sn::management::runtime::get_vm_arguments0;
+    "sun/management/VMManagementImpl": instance fn getStartupTime() -> long => sn::management::runtime::get_startup_time;
+    "sun/management/VMManagementImpl": instance fn getUptime0() -> long => sn::management::runtime::get_uptime0;
+    "sun/management/VMManagementImpl": instance fn getAvailableProcessors() -> int => sn::runtime::available_processors;
+    "sun/management/ClassLoadingImpl": static fn setVerboseClass(verbose: boolean) -> void => sn::management::runtime::set_verbose_class;
+    "sun/management/MemoryImpl": static fn getMemoryPools0() -> memory_pool_array => sn::management::memory::get_memory_pools0;
+    "sun/management/MemoryImpl": static fn getMemoryManagers0() -> memory_manager_array => sn::management::memory::get_memory_managers0;
+    "sun/management/MemoryImpl": instance fn getMemoryUsage0(heap: boolean) -> memory_usage => sn::management::memory::get_memory_usage0;
+    "sun/management/MemoryImpl": instance fn setVerboseGC(verbose: boolean) -> void => sn::management::memory::set_verbose_gc;
+    "sun/management/MemoryManagerImpl": instance fn getMemoryPools0() -> memory_pool_array => sn::management::memory::pools_of_a_manager;
+    "sun/management/MemoryPoolImpl": instance fn getMemoryManagers0() -> memory_manager_array => sn::management::memory::managers_of_a_pool;
+    "sun/management/MemoryPoolImpl": instance fn getUsage0() -> memory_usage => sn::management::memory::get_usage0;
+    "sun/management/MemoryPoolImpl": instance fn getPeakUsage0() -> memory_usage => sn::management::memory::get_peak_usage0;
+    "sun/management/MemoryPoolImpl": instance fn getCollectionUsage0() -> memory_usage => sn::management::memory::get_collection_usage0;
+    "sun/management/MemoryPoolImpl": instance fn resetPeakUsage0() -> void => sn::management::memory::reset_peak_usage0;
+    "sun/management/GarbageCollectorImpl": instance fn getCollectionCount() -> long => sn::management::memory::get_collection_count;
+    "sun/management/GarbageCollectorImpl": instance fn getCollectionTime() -> long => sn::management::memory::get_collection_time;
+    "com/sun/management/internal/GarbageCollectorExtImpl": instance fn setNotificationEnabled(collector: garbage_collector_ext, enabled: boolean) -> void => sn::management::memory::set_notification_enabled;
+    "com/sun/management/internal/GcInfoBuilder": instance fn getNumGcExtAttributes(collector: garbage_collector) -> int => sn::management::memory::get_num_gc_ext_attributes;
+    "com/sun/management/internal/GcInfoBuilder": instance fn fillGcAttributeInfo(collector: garbage_collector, count: int, names: string_array, types: char_array, descriptions: string_array) -> void => sn::management::memory::fill_gc_attribute_info;
+    "com/sun/management/internal/GcInfoBuilder": instance fn getLastGcInfo0(collector: garbage_collector, count: int, attributes: object_array, types: char_array, before: memory_usage_array, after: memory_usage_array) -> gc_info => sn::management::memory::get_last_gc_info0;
+    "com/sun/management/internal/OperatingSystemImpl": static fn initialize0() -> void => sn::management::operating_system::initialize0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getTotalMemorySize0() -> long => sn::management::operating_system::get_total_memory_size0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getFreeMemorySize0() -> long => sn::management::operating_system::get_free_memory_size0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getTotalSwapSpaceSize0() -> long => sn::management::operating_system::get_total_swap_space_size0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getFreeSwapSpaceSize0() -> long => sn::management::operating_system::get_free_swap_space_size0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getCommittedVirtualMemorySize0() -> long => sn::management::operating_system::get_committed_virtual_memory_size0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getProcessCpuTime0() -> long => sn::management::operating_system::get_process_cpu_time0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getProcessCpuLoad0() -> double => sn::management::operating_system::get_process_cpu_load0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getCpuLoad0() -> double => sn::management::operating_system::get_cpu_load0;
+    "jdk/internal/misc/Unsafe": instance fn getLoadAverage0(averages: double_array, count: int) -> int => sn::management::operating_system::get_load_average0;
+    }
+
+    #[cfg(unix)]
+    {
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getOpenFileDescriptorCount0() -> long => sn::management::operating_system::get_open_file_descriptor_count0;
+    "com/sun/management/internal/OperatingSystemImpl": instance fn getMaxFileDescriptorCount0() -> long => sn::management::operating_system::get_max_file_descriptor_count0;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+    "jdk/internal/platform/CgroupMetrics": static fn isUseContainerSupport() -> boolean => sn::management::operating_system::is_use_container_support;
+    }
+
     #[cfg(windows)]
     {
     "sun/io/Win32ErrorMode": static fn setErrorMode(mode: long) -> long => sn::win32_error_mode::set_error_mode;
@@ -1032,6 +1100,7 @@ const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("jdk/internal/reflect/ConstantPool", "getFloatAt0"),
     ("jdk/internal/reflect/ConstantPool", "getDoubleAt0"),
     ("jdk/internal/reflect/Reflection", "getClassAccessFlags"),
+    ("sun/management/VMManagementImpl", "getTotalGcCpuTime"),
     ("sun/nio/fs/MacOSXNativeDispatcher", "normalizepath"),
     (
         "sun/nio/fs/UnixNativeDispatcher",

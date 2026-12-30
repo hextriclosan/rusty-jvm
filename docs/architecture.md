@@ -1273,6 +1273,9 @@ sequenceDiagram
 - **A class of a module of the platform class loader has the bootstrap loader,** `java.sql`
   for one. Its stack trace element has no name of a loader, where the reference JVM has
   `platform`. A printed line is the same.
+- **The threads for `java.lang.management`.** The counts of `ThreadMXBean`, its `ThreadInfo`s
+  and its search for deadlocks have no natives. Nor have the options and the commands of
+  `com.sun.management`, and the time of compilation.
 - **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
   for datagrams, for multicast and for urgent data, none of the options that only some
   systems have, and none for Windows, where the VM has no selectors either. The VM sends no signal to a thread that waits

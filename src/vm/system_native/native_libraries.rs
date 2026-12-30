@@ -57,7 +57,16 @@ pub(crate) fn load(
                     .and_then(|n| n.to_str())
                     .and_then(|s| extract_lib_name(s))
                     .is_some_and(|lib_name| {
-                        ["nio", "jimage", "zip", "net", "extnet"].contains(&lib_name)
+                        [
+                            "nio",
+                            "jimage",
+                            "zip",
+                            "net",
+                            "extnet",
+                            "management",
+                            "management_ext",
+                        ]
+                        .contains(&lib_name)
                     })
                 {
                     return Ok(true);

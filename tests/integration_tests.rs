@@ -8289,3 +8289,15 @@ fn should_compute_dynamic_constants() {
         ExecutionResult::Success,
     );
 }
+
+#[test]
+fn should_tell_a_program_of_the_vm_and_of_the_machine() {
+    // `java.lang.management`: the beans of the runtime, the classes, the heap, its collector and
+    // the operating system, and the server that has them. The fixture prints what is true of
+    // every VM, not the numbers of this one.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.ManagementExample",
+        ExecutionResult::Success,
+    );
+}
