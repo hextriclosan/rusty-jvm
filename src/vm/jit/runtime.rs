@@ -9,6 +9,7 @@
 use super::blocks::Blocks;
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::engine::Run;
+use crate::vm::execution_engine::thread_stack;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{Element, JavaInstance};
@@ -17,6 +18,7 @@ use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
+use crate::vm::method_area::method_refs::{MethodRef, Target};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
@@ -97,6 +99,229 @@ impl Context<'_, '_> {
         frame.set_operand_stack_depth(depth as usize);
         true
     }
+
+    /// Makes the frame of a call of compiled code, for [`call_static`], and tells how the
+    /// code of the method is entered, if it is to be entered: the method has code, and the
+    /// machine stack has room for it. `None` where the code that calls has to leave: the
+    /// frames are then as the loop goes on from them.
+    ///
+    /// It is a part of each of the two functions that the code calls: as a function of its
+    /// own, it cost a call 20 machine instructions more.
+    #[cfg_attr(optimized, inline(always))]
+    fn frame_of_a_call(
+        &mut self,
+        (pc, depth, next_pc): (u64, u64, u64),
+        called: &MethodRef,
+        special: bool,
+    ) -> Option<Entered> {
+        if !self.write_back(pc, depth) {
+            return None;
+        }
+        let frames_of_the_caller = self.frames.len();
+        // What the call leaves half done when it panics is looked at by nobody: the code
+        // leaves, and `enter` goes on with the panic.
+        let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let at = (pc as usize, next_pc as usize);
+            self.run
+                .call_of_compiled_code(self.frames, at, called, special)
+        }));
+        match made {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.failed = Some(error);
+                return None;
+            }
+            Err(panic) => {
+                self.panicked = Some(panic);
+                return None;
+            }
+        }
+        // with no frame of the method on top, the call threw: the frames tell the rest
+        if self.frames.len() != frames_of_the_caller + 1 {
+            return None;
+        }
+        let frame = self.frames.last_mut()?;
+        let compiled = frame.method().jit().compiled()?;
+        // A call enters the method at its start, whatever its first instruction is. The loop
+        // does not enter at a return: there the code would do nothing but leave. Here the
+        // code that calls goes on when it has left.
+        let block = compiled.blocks.number_of_block_at(0)? as u64;
+        if thread_stack::native_stack_exhausted() {
+            return None;
+        }
+        // the code is entered here, and not by the loop
+        frame.take_way_in();
+        Some(Entered {
+            entry: compiled.entry,
+            slots: frame.slots_for_compiled_code(),
+            stop_flag: self.safepoint.requested_flag(),
+            block,
+            frames_of_the_caller,
+        })
+    }
+
+    /// Whether the code that made a call goes on after it, for [`call_static`]: the code of
+    /// the method has left, and the frame of the caller, with which the run had
+    /// `frames_of_the_caller` frames, is on top again at `next_pc`. Returns [`ON`] then, and
+    /// [`LEFT`] otherwise.
+    #[cfg_attr(optimized, inline(always))]
+    fn back_from_a_call(&mut self, frames_of_the_caller: usize, next_pc: u64) -> i64 {
+        if self.failed.is_some() || self.panicked.is_some() {
+            return LEFT;
+        }
+        if self.frames.len() != frames_of_the_caller {
+            return LEFT;
+        }
+        match self.frames.last_mut() {
+            Some(frame) if frame.pc() as u64 == next_pc => {
+                // the note that a call returned to the frame is for the loop, which is not
+                // asked: the code goes on by itself
+                frame.take_way_in();
+                ON
+            }
+            _ => LEFT,
+        }
+    }
+}
+
+/// How the code of a method is entered for a call of compiled code, and what tells whether
+/// the method returned.
+struct Entered {
+    entry: Entry,
+    slots: *mut Slot,
+    stop_flag: *const u8,
+    block: u64,
+    /// How many frames the run had before the frame of the method was made.
+    frames_of_the_caller: usize,
+}
+
+/// What `invokestatic` calls by `called`, or `invokespecial` if `special` is set, if the
+/// interpreter keeps it.
+fn target_of(called: &MethodRef, special: bool) -> Option<&Target> {
+    match special {
+        true => called.of_special(),
+        false => called.of_static(),
+    }
+}
+
+/// The method that the interpreter keeps for the constant at `index`, of the class that `refs`
+/// is of, if compiled code can call it by [`call_static`]: `invokestatic` found it, or
+/// `invokespecial` if `special` is set, it has code of its own, which runs in a frame, and it
+/// holds no monitor while it runs. `None` for every other method: one that no instruction has
+/// called yet, a native one, a `synchronized` one.
+pub(super) fn method_of_a_call(
+    refs: &'static Refs,
+    index: u16,
+    special: bool,
+) -> Option<&'static MethodRef> {
+    let called = refs.methods().kept(index)?;
+    let target = target_of(called, special)?;
+    let method = target.method();
+    let runs_in_a_frame =
+        !method.is_native() && !method.is_synchronized() && method.frame_method_of_code().is_ok();
+    // each argument gets its tag from the method: there is one for each chunk of the call
+    let chunks = target.argument_chunks() + usize::from(special);
+    let tags = method
+        .arg_ref_chunks()
+        .is_ok_and(|tags| tags.len() == chunks);
+    (runs_in_a_frame && tags).then_some(called)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times compiled code called the code of a method on this thread, by a call:
+    /// for the tests of the calls.
+    pub(super) static CALLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `invokestatic` for compiled code, of the method that the interpreter keeps for the
+/// constant `called` ([`method_of_a_call`]).
+///
+/// The instruction is the one at `pc`, with an operand stack of `depth` slots before it. The
+/// frame of the method is made as the handler of the instruction makes it, with the
+/// arguments of the call in its locals, and is on top. If the method has code, the code is
+/// called here, on the machine stack, and runs until it leaves: at its return, as a rule.
+///
+/// Returns [`ON`] if the method returned: the frame of the caller is on top again, at the
+/// instruction after the call, with what the method returned on its operand stack. Returns
+/// [`LEFT`] where the code has to leave, with the frames as the loop goes on from them:
+///
+/// - the method has no code, or the machine stack has no room for it: its frame is on top;
+/// - the code of the method left before its return, as for a call of a method with no code;
+/// - the call threw, as for a Java stack with no room for the frame, or the method threw;
+/// - the run ended with an error.
+///
+/// It never unwinds into the code that called it: a panic is kept in the context, as [`step`]
+/// keeps one.
+///
+/// # Safety
+///
+/// `context` is what [`enter`] gave the code, and `called` the constant that the code was
+/// made with, which the class keeps for as long as the VM runs.
+pub(super) unsafe extern "C" fn call_static(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    called: *const MethodRef,
+) -> i64 {
+    // SAFETY: what the caller says.
+    unsafe { call(context, (pc, depth), called, false) }
+}
+
+/// [`call_static`] for `invokespecial`: the object that the method is called on is below the
+/// arguments, and is the first local of the frame of the method.
+///
+/// # Safety
+///
+/// As for [`call_static`].
+pub(super) unsafe extern "C" fn call_special(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    called: *const MethodRef,
+) -> i64 {
+    // SAFETY: what the caller says.
+    unsafe { call(context, (pc, depth), called, true) }
+}
+
+/// How many bytes an `invokestatic` is, and an `invokespecial`: the instruction after the
+/// call is so far from it.
+const BYTES_OF_A_CALL: u64 = 3;
+
+/// [`call_static`], and [`call_special`] if `special` is set. It is a part of each of the
+/// two: a call of code by code then has one frame of the VM on the machine stack.
+///
+/// # Safety
+///
+/// As for [`call_static`].
+#[cfg_attr(optimized, inline(always))]
+unsafe fn call(
+    context: *mut c_void,
+    (pc, depth): (u64, u64),
+    called: *const MethodRef,
+    special: bool,
+) -> i64 {
+    let next_pc = pc + BYTES_OF_A_CALL;
+    let entered = {
+        // SAFETY: as in `step`, and a constant is kept for good.
+        let (context, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
+        context.frame_of_a_call((pc, depth, next_pc), called, special)
+    };
+    let Some(entered) = entered else {
+        return LEFT;
+    };
+    #[cfg(test)]
+    CALLED.with(|called| called.set(called.get() + 1));
+    // SAFETY: the code of the method of the frame on top, and its first block, with the slots
+    // of that frame, as `enter` has them. The context is the one that the code which calls
+    // was handed. No reference to it is held here while the code of the method runs: that
+    // code hands it to `step`, as every code does.
+    unsafe {
+        (entered.entry)(context, entered.slots, entered.stop_flag, entered.block);
+    }
+    // SAFETY: as in `step`: the code that had the context has returned.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    context.back_from_a_call(entered.frames_of_the_caller, next_pc)
 }
 
 /// The loop of a run with the compiler on: until `frames` has no frame left, it enters the

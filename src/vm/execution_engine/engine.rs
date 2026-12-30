@@ -14,6 +14,7 @@ use crate::vm::helper::is_reference;
 use crate::vm::jit;
 use crate::vm::jni::java_thread::{InFlight, JavaThread};
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::safepoint;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
@@ -393,6 +394,51 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         Self::poll(stack_frames)
+    }
+
+    /// A call for compiled code, by what the constant `called` keeps for `invokestatic`, or
+    /// for `invokespecial` if `special` is set: what [`Self::step`] does for the instruction,
+    /// but for the look for the constant, which the code has from when it was compiled. The
+    /// instruction is at `pc`, where the frame on top is, and the one after it at `next_pc`.
+    ///
+    /// The frame is left as the handler leaves it before the call: past the instruction, with
+    /// the place of the call noted. The call is then made as the handler makes it
+    /// (`ops_reference_processor::call_found`). What it fails with is thrown at the
+    /// instruction, as the step throws it: a call that the stack has no room for gets its
+    /// `StackOverflowError` here. The call is counted for the poll of the safepoint as an
+    /// instruction is.
+    pub(crate) fn call_of_compiled_code(
+        &mut self,
+        stack_frames: &mut StackFrames,
+        (pc, next_pc): (usize, usize),
+        called: &MethodRef,
+        special: bool,
+    ) -> Result<()> {
+        self.in_flight.release();
+        if self.poll_is_due() {
+            Self::poll(stack_frames)?;
+        }
+        let frame = last_frame_mut(stack_frames)?;
+        frame.set_bci(pc);
+        frame.store_ex_pc();
+        frame.set_pc(next_pc);
+        let target = match special {
+            true => called.of_special(),
+            false => called.of_static(),
+        };
+        let made = match target {
+            Some(target) => {
+                ops_reference_processor::call_found(stack_frames, called, target, special)
+            }
+            // the code is made only for a constant that keeps its method
+            None => Err(Error::new_execution(
+                "compiled code calls by a constant that keeps no method",
+            )),
+        };
+        if let Err(error) = made {
+            Self::throw_at_the_instruction(error, stack_frames)?;
+        }
+        Ok(())
     }
 
     /// The poll between two instructions: stops the thread here if it was asked to stop, and

@@ -19,9 +19,12 @@
 //! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
 //! and `putfield` for a field that the interpreter has found, the array loads and stores but
 //! `aastore`, `arraylength`, `new` of a class that is initialized, and `checkcast` and
-//! `instanceof`. A static field that the interpreter keeps is read and written where it is. Every other instruction is
-//! done by the function of the interpreter for one instruction (`runtime::step`), which is
-//! what makes the compiler complete.
+//! `instanceof`. A static field that the interpreter keeps is read and written where it is.
+//! `invokestatic` and `invokespecial` of a method that the interpreter has found call a
+//! function of the VM that makes the frame of the method and calls its code, if it has any
+//! (`runtime::call_static`, `runtime::call_special`). Every other instruction is done by the
+//! function of the interpreter for one instruction (`runtime::step`), which is what makes the
+//! compiler complete.
 //!
 //! Machine code does not keep the pc of the frame, nor the depth of its operand stack: both
 //! are known for every instruction when the method is compiled. `step` gets them with each
@@ -36,6 +39,7 @@
 //! a frame that the code left is always as the interpreter has it.
 
 mod arrays;
+mod calls;
 mod comparisons;
 mod constants;
 mod control;
@@ -54,8 +58,9 @@ use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
-    array_length, cast, drem, frem, get_element, get_field, leaves_at, new_instance, number_of,
-    overfull_flag, poll, put_element, put_field, step, Entry, GOES_ON, LEFT, ON,
+    array_length, call_special, call_static, cast, drem, frem, get_element, get_field, leaves_at,
+    new_instance, number_of, overfull_flag, poll, put_element, put_field, step, Entry, GOES_ON,
+    LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -63,6 +68,7 @@ use crate::vm::gc;
 use crate::vm::heap::layout::{Field, Kind, Layout};
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::java_class::Refs;
+use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -140,6 +146,8 @@ struct Code<'a, 'b> {
     of_new: (SigRef, usize),
     /// `runtime::cast`, as the code calls it.
     of_casts: (SigRef, usize),
+    /// `runtime::call_static` and `runtime::call_special`, as the code calls them.
+    of_calls: [(SigRef, usize); 2],
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -502,6 +510,34 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Has the function of the VM for a call make the call of the instruction at `pc`, which
+    /// the method runs with an operand stack of `depth` slots: of the method that the
+    /// constant `called` keeps for `invokestatic`, or for `invokespecial` if `special` is
+    /// set. The function makes the frame of the method, and calls its code if it has any.
+    ///
+    /// The code goes on with what is written next if the method returned: what it returned
+    /// is on the operand stack then. It leaves otherwise, with the frames as they are: the
+    /// loop goes on from them.
+    fn call(&mut self, called: &'static MethodRef, special: bool, pc: usize, depth: usize) {
+        let (signature, address) = self.of_calls[usize::from(special)];
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let at = self.builder.ins().iconst(types::I64, pc as i64);
+        let deep = self.builder.ins().iconst(types::I64, depth as i64);
+        let called = std::ptr::from_ref(called) as i64;
+        let called = self.builder.ins().iconst(types::I64, called);
+        let call = self.builder.ins().call_indirect(
+            signature,
+            function,
+            &[self.context, at, deep, called],
+        );
+        self.calls_a_function = true;
+        let gone = self.builder.inst_results(call)[0];
+        let is_on = self.builder.ins().icmp_imm_s(IntCC::Equal, gone, ON);
+        let on = self.builder.create_block();
+        self.builder.ins().brif(is_on, on, &[], self.leave, &[]);
+        self.builder.switch_to_block(on);
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -560,7 +596,8 @@ fn in_machine_code(
         || fields::translate(code, op, operands, pc, depth)
         || static_fields::translate(code, op, operands, depth)
         || arrays::translate(code, op, pc, depth)
-        || objects::translate(code, op, operands, pc, depth);
+        || objects::translate(code, op, operands, pc, depth)
+        || calls::translate(code, op, operands, pc, depth);
     if goes_on {
         return Some(Flow::On);
     }
@@ -667,6 +704,12 @@ pub(in crate::vm::jit) fn translate_to_call(
         let of_new = (step_signature, new_instance as *const () as usize);
         // a cast: the place of the reference, the class, and which of the two it is
         let of_casts = (field_signature, cast as *const () as usize);
+        // a call: what `step` gets, with the constant of the method where `step` has the
+        // next pc
+        let of_calls = [
+            (step_signature, call_static as *const () as usize),
+            (step_signature, call_special as *const () as usize),
+        ];
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -716,6 +759,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_the_length,
             of_new,
             of_casts,
+            of_calls,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {

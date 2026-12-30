@@ -111,6 +111,17 @@ impl JavaMethod {
         }
     }
 
+    /// For a unit test of the just-in-time compiler: the method with `frame_method` as what
+    /// its frames have of it, where the test made that by itself, for a class that no table
+    /// of classes has.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn with_frame_method(self, frame_method: &'static FrameMethod) -> Self {
+        self.frame_method
+            .set(frame_method)
+            .expect("no frame of the method was made yet");
+        self
+    }
+
     /// [`Self::frame_method`] of a method that has code, for a frame that runs it.
     pub(crate) fn frame_method_of_code(&self) -> Result<&'static FrameMethod> {
         if self.code_context.is_none() {

@@ -546,6 +546,41 @@ fn get_args(stack_frames: &mut StackFrames, arg_num: usize) -> Result<Arguments>
     })
 }
 
+/// The call of `invokestatic`, or of `invokespecial` if `special` is set, for the code of the
+/// just-in-time compiler, which has the method from when it was compiled (`jit::runtime`):
+/// `target` is what the constant `called` means. The frame on top is past the instruction,
+/// with the arguments of the call on its operand stack, and for `invokespecial` the object
+/// below them.
+///
+/// It is what the two handlers do once they have found the method, and is kept the same as
+/// they are. The handlers do not call it: made a part of them, it changed the code of the
+/// handlers, and a call by the interpreter took 14 machine instructions more.
+#[cfg_attr(optimized, inline(always))]
+pub(super) fn call_found(
+    stack_frames: &mut StackFrames,
+    called: &MethodRef,
+    target: &Target,
+    special: bool,
+) -> Result<()> {
+    let java_method = target.method();
+    let method_args = get_args(
+        stack_frames,
+        target.argument_chunks() + usize::from(special),
+    )?;
+    let class_name = match special {
+        true => java_method.class_name(),
+        false => called.class_name(),
+    };
+    invoke(
+        stack_frames,
+        called.signature(),
+        SignatureOrigin::CallSite(called),
+        &method_args,
+        java_method,
+        class_name,
+    )
+}
+
 /// The method an `invoke` instruction means: kept with its class, or read for this one call.
 enum Called {
     Kept(&'static MethodRef),

@@ -81,6 +81,13 @@ impl MethodRefs {
             })),
         }
     }
+
+    /// The method the constant at `index` names, if it was read and is kept: for whoever only
+    /// goes by what was found, as the just-in-time compiler does.
+    pub(crate) fn kept(&self, index: u16) -> Option<&MethodRef> {
+        let number = self.numbers.get(usize::from(index))?;
+        self.found.get(usize::from(*number))?.get()
+    }
 }
 
 /// How many classes a constant keeps the method of at hand. Nearly every instruction is run on
