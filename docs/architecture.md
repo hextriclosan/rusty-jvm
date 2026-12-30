@@ -1225,8 +1225,8 @@ sequenceDiagram
 - **The stack of a thread that waits or sleeps is empty** for another thread that asks for
   it ([threading.md](threading.md) §13).
 - **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
-  for datagrams, for multicast, for urgent data and for selectors, none of the options that
-  only some systems have, and none for Windows. The VM sends no signal to a thread that waits
+  for datagrams, for multicast and for urgent data, none of the options that only some
+  systems have, and none for Windows, where the VM has no selectors either. The VM sends no signal to a thread that waits
   in a call of the system (`NativeThread`), so on Linux such a thread can go on waiting after
   another thread closes its socket.
 - **An uncaught exception ends in an empty line** on the standard error, after its stack

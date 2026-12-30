@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Selector` waits for many channels in one thread, on Linux and macOS, and `Pipe` makes a pipe. The VM had no natives for them
 * `SocketChannel`, `ServerSocketChannel`, `Socket` and `ServerSocket` connect, listen, read and write on Linux and macOS, with their options and limits of time, and as channels that do not wait. The VM had no natives for them
 * `Files.move`, `Files.createLink`, `Files.createSymbolicLink` and `Files.readSymbolicLink` give a file another name, one more name and a symbolic link, and tell what a link names, on Linux and macOS. The VM had no natives for them
 * `Files.newDirectoryStream`, `Files.list` and `Files.walk` give the entries of a directory on Linux and macOS. The VM had no natives for them
