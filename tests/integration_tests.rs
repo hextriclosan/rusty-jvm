@@ -3160,7 +3160,8 @@ fn should_return_system_properties() {
     let os_version = json["os.version"]
         .as_str()
         .expect("os.version is not a string");
-    let re = Regex::new(r"^\d+\.\d+\.\d+$").unwrap();
+    // on Linux the release of the kernel goes on: `6.8.0-45-generic`
+    let re = Regex::new(r"^\d+\.\d+").unwrap();
     assert!(re.is_match(os_version), "os.version format is incorrect");
 
     let user_dir = json["user.dir"].as_str().expect("user.dir is not a string");
@@ -3393,6 +3394,17 @@ fn should_take_user_properties_from_the_os() {
         envs.iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
+    );
+}
+
+#[test]
+fn should_tell_the_properties_of_the_system_and_of_the_vm() {
+    // The name and the version of the system, what the JDK and the VM are, the command line,
+    // where native libraries are, and null for a proxy that nobody named.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.system.properties.SystemPropertiesExample",
+        ExecutionResult::Success,
     );
 }
 
