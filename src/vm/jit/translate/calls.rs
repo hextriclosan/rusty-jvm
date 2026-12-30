@@ -1,28 +1,39 @@
-//! Calls, from code to code: `invokestatic` and `invokespecial` of a method that the
-//! interpreter has found. Their handlers are in
+//! Calls, from code to code: `invokestatic`, `invokespecial`, `invokevirtual` and
+//! `invokeinterface`, by a constant that the interpreter has read. Their handlers are in
 //! `execution_engine/ops_reference_processor.rs`.
 //!
 //! By the handler, a call makes the code leave: the frame of the method is on top, the loop
 //! runs it, and enters the code of the caller again when the method has returned. Here the
-//! code calls a function of the VM instead (`runtime::call_static`, `runtime::call_special`),
+//! code calls a function of the VM instead (`runtime::call_static` and the three beside it),
 //! which makes the frame as the handler makes it and, if the method has code, calls that code
 //! on the machine stack. When the method has returned, the code goes on after the call. The
 //! machine stack is only a faster way through the frames: whenever the code of the method
 //! leaves for another reason than its return, the code that called it leaves as well, and the
 //! loop goes on from the frames, which are right (`docs/jit.md` §4.4).
 //!
-//! The method is the one that the interpreter keeps for the constant of the instruction when
-//! the method that calls is compiled. `invokestatic` keeps it once its class is initialized,
-//! so there is nothing left to do before the call. A native method and a `synchronized` one
-//! go by the handler, as does a call by a constant that no instruction has read yet.
+//! - **`invokestatic` and `invokespecial`** call one method whatever they are run on: the one
+//!   that the interpreter keeps for the constant of the instruction when the method that
+//!   calls is compiled. `invokestatic` keeps it once its class is initialized, so there is
+//!   nothing left to do before the call. A native method and a `synchronized` one go by the
+//!   handler.
+//! - **`invokevirtual` and `invokeinterface`** call what the class of the object has for the
+//!   constant, and the interpreter keeps that by the class. The function of the VM looks it
+//!   up at each call. Where the object is null, where the instruction has not met an object
+//!   of its class yet, and where the method is a native one or a `synchronized` one, the
+//!   function has the handler make the call: the handler throws, or finds the method and
+//!   keeps it.
+//!
+//! A call by a constant that no instruction has read when the method is compiled goes by the
+//! handler.
 
-use super::Code;
+use super::{Call, Code};
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::method_of_a_call;
+use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, which
-/// the method runs with an operand stack of `depth` slots, if it is one of these that calls a
-/// method which the interpreter keeps. Returns whether it did.
+/// the method runs with an operand stack of `depth` slots, if it is one of these, with a
+/// constant that the interpreter has read and a method that the code can call. Returns
+/// whether it did.
 pub(super) fn translate(
     code: &mut Code<'_, '_>,
     op: u8,
@@ -30,17 +41,26 @@ pub(super) fn translate(
     pc: usize,
     depth: usize,
 ) -> bool {
-    if !matches!(op, INVOKESTATIC | INVOKESPECIAL) {
-        return false;
-    }
-    let special = op == INVOKESPECIAL;
+    let call = match op {
+        INVOKESTATIC => Call::Static,
+        INVOKESPECIAL => Call::Special,
+        INVOKEVIRTUAL => Call::Virtual,
+        INVOKEINTERFACE => Call::Interface,
+        _ => return false,
+    };
     let index = u16::from_be_bytes([operands[0], operands[1]]);
-    let Some(called) = code
-        .refs
-        .and_then(|refs| method_of_a_call(refs, index, special))
-    else {
+    let called = code.refs.and_then(|refs| match call {
+        Call::Static => method_of_a_call(refs, index, false),
+        Call::Special => method_of_a_call(refs, index, true),
+        Call::Virtual => constant_of_a_call_on_an_object(refs, index, None),
+        // the chunks of the call and a zero come after the index
+        Call::Interface => {
+            constant_of_a_call_on_an_object(refs, index, Some([operands[2], operands[3]]))
+        }
+    });
+    let Some(called) = called else {
         return false;
     };
-    code.call(called, special, pc, depth);
+    code.call(call, called, pc, depth);
     true
 }

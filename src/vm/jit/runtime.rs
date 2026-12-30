@@ -8,7 +8,7 @@
 
 use super::blocks::Blocks;
 use crate::vm::error::{Error, Result};
-use crate::vm::execution_engine::engine::Run;
+use crate::vm::execution_engine::engine::{CallOfCode, Run};
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
@@ -18,7 +18,8 @@ use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
-use crate::vm::method_area::method_refs::{MethodRef, Target};
+use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::method_refs::{Implementation, MethodRef};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
@@ -112,7 +113,7 @@ impl Context<'_, '_> {
         &mut self,
         (pc, depth, next_pc): (u64, u64, u64),
         called: &MethodRef,
-        special: bool,
+        call: CallOfCode<'_>,
     ) -> Option<Entered> {
         if !self.write_back(pc, depth) {
             return None;
@@ -123,7 +124,7 @@ impl Context<'_, '_> {
         let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
             let at = (pc as usize, next_pc as usize);
             self.run
-                .call_of_compiled_code(self.frames, at, called, special)
+                .call_of_compiled_code(self.frames, at, called, call)
         }));
         match made {
             Ok(Ok(())) => {}
@@ -182,6 +183,32 @@ impl Context<'_, '_> {
             _ => LEFT,
         }
     }
+
+    /// The method that a call of compiled code on an object calls by the constant `called`,
+    /// for [`call_virtual`]: what the interpreter keeps for the class of the object, if it is
+    /// a method that the code can call by itself ([`runs_in_a_frame`]). The frame on top has
+    /// an operand stack of `depth` slots, with the object below the arguments of the call.
+    ///
+    /// `None` for a call that the handler makes: the object is null, the instruction has
+    /// not met an object of its class yet, or the method is a native one or a `synchronized`
+    /// one.
+    #[cfg_attr(optimized, inline(always))]
+    fn method_of_the_object<'m>(
+        &mut self,
+        (pc, depth): (u64, u64),
+        called: &'m MethodRef,
+    ) -> Option<Implementation<'m>> {
+        if !self.write_back(pc, depth) {
+            return None;
+        }
+        let chunks = called.argument_chunks() + 1;
+        let reference = self.frames.last()?.value_below_the_top(chunks)?;
+        if reference == 0 {
+            return None;
+        }
+        let method = called.of_class(HEAP.class_key(reference)?)?;
+        runs_in_a_frame(&method, chunks).then_some(method)
+    }
 }
 
 /// How the code of a method is entered for a call of compiled code, and what tells whether
@@ -195,36 +222,61 @@ struct Entered {
     frames_of_the_caller: usize,
 }
 
-/// What `invokestatic` calls by `called`, or `invokespecial` if `special` is set, if the
-/// interpreter keeps it.
-fn target_of(called: &MethodRef, special: bool) -> Option<&Target> {
-    match special {
-        true => called.of_special(),
-        false => called.of_static(),
-    }
+/// Whether compiled code can call `method` by itself, with `chunks` chunks of arguments, the
+/// object that it is called on among them: the method has code of its own, which runs in a
+/// frame, and holds no monitor while it runs. A native method and a `synchronized` one are
+/// called by the handler.
+fn runs_in_a_frame(method: &JavaMethod, chunks: usize) -> bool {
+    let in_a_frame =
+        !method.is_native() && !method.is_synchronized() && method.frame_method_of_code().is_ok();
+    // each argument gets its tag from the method: there is one for each chunk of the call
+    let tags = method
+        .arg_ref_chunks()
+        .is_ok_and(|tags| tags.len() == chunks);
+    in_a_frame && tags
 }
 
 /// The method that the interpreter keeps for the constant at `index`, of the class that `refs`
 /// is of, if compiled code can call it by [`call_static`]: `invokestatic` found it, or
-/// `invokespecial` if `special` is set, it has code of its own, which runs in a frame, and it
-/// holds no monitor while it runs. `None` for every other method: one that no instruction has
-/// called yet, a native one, a `synchronized` one.
+/// `invokespecial` if `special` is set, and it is a method that the code can call by itself
+/// ([`runs_in_a_frame`]). `None` for every other method, and for one that no instruction has
+/// called yet.
 pub(super) fn method_of_a_call(
     refs: &'static Refs,
     index: u16,
     special: bool,
 ) -> Option<&'static MethodRef> {
     let called = refs.methods().kept(index)?;
-    let target = target_of(called, special)?;
-    let method = target.method();
-    let runs_in_a_frame =
-        !method.is_native() && !method.is_synchronized() && method.frame_method_of_code().is_ok();
-    // each argument gets its tag from the method: there is one for each chunk of the call
+    let target = match special {
+        true => called.of_special(),
+        false => called.of_static(),
+    }?;
     let chunks = target.argument_chunks() + usize::from(special);
-    let tags = method
-        .arg_ref_chunks()
-        .is_ok_and(|tags| tags.len() == chunks);
-    (runs_in_a_frame && tags).then_some(called)
+    runs_in_a_frame(target.method(), chunks).then_some(called)
+}
+
+/// The constant at `index`, of the class that `refs` is of, if compiled code can call by it
+/// on an object ([`call_virtual`], [`call_interface`]): an instruction has read it. For
+/// `invokeinterface`, `of_an_interface` has the two bytes that the instruction has after the
+/// index: the constant then names a method of an interface, and the bytes are as the
+/// handler takes them, the chunks of the call and a zero.
+///
+/// Which method is called is told by the object, at each call.
+pub(super) fn constant_of_a_call_on_an_object(
+    refs: &'static Refs,
+    index: u16,
+    of_an_interface: Option<[u8; 2]>,
+) -> Option<&'static MethodRef> {
+    let called = refs.methods().kept(index)?;
+    let fits = match of_an_interface {
+        Some([chunks, zero]) => {
+            called.is_of_interface()
+                && usize::from(chunks) == called.argument_chunks() + 1
+                && zero == 0
+        }
+        None => true,
+    };
+    fits.then_some(called)
 }
 
 #[cfg(test)]
@@ -265,7 +317,7 @@ pub(super) unsafe extern "C" fn call_static(
     called: *const MethodRef,
 ) -> i64 {
     // SAFETY: what the caller says.
-    unsafe { call(context, (pc, depth), called, false) }
+    unsafe { call(context, (pc, depth), called, CallOfCode::Static) }
 }
 
 /// [`call_static`] for `invokespecial`: the object that the method is called on is below the
@@ -281,15 +333,95 @@ pub(super) unsafe extern "C" fn call_special(
     called: *const MethodRef,
 ) -> i64 {
     // SAFETY: what the caller says.
-    unsafe { call(context, (pc, depth), called, true) }
+    unsafe { call(context, (pc, depth), called, CallOfCode::Special) }
+}
+
+/// `invokevirtual` for compiled code, by the constant `called`, which an instruction has
+/// read ([`constant_of_a_call_on_an_object`]). The object that the method is called on is
+/// below the arguments, and its class tells the method: the one that the interpreter keeps
+/// for that class and this constant.
+///
+/// If the method is one that the code can call by itself, the call is made as
+/// [`call_static`] makes it, and returns what that returns. Every other call is made by the
+/// handler of the instruction, by [`step`], and returns what that returns: of a null object,
+/// which throws, of an object of a class that the instruction has not met, whose method the
+/// handler finds and keeps, and of a native method or a `synchronized` one.
+///
+/// # Safety
+///
+/// As for [`call_static`].
+pub(super) unsafe extern "C" fn call_virtual(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    called: *const MethodRef,
+) -> i64 {
+    // SAFETY: what the caller says.
+    unsafe { call_on_an_object(context, (pc, depth), called, BYTES_OF_A_CALL) }
+}
+
+/// [`call_virtual`] for `invokeinterface`.
+///
+/// # Safety
+///
+/// As for [`call_static`].
+pub(super) unsafe extern "C" fn call_interface(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    called: *const MethodRef,
+) -> i64 {
+    // SAFETY: what the caller says.
+    unsafe {
+        call_on_an_object(
+            context,
+            (pc, depth),
+            called,
+            BYTES_OF_A_CALL_BY_AN_INTERFACE,
+        )
+    }
+}
+
+/// How many bytes an `invokeinterface` is.
+const BYTES_OF_A_CALL_BY_AN_INTERFACE: u64 = 5;
+
+/// [`call_virtual`], and [`call_interface`], for an instruction of `bytes` bytes. It is a
+/// part of each of the two, as [`call`] is.
+///
+/// # Safety
+///
+/// As for [`call_static`].
+#[cfg_attr(optimized, inline(always))]
+unsafe fn call_on_an_object(
+    context: *mut c_void,
+    (pc, depth): (u64, u64),
+    called: *const MethodRef,
+    bytes: u64,
+) -> i64 {
+    let next_pc = pc + bytes;
+    let entered = {
+        // SAFETY: as in `step`, and a constant is kept for good.
+        let (of_the_code, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
+        match of_the_code.method_of_the_object((pc, depth), called) {
+            Some(method) => {
+                let call = CallOfCode::OnAnObject(&method);
+                of_the_code.frame_of_a_call((pc, depth, next_pc), called, call)
+            }
+            // by the handler, which gets the context as the code hands it on: no reference
+            // to it is held here any more
+            None => return step(context, pc, depth, next_pc),
+        }
+    };
+    // SAFETY: what the caller says, and the frame of the method is on top.
+    unsafe { enter_for_a_call(context, entered, next_pc) }
 }
 
 /// How many bytes an `invokestatic` is, and an `invokespecial`: the instruction after the
 /// call is so far from it.
 const BYTES_OF_A_CALL: u64 = 3;
 
-/// [`call_static`], and [`call_special`] if `special` is set. It is a part of each of the
-/// two: a call of code by code then has one frame of the VM on the machine stack.
+/// [`call_static`], and [`call_special`], by which of the two `call` is. It is a part of each
+/// of the two: a call of code by code then has one frame of the VM on the machine stack.
 ///
 /// # Safety
 ///
@@ -299,14 +431,28 @@ unsafe fn call(
     context: *mut c_void,
     (pc, depth): (u64, u64),
     called: *const MethodRef,
-    special: bool,
+    call: CallOfCode<'_>,
 ) -> i64 {
     let next_pc = pc + BYTES_OF_A_CALL;
     let entered = {
         // SAFETY: as in `step`, and a constant is kept for good.
         let (context, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
-        context.frame_of_a_call((pc, depth, next_pc), called, special)
+        context.frame_of_a_call((pc, depth, next_pc), called, call)
     };
+    // SAFETY: what the caller says, and the frame of the method is on top.
+    unsafe { enter_for_a_call(context, entered, next_pc) }
+}
+
+/// Calls the code of the method whose frame was made for a call of compiled code, as
+/// `entered` tells, and returns what the function of the call returns: [`ON`] if the method
+/// returned to the instruction at `next_pc`, and [`LEFT`] if not, or if the code is not to
+/// be entered.
+///
+/// # Safety
+///
+/// `context` is what [`enter`] gave the code, and `entered` is of the frame on top.
+#[cfg_attr(optimized, inline(always))]
+unsafe fn enter_for_a_call(context: *mut c_void, entered: Option<Entered>, next_pc: u64) -> i64 {
     let Some(entered) = entered else {
         return LEFT;
     };

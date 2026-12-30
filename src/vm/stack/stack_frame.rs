@@ -634,6 +634,13 @@ impl StackFrame {
         self.top = self.locals + depth;
     }
 
+    /// The value of the slot of the operand stack that is `below` slots below its top: one for
+    /// the slot on top. `None` if the operand stack is not so deep.
+    pub(crate) fn value_below_the_top(&self, below: usize) -> Option<i32> {
+        let at = self.top.checked_sub(below)?;
+        (below > 0 && at >= self.locals).then(|| self.slots[at].value())
+    }
+
     /// Whether the frame is at a way in, with the note of it taken away: it is at one once
     /// for each time it got there.
     pub(crate) fn take_way_in(&mut self) -> bool {

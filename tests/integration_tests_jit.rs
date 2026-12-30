@@ -1407,14 +1407,89 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
             // the method of the superclass, a field and a static method
             ("$Square.describe()Ljava/lang/String;", 3),
         ] {
-            assert_eq!(
-                by_a_function_of(&compiled, method),
-                by_a_function,
+            // at the least: a later step of the compiler has more go by a function
+            assert!(
+                by_a_function_of(&compiled, method) >= by_a_function,
                 "{method}"
             );
         }
         // the `synchronized` method reads and writes a static field, and calls nothing
         assert_eq!(by_a_function_of(&compiled, "locked(I)I"), 0);
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_call_the_code_of_the_method_of_an_object_from_the_code_that_calls_it() {
+    // For an `invokevirtual` and an `invokeinterface` by a constant that the interpreter has
+    // read, the code calls a function of the VM that takes the method which the interpreter
+    // keeps for the class of the object, makes its frame and calls its code. The fixture
+    // calls on objects of one class, of two, and of five at one instruction, a method that a
+    // class has from the class above it, a default method of an interface, a private method,
+    // a lambda, and a method that calls itself on the next object of a list. It also has
+    // what the function leaves to the handler: a call on null, with the message that names
+    // the method and the local, a `synchronized` method, a native one, and a method of an
+    // array. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CallsOnAnObjectExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "corners of 1 classes: 0",
+            "corners of 2 classes: 45",
+            "corners of 3 classes: 70",
+            "corners of 4 classes: 108",
+            "corners of 5 classes: 150",
+            "a circle with 0 corners",
+            "a triangle with 3 corners",
+            "exactly a square with 4 corners",
+            "exactly a cube with 8 corners",
+            "a star with 10 corners",
+            "the sum of a list: 820",
+            "weighed: 4100000000000, visits: 900",
+            "by lambdas: 141 773943",
+            "hashes that are the same again: true",
+            "texts: text 42 samples.jit.CallsOnAnObjectExample$Circle 1.5 c [I samples.jit.CallsOnAnObjectExample$Node ",
+            "classes: String Integer Circle Double Character int[] Node ",
+            "round 0: 8",
+            "round 1: 40",
+            "round 2: Cannot invoke \"samples.jit.CallsOnAnObjectExample$Shape.corners()\" because \"<parameter1>\" is null",
+            "round 3: 86",
+            "round 4: 106",
+            "round 5: Cannot invoke \"samples.jit.CallsOnAnObjectExample$Shape.corners()\" because \"<parameter1>\" is null",
+            "a copy of an array: 7 3 3",
+        ],
+    );
+
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        // The method that calls itself has read its constants when it is compiled, at its
+        // first call or after it: three fields, and the two calls.
+        assert!(by_a_function_of(&compiled, "$Node.sum()J") >= 4);
+    }
+    // With a threshold of 2 a method has run once when it is compiled, and the interpreter
+    // has read the constants that its instructions call by. A run that has every VM compile
+    // a method before it runs has nothing to tell of that.
+    if !every_method_is_compiled_before_it_runs() {
+        let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+        for (method, by_a_function) in [
+            // an element of the array, and the call by the interface
+            ("corners([Lsamples/jit/CallsOnAnObjectExample$Shape;II)I", 2),
+            // two calls by the interface, and the length of the text
+            ("cornersOf(Lsamples/jit/CallsOnAnObjectExample$Shape;)I", 3),
+            // the two calls of the default method, by the interface
+            ("$Shape.describe()Ljava/lang/String;", 2),
+            // the field, and the private method
+            ("$Star.corners()I", 2),
+            // the call by the interface of the lambda
+            ("applied(Ljava/util/function/IntUnaryOperator;I)I", 1),
+        ] {
+            // at the least: a later step of the compiler has more go by a function
+            assert!(
+                by_a_function_of(&compiled, method) >= by_a_function,
+                "{method}"
+            );
+        }
     }
 }
 

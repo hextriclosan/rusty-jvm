@@ -383,7 +383,15 @@ return, as a rule. The caller goes on if its frame is on top again, at the instr
 the call. If not, the caller leaves too, and the loop goes on from the frames: a method with
 no code is interpreted, and an exception is at its handler. A native method, a
 `synchronized` one and a method that the interpreter has not found yet are called by the
-handler, and so are the methods that `invokevirtual` and `invokeinterface` call.
+handler.
+
+`invokevirtual` and `invokeinterface` by a constant that the interpreter has read call
+`runtime::call_virtual` and `runtime::call_interface`. The function takes the method that
+the interpreter keeps for the constant and the class of the object (§5.1), and makes the
+call in the same way. Where the object is null, where the instruction has not met an object
+of its class, and where the method is a native one or a `synchronized` one, the function
+has the handler make the call: the handler throws the `NullPointerException`, or finds the
+method and keeps it.
 
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
