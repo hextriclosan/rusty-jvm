@@ -36,8 +36,11 @@ struct EachCallGivesAnInt(Option<&'static Refs>);
 
 impl Constants for EachCallGivesAnInt {
     fn field_slots(&self, index: u16) -> Option<usize> {
-        let found = self.0.and_then(|refs| refs.fields().get(index));
-        Some(match found.map(|field| field.kind) {
+        let kind = self.0.and_then(|refs| {
+            let of_an_instance = refs.fields().get(index).map(|field| field.kind);
+            of_an_instance.or_else(|| refs.fields().static_at(index).map(|field| field.kind()))
+        });
+        Some(match kind {
             Some(Kind::Wide) => 2,
             _ => 1,
         })

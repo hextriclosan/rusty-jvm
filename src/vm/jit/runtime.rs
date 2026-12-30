@@ -13,6 +13,7 @@ use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::field::FieldValue;
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
@@ -288,6 +289,12 @@ pub(super) extern "C" fn frem(a: f32, b: f32) -> f32 {
 /// [`frem`] for two numbers of `double`: `drem`.
 pub(super) extern "C" fn drem(a: f64, b: f64) -> f64 {
     a % b
+}
+
+/// Where the word of the static field `field` is, which compiled code reads and writes there:
+/// 64 bits, for as long as the VM runs, as the interpreter keeps the field for good.
+pub(super) fn word_of_static(field: &FieldValue) -> usize {
+    field.word_at()
 }
 
 /// What the word of a field holds, as compiled code tells it to [`get_field`] and

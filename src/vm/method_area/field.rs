@@ -61,6 +61,15 @@ impl FieldValue {
         self.word.store(word, Ordering::SeqCst);
     }
 
+    /// Where the word is in memory, for code of the just-in-time compiler that reads and
+    /// writes it there: 64 bits, read and written as one step that no other thread gets into,
+    /// as [`Self::word`] and [`Self::set_word`] do. It stays there for as long as the field
+    /// is kept, which is as long as the VM runs for a field that an instruction has found
+    /// ([`FieldRefs`](crate::vm::method_area::field_refs::FieldRefs)).
+    pub(crate) fn word_at(&self) -> usize {
+        self.word.as_ptr() as usize
+    }
+
     /// Sets the field to `value`, which is the chunks [`raw_value`](Self::raw_value) gives.
     pub fn set_raw_value(&self, value: Vec<i32>) -> Result<()> {
         self.set_word(to_word(self.kind, &value));
