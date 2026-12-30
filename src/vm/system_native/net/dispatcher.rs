@@ -2,11 +2,9 @@
 //! reads, writes and closes a socket on a Unix.
 
 use super::ios;
-use super::unix::{counted, message_of};
+use super::unix::{counted, throw_io_exception};
 use crate::vm::error::Result;
-use crate::vm::exception::pending_helpers::{
-    set_pending_exception_with_message, set_pending_io_exception,
-};
+use crate::vm::exception::pending_helpers::set_pending_exception_with_message;
 use crate::vm::helper::get_handle;
 use crate::vm::safepoint;
 use nix::errno::Errno;
@@ -89,7 +87,7 @@ pub(crate) fn init() -> Result<()> {
     let mut pair = [0; 2];
     // SAFETY: the system writes two file descriptors.
     if unsafe { libc::socketpair(libc::PF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) } < 0 {
-        return throw_io_exception("socketpair failed");
+        return throw_io_exception(Errno::last_raw(), "socketpair failed");
     }
     // SAFETY: the end that nothing else has.
     unsafe { libc::close(pair[1]) };
@@ -99,10 +97,16 @@ pub(crate) fn init() -> Result<()> {
 
 /// `sun.nio.ch.UnixDispatcher.close0(Ljava/io/FileDescriptor;)V`
 pub(crate) fn close0(fd_ref: i32) -> Result<()> {
-    let fd = get_handle(fd_ref)?;
+    close_int_fd(get_handle(fd_ref)?)
+}
+
+/// `sun.nio.ch.UnixFileDispatcherImpl.closeIntFD(I)V`
+///
+/// Closes a file descriptor that the JDK has as a number, as those of a selector.
+pub(crate) fn close_int_fd(fd: i32) -> Result<()> {
     // SAFETY: the call takes a number. The JDK closes a file descriptor once.
     if fd != -1 && unsafe { libc::close(fd) } < 0 {
-        return throw_io_exception("Close failed");
+        return throw_io_exception(Errno::last_raw(), "Close failed");
     }
     Ok(())
 }
@@ -117,16 +121,9 @@ pub(crate) fn pre_close0(fd_ref: i32) -> Result<()> {
     let pre_close_fd = PRE_CLOSE_FD.load(Ordering::Relaxed);
     // SAFETY: the call takes numbers.
     if pre_close_fd >= 0 && unsafe { libc::dup2(pre_close_fd, fd) } < 0 {
-        return throw_io_exception("dup2 failed");
+        return throw_io_exception(Errno::last_raw(), "dup2 failed");
     }
     Ok(())
-}
-
-/// Throws an `IOException` with the message of the last error of the system, or with `what`
-/// where the system has none.
-fn throw_io_exception(what: &str) -> Result<()> {
-    let message = message_of(Errno::last_raw()).unwrap_or_else(|| what.to_string());
-    set_pending_io_exception(&message)
 }
 
 #[cfg(test)]

@@ -454,7 +454,7 @@ pub(crate) fn counted(count: isize, errno: i32, reading: bool) -> Result<i64> {
                 true => "Read failed",
                 false => "Write failed",
             };
-            set_pending_io_exception(&message_of(errno).unwrap_or_else(|| what.to_string()))?;
+            throw_io_exception(errno, what)?;
             Ok(i64::from(ios::THROWN))
         }
     }
@@ -472,6 +472,12 @@ pub(crate) fn message_of(errno: i32) -> Option<String> {
         }
         Some(CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned())
     }
+}
+
+/// Throws an `IOException` with the message of the system for the error `errno`, or with `what`
+/// where the system has none.
+pub(crate) fn throw_io_exception(errno: i32, what: &str) -> Result<()> {
+    set_pending_io_exception(&message_of(errno).unwrap_or_else(|| what.to_string()))
 }
 
 /// Throws what the JDK throws for the error `errno` of a socket (`handleSocketError`), with

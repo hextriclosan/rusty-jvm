@@ -257,7 +257,7 @@ macro_rules! builtin_wrapper {
 
 /// Declaratively defines the built-in native registry from a single source of
 /// truth. For every entry it generates a type-safe `extern "system"` wrapper and
-/// registers its address under the full method signature (see [`register`]).
+/// registers its address under the full method signature (see [`add_to_table`]).
 ///
 /// The entries are organized into one or more **braced groups**. A group may
 /// carry outer attributes (e.g. `#[cfg(windows)]`) that apply to *every* entry
@@ -306,7 +306,8 @@ macro_rules! builtin_natives {
                             // names across different classes (e.g. `registerNatives`) don't
                             // collide at module level.
                             builtin_wrapper!($recv $method ( $($pname : $pty),* ) -> $ret => $inner);
-                            register(
+                            // This name must be the name of no native: a wrapper hides it.
+                            add_to_table(
                                 &mut table,
                                 $class,
                                 stringify!($method),
@@ -745,6 +746,7 @@ builtin_natives! {
     "sun/nio/ch/UnixFileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::unix::force0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn lock0(fd: file_descriptor, blocking: boolean, pos: long, size: long, shared: boolean) -> int => sn::platform_file_dispatcher::unix::lock0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn release0(fd: file_descriptor, pos: long, size: long) -> void => sn::platform_file_dispatcher::unix::release0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn closeIntFD(fd: int) -> void => sn::net::dispatcher::close_int_fd;
     }
 
     #[cfg(windows)]
@@ -878,6 +880,14 @@ builtin_natives! {
     "jdk/net/LinuxSocketOptions": static fn keepAliveOptionsSupported0() -> boolean => sn::net::extended_option_supported0;
     "jdk/net/LinuxSocketOptions": static fn quickAckSupported0() -> boolean => sn::net::extended_option_supported0;
     "jdk/net/LinuxSocketOptions": static fn incomingNapiIdSupported0() -> boolean => sn::net::extended_option_supported0;
+    "sun/nio/ch/EPoll": static fn eventSize() -> int => sn::net::epoll::event_size;
+    "sun/nio/ch/EPoll": static fn eventsOffset() -> int => sn::net::epoll::events_offset;
+    "sun/nio/ch/EPoll": static fn dataOffset() -> int => sn::net::epoll::data_offset;
+    "sun/nio/ch/EPoll": static fn create() -> int => sn::net::epoll::create;
+    "sun/nio/ch/EPoll": static fn ctl(epoll: int, opcode: int, fd: int, events: int) -> int => sn::net::epoll::ctl;
+    "sun/nio/ch/EPoll": static fn wait(epoll: int, address: long, max_events: int, timeout: int) -> int => sn::net::epoll::wait;
+    "sun/nio/ch/EventFD": static fn eventfd0() -> int => sn::net::epoll::eventfd0;
+    "sun/nio/ch/EventFD": static fn set0(fd: int) -> int => sn::net::epoll::set0;
     }
 
     #[cfg(target_os = "macos")]
@@ -885,6 +895,13 @@ builtin_natives! {
     "sun/nio/ch/FileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::unix::force0;
     "jdk/net/MacOSXSocketOptions": static fn keepAliveOptionsSupported0() -> boolean => sn::net::extended_option_supported0;
     "jdk/net/MacOSXSocketOptions": static fn ipDontFragmentSupported0() -> boolean => sn::net::extended_option_supported0;
+    "sun/nio/ch/KQueue": static fn keventSize() -> int => sn::net::kqueue::kevent_size;
+    "sun/nio/ch/KQueue": static fn identOffset() -> int => sn::net::kqueue::ident_offset;
+    "sun/nio/ch/KQueue": static fn filterOffset() -> int => sn::net::kqueue::filter_offset;
+    "sun/nio/ch/KQueue": static fn flagsOffset() -> int => sn::net::kqueue::flags_offset;
+    "sun/nio/ch/KQueue": static fn create() -> int => sn::net::kqueue::create;
+    "sun/nio/ch/KQueue": static fn register(queue: int, fd: int, filter: int, flags: int) -> int => sn::net::kqueue::register;
+    "sun/nio/ch/KQueue": static fn poll(queue: int, address: long, max_events: int, timeout: long) -> int => sn::net::kqueue::poll;
     }
 
     #[cfg(windows)]
@@ -901,7 +918,7 @@ fn build_descriptor(params: &[&str], ret: &str) -> String {
 /// Keys by `class:method:descriptor` rather than the JNI long C-name: the latter omits the return
 /// type, so it can't tell apart overloads that differ only in it (e.g. `fstatat0` returning `void`
 /// in JDK 25 but `int` in JDK 26).
-fn register(
+fn add_to_table(
     table: &mut HashMap<String, i64>,
     class_name: &str,
     method_name: &str,

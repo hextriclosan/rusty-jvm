@@ -45,10 +45,9 @@ pub(crate) fn writev_max() -> Result<i64> {
 #[cfg(unix)]
 pub(crate) mod unix {
     use crate::vm::error::Result;
-    use crate::vm::exception::pending_helpers::set_pending_io_exception;
     use crate::vm::heap::heap::HEAP;
     use crate::vm::helper::get_handle;
-    use crate::vm::system_native::net::unix::{counted, message_of};
+    use crate::vm::system_native::net::unix::{counted, throw_io_exception};
     use nix::errno::Errno;
     use nix::libc;
 
@@ -68,7 +67,7 @@ pub(crate) mod unix {
     /// with nothing done.
     pub(crate) fn configure_blocking(fd_ref: i32, blocking: bool) -> Result<()> {
         if set_blocking(get_handle(fd_ref)?, blocking).is_err() {
-            return throw_io_exception("Configure blocking failed");
+            return throw_io_exception(Errno::last_raw(), "Configure blocking failed");
         }
         Ok(())
     }
@@ -81,11 +80,11 @@ pub(crate) mod unix {
         let mut ends = [0; 2];
         // SAFETY: the system writes two file descriptors.
         if unsafe { libc::pipe(ends.as_mut_ptr()) } < 0 {
-            throw_io_exception("Pipe failed")?;
+            throw_io_exception(Errno::last_raw(), "Pipe failed")?;
             return Ok(0);
         }
         if !blocking && ends.iter().any(|&end| set_blocking(end, false).is_err()) {
-            throw_io_exception("Configure blocking failed")?;
+            throw_io_exception(Errno::last_raw(), "Configure blocking failed")?;
             // SAFETY: the two ends that were made above, which nothing else has.
             unsafe {
                 libc::close(ends[0]);
@@ -115,7 +114,7 @@ pub(crate) mod unix {
             let count = unsafe { libc::read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
             let errno = Errno::last_raw();
             if count < 0 && errno != libc::EAGAIN && errno != libc::EWOULDBLOCK {
-                set_pending_io_exception(&message_of(errno).unwrap_or_else(|| "Drain".into()))?;
+                throw_io_exception(errno, "Drain")?;
                 return Ok(false);
             }
             any |= count > 0;
@@ -147,7 +146,7 @@ pub(crate) mod unix {
         };
         // SAFETY: the system writes one `rlimit`.
         if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } < 0 {
-            throw_io_exception("getrlimit failed")?;
+            throw_io_exception(Errno::last_raw(), "getrlimit failed")?;
             return Ok(0);
         }
         Ok(as_an_int(limit.rlim_max, libc::RLIM_INFINITY))
@@ -183,13 +182,6 @@ pub(crate) mod unix {
                 false => Err(()),
             }
         }
-    }
-
-    /// Throws an `IOException` with the message of the last error of the system, or with
-    /// `what` where the system has none.
-    fn throw_io_exception(what: &str) -> Result<()> {
-        let message = message_of(Errno::last_raw()).unwrap_or_else(|| what.to_string());
-        set_pending_io_exception(&message)
     }
 
     #[cfg(test)]

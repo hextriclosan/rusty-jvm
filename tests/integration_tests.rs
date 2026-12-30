@@ -4713,6 +4713,38 @@ fn should_connect_by_sockets() {
     );
 }
 
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
+fn should_wait_for_many_channels_with_a_selector() {
+    // What a selector tells of the two ends of a pipe: ready to write, ready to read, closed,
+    // and nothing after its key is cancelled. A selector that waits comes back when it is
+    // woken, when its thread is interrupted and when it is closed. A connect that a selector
+    // waits for, and a server that has five clients in one thread.
+    assert_success(
+        "samples.net.selectors.SelectorsExample",
+        "a pipe: 2 keys, ready 1, to write: true, to read: false\n\
+         nothing in 20 ms: 0\n\
+         written: 1 ready, the source: true\n\
+         read 3 bytes, then ready: 0\n\
+         the other end closed: 1 ready, read -1, keys: 1\n\
+         cancelled: valid false, keys: 0\n\
+         a cancelled key: CancelledKeyException\n\
+         woken before: 0\n\
+         woken by another thread: 0\n\
+         interrupted: 0 true\n\
+         ready: 0\n\
+         open: false\n\
+         a connect that a selector waits for: true\n\
+         connections: 5\n\
+         client 0: HELLO FROM CLIENT 0\n\
+         client 1: HELLO FROM CLIENT 1\n\
+         client 2: HELLO FROM CLIENT 2\n\
+         client 3: HELLO FROM CLIENT 3\n\
+         client 4: HELLO FROM CLIENT 4\n",
+    );
+}
+
 #[test]
 fn should_support_exceptions() {
     let expected_error_text = if cfg!(windows) {

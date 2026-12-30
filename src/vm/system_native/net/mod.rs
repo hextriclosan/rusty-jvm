@@ -6,11 +6,18 @@
 //! `java.net.Socket` and `ServerSocket`, which the JDK builds on the same natives
 //! (`sun.nio.ch.NioSocketImpl`).
 //!
+//! A `java.nio.channels.Selector` is made of `sun.nio.ch.KQueue` on macOS and of
+//! `sun.nio.ch.EPoll` and `sun.nio.ch.EventFD` on Linux.
+//!
 //! A socket is a file descriptor of the system, which the JDK keeps in the field `fd` of a
 //! `java.io.FileDescriptor`. The VM keeps nothing of a socket itself.
 
 #[cfg(unix)]
 pub(crate) mod dispatcher;
+#[cfg(target_os = "linux")]
+pub(crate) mod epoll;
+#[cfg(target_os = "macos")]
+pub(crate) mod kqueue;
 #[cfg(unix)]
 pub(crate) mod unix;
 
