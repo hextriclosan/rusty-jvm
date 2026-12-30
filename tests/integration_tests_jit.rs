@@ -108,8 +108,27 @@ fn of_method(line: &str) -> (&str, Result<Compiled, &str>) {
 /// test.
 #[cfg(feature = "jit")]
 fn compiled_of_the_class<'a>(logged: &'a [String], class: &str) -> Vec<(&'a str, Compiled)> {
-    of_methods(logged)
+    of_the_class(of_methods(logged).iter().map(String::as_str), class)
+}
+
+/// [`compiled_of_the_class`] for the methods that were compiled again, with what became of
+/// each then: the line of such a method starts with `again`.
+#[cfg(feature = "jit")]
+fn compiled_again_of_the_class<'a>(logged: &'a [String], class: &str) -> Vec<(&'a str, Compiled)> {
+    let again = of_methods(logged)
         .iter()
+        .filter_map(|line| line.strip_prefix("again "));
+    of_the_class(again, class)
+}
+
+/// The methods of `lines` that are of the class `class` or of a class inside it, with what
+/// became of each: a line starts with the name of its method.
+#[cfg(feature = "jit")]
+fn of_the_class<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    class: &str,
+) -> Vec<(&'a str, Compiled)> {
+    lines
         .filter_map(|line| {
             let line = line.strip_prefix(class)?;
             // not another class whose name starts as this one
@@ -1531,6 +1550,66 @@ fn should_return_from_compiled_code_by_the_handler_of_the_returns() {
             .find(|(method, _)| *method == "withFinally(I)I")
             .expect("withFinally is compiled");
         assert!(with_finally.by_the_handler >= 3);
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_compile_a_method_again_with_what_the_interpreter_found_since() {
+    // A method is compiled with what the interpreter has found of its constants by then, and
+    // again when its code has waited long for what was not found: 256 times for each byte of
+    // the method. The loops of the fixture get their code in three rounds of arithmetic, and
+    // only then get to their fields, their `new`, their casts and their calls, for some
+    // thousands of rounds: one loop calls, and the other only reads and writes fields, so
+    // that its frame leaves the first code by the count alone. A third
+    // method names a class that it never gets to. The three ways write what the reference
+    // JVM writes.
+    const CLASS: &str = "samples.jit.CompiledAgainExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "late: 21357345989",
+            "late once more: 45564",
+            "late fields: 1638368",
+            "the circle: 5 30616235",
+            "never: 12497500",
+            "the rounds: 4044, the total: 35729111275",
+        ],
+    );
+
+    for logged in [&before_it_ran, &after_it_ran] {
+        let first = compiled_of_the_class(logged, CLASS);
+        let again = compiled_again_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&first);
+        assert_in_machine_code_or_by_the_handler(&again);
+        for late in [
+            "late(I)J",
+            "lateFields(Lsamples/jit/CompiledAgainExample$Circle;I)J",
+        ] {
+            let of = |compiled: &[(&str, Compiled)]| -> Vec<Compiled> {
+                let of_the_method = compiled.iter().filter(|(method, _)| *method == late);
+                of_the_method.map(|(_, compiled)| *compiled).collect()
+            };
+            let (first, again) = (of(&first), of(&again));
+            // the method has its first code once, and is compiled again once at the least
+            assert_eq!(first.len(), 1, "{late}");
+            assert!(!again.is_empty(), "{late}");
+            // Each code has fewer instructions that go by the handler than the one before
+            // it, and as many instructions in all, cut into the same blocks.
+            let mut before = first[0];
+            for now in again {
+                assert!(now.by_the_handler < before.by_the_handler, "{late}");
+                let instructions = |made: Compiled| {
+                    made.in_machine_code + made.by_a_function + made.by_the_handler
+                };
+                assert_eq!(instructions(now), instructions(before), "{late}");
+                assert_eq!((now.blocks, now.ways_in), (before.blocks, before.ways_in));
+                before = now;
+            }
+        }
+        // the method that waits for a class it never gets to is left as it is
+        assert!(first.iter().any(|(method, _)| *method == "never(I)J"));
+        assert!(again.iter().all(|(method, _)| *method != "never(I)J"));
     }
 }
 

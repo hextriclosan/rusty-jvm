@@ -124,6 +124,49 @@ pub(crate) use runtime::run;
 /// the next time a frame of the method is at a way in. `-Xlog:jit` tells what became of the
 /// method, or why it is not compiled.
 fn compile(method: &FrameMethod) {
+    compile_now(method, false);
+}
+
+/// Looks again at `method`, whose code has waited long for what the interpreter had not
+/// found when the code was made, and compiles it again if the interpreter has found any of
+/// it since: code that is made now has fewer instructions that wait. The new code is the
+/// code of the method from here on, and `-Xlog:jit` tells what became of the method in a line
+/// that starts with `again`.
+///
+/// A method whose code is as good as code can be now is left as it is, and its waits are
+/// counted anew. One that was compiled again as often as a method is has its waits counted
+/// no more.
+fn compile_again(method: &FrameMethod) {
+    let of_method = method.jit();
+    let Some(has) = of_method.compiled() else {
+        return;
+    };
+    if !of_method.can_be_compiled_again() {
+        return;
+    }
+    if waiting_now(method, has) < has.waiting() {
+        compile_now(method, true);
+    } else {
+        of_method.count_the_waits_anew();
+    }
+}
+
+/// How many instructions of `method`, which has the code `has`, would wait for what the
+/// interpreter has not found, in code that is made now.
+#[cfg(feature = "jit")]
+fn waiting_now(method: &FrameMethod, has: &runtime::Compiled) -> usize {
+    translate::waiting_in(method.code(), has.blocks(), method.refs())
+}
+
+/// A build without the feature `jit` makes no code, and none again.
+#[cfg(not(feature = "jit"))]
+fn waiting_now(_: &FrameMethod, _: &runtime::Compiled) -> usize {
+    usize::MAX
+}
+
+/// [`compile`], for the first code of a method or, if `again` is set, for code that takes
+/// the place of what the method has.
+fn compile_now(method: &FrameMethod, again: bool) {
     let started = std::time::Instant::now();
     let compiled = blocks_of(method).and_then(|blocks| {
         let found = (blocks.blocks().len(), blocks.ways_in().len());
@@ -135,7 +178,7 @@ fn compile(method: &FrameMethod) {
     match compiled {
         Ok(((blocks, ways_in), (compiled, made))) => {
             method.jit().keep(compiled);
-            log::compiled(method, blocks, ways_in, made, started.elapsed());
+            log::compiled(method, again, (blocks, ways_in), made, started.elapsed());
         }
         Err(reason) => log::not_compiled(method, &reason),
     }
@@ -152,7 +195,7 @@ fn translated(
     refs: Option<&'static Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     let translated = translate::translate(generator()?, method.code(), &blocks, slots, refs)?;
-    let compiled = runtime::Compiled::new(translated.entry, blocks);
+    let compiled = runtime::Compiled::new(translated.entry, blocks, translated.waiting);
     Ok((compiled, translated.made))
 }
 

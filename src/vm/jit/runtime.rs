@@ -49,6 +49,9 @@ pub(super) const LEFT: i64 = -1;
 pub(crate) struct Compiled {
     pub(super) entry: Entry,
     blocks: Blocks,
+    /// How many instructions of the code go by the handler for want of what the interpreter
+    /// had not found when the code was made ([`step_that_waits`]).
+    waiting: usize,
 }
 
 impl Compiled {
@@ -60,8 +63,27 @@ impl Compiled {
     /// as a frame of the method has them, and to call nothing of the VM but [`step`], with
     /// what it was handed first. Nothing but what `translate` made of these blocks is to be
     /// given here: the door has the one call.
-    pub(super) fn new(entry: Entry, blocks: Blocks) -> Self {
-        Self { entry, blocks }
+    ///
+    /// `waiting` is how many instructions of the code go by the handler for want of what the
+    /// interpreter had not found when the code was made.
+    pub(super) fn new(entry: Entry, blocks: Blocks, waiting: usize) -> Self {
+        Self {
+            entry,
+            blocks,
+            waiting,
+        }
+    }
+
+    /// How many instructions of the code go by the handler for want of what the interpreter
+    /// had not found when the code was made.
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting
+    }
+
+    /// The blocks that the code was made by. Every code of a method is cut into the same
+    /// blocks, with the same numbers: they are told by the instructions of the method alone.
+    pub(super) fn blocks(&self) -> &Blocks {
+        &self.blocks
     }
 
     /// The number of the block that the loop enters the code at for a frame that is at `pc`
@@ -656,6 +678,47 @@ pub(super) extern "C" fn step(context: *mut c_void, pc: u64, depth: u64, next_pc
             .step_out_of_line(context.frames, context.last_value, context.span)
     }));
     context.gone_after(done, frames_before, next_pc)
+}
+
+/// [`step`] for an instruction that the code does by the handler only for want of what the
+/// interpreter had not found when the method was compiled: the field, the class or the method
+/// that the instruction names. The handler finds it now, or has found it at a step before.
+///
+/// The step is counted for the method of the code, which is compiled again when its code
+/// has done many such steps (`policy::count_a_wait`): the code that is made then has what
+/// was found since, and does the instruction with no handler. The code that calls is not
+/// changed by it. At the step that the count tells of, the code leaves: the loop enters the
+/// newest code of the method where the frame is at a way in next.
+pub(super) extern "C" fn step_that_waits(
+    context: *mut c_void,
+    pc: u64,
+    depth: u64,
+    next_pc: u64,
+) -> i64 {
+    // the method of the code: that of the frame on top before the step, which can pop it
+    let method = {
+        // SAFETY: as in `step`.
+        let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+        context.frames.last().map(StackFrame::method)
+    };
+    let gone = step(context, pc, depth, next_pc);
+    // SAFETY: as in `step`, which is done with the context.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    let (Some(method), None, None) = (method, &context.failed, &context.panicked) else {
+        return gone;
+    };
+    // a panic of the compiler is kept as one of a step is: the code has nothing that tells
+    // how to unwind it
+    let leaves =
+        std::panic::catch_unwind(AssertUnwindSafe(|| super::policy::count_a_wait(method)));
+    match leaves {
+        Ok(false) => gone,
+        Ok(true) => LEFT,
+        Err(panic) => {
+            context.panicked = Some(panic);
+            LEFT
+        }
+    }
 }
 
 /// A return for compiled code: of the instruction `opcode` at `pc`, one of the six returns,
