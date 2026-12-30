@@ -158,11 +158,9 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
 /// The VM has the classes of the primitive types by their letters, `I` for `int`: no class is
 /// found by such a name, as none is by `int`.
 fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Result<Option<i32>> {
-    if PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name) {
-        return Ok(None);
-    }
+    let primitive = PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name);
     if loader_ref == 0 {
-        return Ok(clazz_ref(internal_name).ok());
+        return Ok(clazz_ref(internal_name).ok().filter(|_| !primitive));
     }
     let returned = Executor::invoke_virtual_method(
         "loadClass:(Ljava/lang/String;)Ljava/lang/Class;",
