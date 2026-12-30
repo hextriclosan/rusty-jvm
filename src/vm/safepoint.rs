@@ -46,7 +46,16 @@
 //! [`stop_the_world`] asks every mutator to stop and returns once none is running, with the roots
 //! they all put on file. The world starts again when what it returned is dropped. One stop happens
 //! at a time; a thread that asks for a second one is safe while it waits for its turn, like any
-//! other thread that waits.
+//! other thread that waits. The stops take their turns in the order in which they were asked
+//! for: a thread that stops the world again and again does not go before one that waits.
+//!
+//! A thread that wants to run again while the world is stopped is *held back* until it starts.
+//! The next stop waits for every such thread to have gone on: a thread that stops the world
+//! again and again, as one that collects in a loop does, would otherwise be back before a thread
+//! that it held back has woken up, each time, and that thread would never run. A thread that
+//! is held back needs nothing but the lock of the world to go on, so the wait for it is short.
+//! One that came back with a lock ([`wait`], [`lock`]) gives the lock up while it is held back,
+//! and takes it again when it runs.
 //!
 //! # What VM code has to do
 //!
@@ -189,6 +198,10 @@ struct Mutator {
     /// The other references the thread held when it became safe; `None` says that it is
     /// running.
     roots: Option<Vec<i32>>,
+    /// Whether the thread waits for the world to start, to run again: it found the world
+    /// stopped when what made it safe was over. The next stop of the world waits for it to
+    /// have gone on.
+    held_back: bool,
 }
 
 /// Every thread that runs Java, and whether they may.
@@ -199,6 +212,10 @@ struct World {
     /// Whether the world is stopped or about to be: no thread may start to run Java, or go back
     /// to it.
     stopped: bool,
+    /// The turn that the next thread gets that asks to stop the world, and the turn that is
+    /// served: the stops happen in the order in which they were asked for.
+    next_turn: u64,
+    turn: u64,
 }
 
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(Mutex::default);
@@ -233,6 +250,7 @@ pub(crate) fn announce(thread_ref: i32) -> u64 {
             safepoint: None,
             locals: None,
             roots: Some(Vec::new()),
+            held_back: false,
         },
     );
     id
@@ -327,22 +345,19 @@ impl Safe {
         }
     }
 
-    /// Ends the stretch with the lock behind `guard` held. The lock is given up for as long as the
-    /// thread has to wait for the world to start: whoever stopped the world may need it, and a
-    /// thread that kept it would be holding it without being back.
+    /// Ends the stretch with the lock behind `guard` held: the lock of a condition, which its
+    /// holders keep for a moment and never across a stop of the world, so that a thread that
+    /// runs takes it with a plain `lock()`.
+    ///
+    /// The lock is given up for as long as the thread is held back: whoever stopped the world
+    /// may need it, and a thread that kept it would be holding it without being back. When
+    /// the world starts, the thread runs, and takes the lock again as any thread that runs.
     fn leave_holding<T>(mut self, guard: &mut MutexGuard<'_, T>) {
         if let Some(id) = self.id.take() {
-            while try_leave(id).is_none() {
-                MutexGuard::unlocked(guard, wait_for_the_world);
-            }
-        }
-    }
-
-    /// [`leave_holding`](Safe::leave_holding) for a reentrant lock, taken once.
-    fn leave_holding_reentrant<T>(mut self, guard: &mut ReentrantMutexGuard<'_, T>) {
-        if let Some(id) = self.id.take() {
-            while try_leave(id).is_none() {
-                ReentrantMutexGuard::unlocked(guard, wait_for_the_world);
+            if try_leave(id).is_none() {
+                MutexGuard::unlocked(guard, || {
+                    leave(id);
+                });
             }
         }
     }
@@ -365,12 +380,7 @@ fn make_safe(id: u64) {
 fn make_safe_with(id: u64, of_frames: Vec<i32>) {
     FRAME_ROOTS.set(of_frames.len());
     let roots = JavaThread::roots(of_frames);
-    WORLD
-        .lock()
-        .mutators
-        .get_mut(&id)
-        .expect("an attached thread is known to the world")
-        .roots = Some(roots);
+    mutator_of(&mut WORLD.lock(), id).roots = Some(roots);
     IS_SAFE.set(true);
     WORLD_CHANGED.notify_all();
 }
@@ -382,33 +392,43 @@ fn try_leave(id: u64) -> Option<Vec<i32>> {
     if world.stopped {
         return None;
     }
-    let roots = world
-        .mutators
-        .get_mut(&id)
-        .expect("an attached thread is known to the world")
-        .roots
-        .take();
-    IS_SAFE.set(false);
-    Some(roots.unwrap_or_default())
+    Some(run_again(&mut world, id))
 }
 
 /// Makes the thread `id` running, once the world is not stopped. Returns the roots the thread
 /// had on file.
+///
+/// A thread that finds the world stopped is held back, and the world knows it as such until it
+/// runs: it goes on as soon as the world starts, under the lock it woke up with, and no stop
+/// gets in before it ([`stop_the_world`]).
 fn leave(id: u64) -> Vec<i32> {
-    loop {
-        match try_leave(id) {
-            Some(roots) => return roots,
-            None => wait_for_the_world(),
+    let mut world = WORLD.lock();
+    if world.stopped {
+        mutator_of(&mut world, id).held_back = true;
+        while world.stopped {
+            WORLD_CHANGED.wait(&mut world);
         }
+        mutator_of(&mut world, id).held_back = false;
+        // for whoever waits to stop the world next
+        WORLD_CHANGED.notify_all();
     }
+    run_again(&mut world, id)
 }
 
-/// Waits until the world is not stopped. It may be again by the time this returns.
-fn wait_for_the_world() {
-    let mut world = WORLD.lock();
-    while world.stopped {
-        WORLD_CHANGED.wait(&mut world);
-    }
+/// The thread `id` as `world` knows it.
+fn mutator_of(world: &mut World, id: u64) -> &mut Mutator {
+    world
+        .mutators
+        .get_mut(&id)
+        .expect("an attached thread is known to the world")
+}
+
+/// Makes the current thread, `id`, running in `world`, which is not stopped. Returns the roots
+/// the thread had on file.
+fn run_again(world: &mut World, id: u64) -> Vec<i32> {
+    let roots = mutator_of(world, id).roots.take();
+    IS_SAFE.set(false);
+    roots.unwrap_or_default()
 }
 
 /// Runs `work`, which may block for as long as it likes, with the current thread safe.
@@ -483,13 +503,18 @@ impl Drop for InVm {
 
 /// `cv.wait(guard)`, with the current thread safe for as long as it waits. As with any wait on a
 /// condition variable, what was waited for may not hold when this returns.
+///
+/// The lock of `guard` is one that no thread keeps across a stop of the world, across Java or
+/// while it is safe: a thread that comes back from the wait while the world is stopped gives
+/// the lock up, and takes it again with a plain `lock()` when it runs.
 pub(crate) fn wait<T>(cv: &Condvar, guard: &mut MutexGuard<'_, T>) {
     let safe = Safe::enter();
     cv.wait(guard);
     safe.leave_holding(guard);
 }
 
-/// `cv.wait_for(guard, timeout)`, with the current thread safe for as long as it waits.
+/// `cv.wait_for(guard, timeout)`, with the current thread safe for as long as it waits. The lock
+/// of `guard` is as that of [`wait`].
 pub(crate) fn wait_for<T>(
     cv: &Condvar,
     guard: &mut MutexGuard<'_, T>,
@@ -503,27 +528,54 @@ pub(crate) fn wait_for<T>(
 
 /// `mutex.lock()` for a lock whose holder may be stopped while holding it, or may hold it for
 /// long: the current thread is safe for as long as it waits for the lock.
+///
+/// A thread that gets the lock while the world is stopped gives it up again: whoever stopped
+/// the world may need it. It is held back until the world starts, runs, and takes the lock if
+/// it is free then. If another thread has it by then, the thread waits for it anew, safe: it
+/// never waits for the lock while it runs.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     if let Some(guard) = mutex.try_lock() {
         return guard;
     }
-    let safe = Safe::enter();
-    let mut guard = mutex.lock();
-    safe.leave_holding(&mut guard);
-    guard
+    // a thread the world does not know, or one that is safe already, only waits
+    let Some(id) = MUTATOR.get().filter(|_| !IS_SAFE.get()) else {
+        return mutex.lock();
+    };
+    loop {
+        make_safe(id);
+        let guard = mutex.lock();
+        if try_leave(id).is_some() {
+            return guard;
+        }
+        drop(guard);
+        leave(id);
+        if let Some(guard) = mutex.try_lock() {
+            return guard;
+        }
+    }
 }
 
 /// [`lock`] for a reentrant lock.
 pub(crate) fn lock_reentrant<T>(mutex: &ReentrantMutex<T>) -> ReentrantMutexGuard<'_, T> {
-    // taken at once by the thread that holds it already, which is what makes the lock taken
-    // below taken only once, and so given up in full while waiting for the world
+    // taken at once by the thread that holds it already
     if let Some(guard) = mutex.try_lock() {
         return guard;
     }
-    let safe = Safe::enter();
-    let mut guard = mutex.lock();
-    safe.leave_holding_reentrant(&mut guard);
-    guard
+    let Some(id) = MUTATOR.get().filter(|_| !IS_SAFE.get()) else {
+        return mutex.lock();
+    };
+    loop {
+        make_safe(id);
+        let guard = mutex.lock();
+        if try_leave(id).is_some() {
+            return guard;
+        }
+        drop(guard);
+        leave(id);
+        if let Some(guard) = mutex.try_lock() {
+            return guard;
+        }
+    }
 }
 
 /// The world, stopped: every thread that runs Java is safe, and stays safe until this is dropped.
@@ -546,6 +598,7 @@ impl Drop for StoppedWorld {
     fn drop(&mut self) {
         let mut world = WORLD.lock();
         world.stopped = false;
+        world.turn += 1;
         for safepoint in world.mutators.values().filter_map(|m| m.safepoint.as_ref()) {
             safepoint.withdraw(STOP);
         }
@@ -563,7 +616,15 @@ pub(crate) fn stop_the_world() -> StoppedWorld {
     // that one waits for every thread to be safe, this one included.
     let safe = Safe::enter();
     let mut world = WORLD.lock();
-    while world.stopped {
+    // One stop at a time, each in its turn, and none before the threads that the last one held
+    // back have gone on. They need nothing but the lock of the world for that, so the wait
+    // for them is a short one.
+    let turn = world.next_turn;
+    world.next_turn += 1;
+    while world.stopped
+        || world.turn != turn
+        || world.mutators.values().any(|mutator| mutator.held_back)
+    {
         WORLD_CHANGED.wait(&mut world);
     }
     world.stopped = true;
@@ -873,6 +934,50 @@ mod tests {
     }
 
     #[test]
+    fn should_stop_the_world_in_the_order_in_which_it_was_asked_for() {
+        let _one = ONE_AT_A_TIME.lock();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (stopped, is_stopped) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let worker = {
+            let order = Arc::clone(&order);
+            mutator(move || {
+                let world = stop_the_world();
+                stopped.send(()).unwrap();
+                released.recv().unwrap();
+                // the world starts, and the thread asks for the next stop at once, before
+                // the one that waits has woken up
+                drop(world);
+                let _world = stop_the_world();
+                order.lock().push("the thread that stops again and again");
+            })
+        };
+        is_stopped.recv().unwrap();
+        let asked_before = WORLD.lock().next_turn;
+        let releaser = thread::spawn(move || {
+            // once this thread has asked for its stop, and waits for the one under way
+            while WORLD.lock().next_turn == asked_before {
+                thread::yield_now();
+            }
+            release.send(()).unwrap();
+        });
+
+        // it asked first, and goes first
+        let world = stop_the_world();
+        order.lock().push("the thread that waited");
+        drop(world);
+        worker.join().unwrap();
+        releaser.join().unwrap();
+        assert_eq!(
+            *order.lock(),
+            [
+                "the thread that waited",
+                "the thread that stops again and again"
+            ]
+        );
+    }
+
+    #[test]
     fn should_give_up_a_lock_while_waiting_for_the_world() {
         let _one = ONE_AT_A_TIME.lock();
         let shared = Arc::new((Mutex::new(false), Condvar::new()));
@@ -899,6 +1004,133 @@ mod tests {
         let taken = mutex.try_lock_for(Duration::from_secs(5));
         assert!(taken.is_some_and(|ready| *ready));
         drop(world);
+        worker.join().unwrap();
+    }
+
+    /// Whether the world holds back the thread `id`: it waits for the world to start, to run.
+    fn is_held_back(id: u64) -> bool {
+        WORLD
+            .lock()
+            .mutators
+            .get(&id)
+            .is_some_and(|mutator| mutator.held_back)
+    }
+
+    #[test]
+    fn should_let_a_thread_that_it_held_back_run_before_the_world_stops_again() {
+        let _one = ONE_AT_A_TIME.lock();
+        let rounds = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let (known_as, is_known_as) = mpsc::channel();
+        let worker = {
+            let (rounds, done) = (Arc::clone(&rounds), Arc::clone(&done));
+            mutator(move || {
+                known_as.send(MUTATOR.get().unwrap()).unwrap();
+                // safe and running in turn, as a thread that sleeps a little or calls the VM
+                // from native code again and again
+                while !done.load(Ordering::SeqCst) {
+                    drop(Safe::enter());
+                    rounds.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        let worker_id = is_known_as.recv().unwrap();
+
+        let mut world = stop_the_world();
+        for _ in 0..200 {
+            // the thread got to the end of a safe stretch, and waits for the world to start
+            while !is_held_back(worker_id) {
+                thread::yield_now();
+            }
+            let before = rounds.load(Ordering::SeqCst);
+            // The world starts and is stopped again at once, before the thread has woken up.
+            // The new stop waits for the thread to have gone on: it did a round at the least.
+            drop(world);
+            world = stop_the_world();
+            assert!(rounds.load(Ordering::SeqCst) > before);
+        }
+        done.store(true, Ordering::SeqCst);
+        drop(world);
+        worker.join().unwrap();
+        assert!(!is_held_back(worker_id));
+    }
+
+    #[test]
+    fn should_let_a_thread_that_waited_on_a_condition_run_before_the_world_stops_again() {
+        let _one = ONE_AT_A_TIME.lock();
+        let rounds = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let (known_as, is_known_as) = mpsc::channel();
+        let worker = {
+            let (rounds, done) = (Arc::clone(&rounds), Arc::clone(&done));
+            mutator(move || {
+                known_as.send(MUTATOR.get().unwrap()).unwrap();
+                // a wait of a millisecond with a lock of its own, again and again, as a thread
+                // that sleeps a little has
+                let (mutex, cv) = (Mutex::new(()), Condvar::new());
+                let mut guard = mutex.lock();
+                while !done.load(Ordering::SeqCst) {
+                    wait_for(&cv, &mut guard, Duration::from_millis(1));
+                    rounds.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        let worker_id = is_known_as.recv().unwrap();
+
+        let mut world = stop_the_world();
+        for _ in 0..100 {
+            // its wait is over with the world stopped: it gave its lock up, and is held back
+            while !is_held_back(worker_id) {
+                thread::yield_now();
+            }
+            let before = rounds.load(Ordering::SeqCst);
+            // the world starts and is stopped again at once: the thread went on meanwhile,
+            // with its lock taken again
+            drop(world);
+            world = stop_the_world();
+            assert!(rounds.load(Ordering::SeqCst) > before);
+        }
+        done.store(true, Ordering::SeqCst);
+        drop(world);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn should_wait_for_a_lock_anew_when_another_thread_took_it_while_the_world_was_stopped() {
+        let _one = ONE_AT_A_TIME.lock();
+        let mutex = Arc::new(Mutex::new(()));
+        let held = mutex.lock();
+        let (known_as, is_known_as) = mpsc::channel();
+        let (taken, was_taken) = mpsc::channel();
+        let worker = {
+            let mutex = Arc::clone(&mutex);
+            mutator(move || {
+                known_as.send(MUTATOR.get().unwrap()).unwrap();
+                let _guard = lock(&mutex);
+                assert!(!is_safe());
+                taken.send(()).unwrap();
+            })
+        };
+        let worker_id = is_known_as.recv().unwrap();
+
+        // The thread gets the lock while the world is stopped. It gives the lock up, as
+        // whoever stopped the world may need it, and is held back.
+        let world = stop_the_world();
+        drop(held);
+        while !is_held_back(worker_id) {
+            thread::yield_now();
+        }
+        let held = mutex
+            .try_lock_for(Duration::from_secs(5))
+            .expect("the lock is given up while the thread is held back");
+        // The world starts, and the thread runs: the lock is not free, and it waits for it
+        // safe again. So the one that holds the lock can stop the world once more, and the
+        // thread has the lock only when it is given up.
+        drop(world);
+        drop(stop_the_world());
+        assert!(was_taken.try_recv().is_err());
+        drop(held);
+        was_taken.recv().unwrap();
         worker.join().unwrap();
     }
 
