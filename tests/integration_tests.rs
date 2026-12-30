@@ -7082,6 +7082,29 @@ fn should_use_proper_interface_static_field() {
 }
 
 #[test]
+fn should_find_the_static_field_of_an_interface_that_a_class_implements() {
+    // A read of a static field names the class that the source names, and the field is one of
+    // an interface of that class: of the interface that it implements, of the interface above
+    // that one, of its second interface, and of an interface of the class above it. A field of
+    // the class above is found past an interface that has none. The read initializes the
+    // interface that declares the field, and not the class that the read names.
+    assert_success(
+        "samples.staticfield.implementedinterface.StaticFieldOfImplementedInterfaceExample",
+        "of its interface: 0\n\
+         of the interface above its interface: cm\n\
+         of its second interface: 4\n\
+         of the interface of the class above: 6\n\
+         of the interface above that: cm\n\
+         of the class above, past an interface: 1\n\
+         by its plain name: 0 and cm\n\
+         one field: true true\n\
+         reads the field of Loud by Quiet:\n  Loud is initialized\n\
+         hello\n\
+         makes a Quiet:\n  Quiet is initialized\n",
+    );
+}
+
+#[test]
 fn should_throw_no_such_field_and_method_error_from_jni() {
     let lib_dir_path = format!("-Djava.library.path={}", env!("JNI_TEST_LIB_PATH"));
     utils::assert_with_all_args(
