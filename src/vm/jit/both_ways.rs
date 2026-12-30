@@ -1273,3 +1273,60 @@ fn should_leave_a_call_on_an_object_by_a_constant_that_does_not_fit_to_the_handl
     let code = [ALOAD_0, INVOKEINTERFACE, 0, 6, 1, 0, IRETURN];
     assert_eq!(made_of(8, &code), (1, 1));
 }
+
+#[test]
+fn should_return_a_value_of_each_type_to_the_code_that_called_and_to_the_loop() {
+    let class = Calls::new();
+    let object = thrown();
+    // Of each type: the descriptor of a method that gives back its argument, its code, the
+    // call of it with the same argument, and what sets the argument up.
+    type SetUp = fn(&mut StackFrame, i32);
+    let int: SetUp = |frame, _| frame.set_local(0, -7);
+    let long: SetUp = |frame, _| frame.set_local(0, -5_000_000_000i64);
+    let float: SetUp = |frame, _| frame.set_local(0, 1.5f32);
+    let double: SetUp = |frame, _| frame.set_local(0, -2.25f64);
+    let reference: SetUp = |frame, object| frame.set_local(0, Slot::Ref(object));
+    let types: [(&str, [u8; 2], u8, SetUp); 5] = [
+        ("(I)I", [ILOAD_0, IRETURN], IRETURN, int),
+        ("(J)J", [LLOAD_0, LRETURN], LRETURN, long),
+        ("(F)F", [FLOAD_0, FRETURN], FRETURN, float),
+        ("(D)D", [DLOAD_0, DRETURN], DRETURN, double),
+        (
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            [ALOAD_0, ARETURN],
+            ARETURN,
+            reference,
+        ),
+    ];
+    for (number, (descriptor, code, returns, set_up)) in types.into_iter().enumerate() {
+        let index = number as u8 * 2 + 1;
+        let gives_back = class.method(index, descriptor, &code, Vec::new(), Called::Static);
+        //  0 xload_0, 1 invokestatic, 4 xreturn
+        let code = [code[0], INVOKESTATIC, 0, index, returns];
+        let caller = class.method(index + 1, descriptor, &code, Vec::new(), Called::Static);
+        class.compile(gives_back);
+        class.compile(caller);
+
+        // To the loop: the method is the first frame of the run, and what it returns is
+        // what the run ends with.
+        let (to_the_loop, entered, called) =
+            run_the_calls(gives_back, |frame| set_up(frame, object));
+        assert_eq!((entered, called), (1, 0), "{descriptor}");
+        // To the code that called: the value is on the operand stack of the caller, which
+        // goes on with it, and returns it in turn.
+        let (to_the_code, entered, called) = run_the_calls(caller, |frame| set_up(frame, object));
+        assert_eq!((entered, called), (1, 1), "{descriptor}");
+        assert_eq!(to_the_code, to_the_loop, "{descriptor}");
+        assert!(to_the_code.is_ok_and(|value| !value.is_empty()));
+    }
+
+    // and a method that returns nothing
+    let nothing = class.method(11, "()V", &[RETURN], Vec::new(), Called::Static);
+    //  0 invokestatic #11, 3 bipush 9, ireturn
+    let code = [INVOKESTATIC, 0, 11, BIPUSH, 9, IRETURN];
+    let caller = class.method(12, "()I", &code, Vec::new(), Called::Static);
+    class.compile(nothing);
+    class.compile(caller);
+    assert_eq!(run_the_calls(nothing, |_| {}), (Ok(vec![]), 0, 0));
+    assert_eq!(run_the_calls(caller, |_| {}), (Ok(vec![9]), 1, 1));
+}

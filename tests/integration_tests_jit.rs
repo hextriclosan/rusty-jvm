@@ -1495,6 +1495,42 @@ fn should_call_the_code_of_the_method_of_an_object_from_the_code_that_calls_it()
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_return_from_compiled_code_by_the_handler_of_the_returns() {
+    // A return of compiled code calls a function of the VM that has the handler of the
+    // returns pop the frame. The fixture returns a value of every type, to code that called
+    // and to the interpreter, from the middle of a loop, from a `try` with a `finally`, out
+    // of a constructor, and out of `synchronized` methods, whose monitor another thread
+    // then takes. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.ReturnsFromCompiledCodeExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "the sum: 385705080923",
+            "of float and double: 45.5",
+            "the text: s11s22null3s40s51null2s73s80null1s102s113null0",
+            "finally ran 12 times, and the counter is at 20",
+            "after two threads the counter is at 221",
+        ],
+    );
+
+    // The log counts a return with the instructions that go by the handler: each method
+    // has one at the least, and the method with a return in each arm of its `try` three.
+    for logged in [&before_it_ran, &after_it_ran] {
+        let compiled = compiled_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&compiled);
+        for (method, made) in &compiled {
+            assert!(made.by_the_handler >= 1, "{method}");
+        }
+        let (_, with_finally) = compiled
+            .iter()
+            .find(|(method, _)| *method == "withFinally(I)I")
+            .expect("withFinally is compiled");
+        assert!(with_finally.by_the_handler >= 3);
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
