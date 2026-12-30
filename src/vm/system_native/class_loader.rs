@@ -7,6 +7,7 @@ use crate::vm::helper::{clazz_ref, vec_to_i64};
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tracing::trace;
@@ -211,22 +212,26 @@ pub(crate) fn find_bootstrap_class(name_ref: i32) -> Result<i32> {
         CLASSES.insert_klass(klass?, None)?;
     }
 
-    if !CLASSES.is_loaded(internal_name) {
-        return Ok(0);
-    }
-
-    clazz_ref(internal_name)
+    loaded_class(internal_name)
 }
 
 /// `java/lang/ClassLoader:findLoadedClass0:(Ljava/lang/String;)Ljava/lang/Class;`
 pub(crate) fn find_loaded_class0(_this: i32, name_ref: i32) -> Result<i32> {
     let name = get_utf8_string_by_ref(name_ref)?;
     let internal_name = &name.replace('.', "/");
-    if CLASSES.is_loaded(internal_name) {
-        clazz_ref(internal_name)
-    } else {
-        Ok(0)
+    loaded_class(internal_name)
+}
+
+/// The mirror of the class `internal_name` if the VM has loaded it, or null.
+///
+/// The VM has the classes of the primitive types by their letters, `I` for `int`, but no loader
+/// has a class of such a name.
+fn loaded_class(internal_name: &str) -> Result<i32> {
+    let primitive = PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name);
+    if primitive || !CLASSES.is_loaded(internal_name) {
+        return Ok(0);
     }
+    clazz_ref(internal_name)
 }
 
 fn increment_counter() -> u32 {
