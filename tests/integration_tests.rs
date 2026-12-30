@@ -2433,6 +2433,26 @@ WARNING: Restricted methods will be blocked in a future release unless native ac
 }
 
 #[test]
+fn should_make_a_method_handle_constant_of_every_kind() {
+    // Hand-made bytecode (see `utils/classfile_generators`): method handle constants of the
+    // kinds that the javac of today never puts in a class file, each loaded by `ldc` and
+    // called: `putStatic` and `getStatic`, `putField` and `getField`, and `invokeSpecial` of a
+    // private method. The last one is the method of a lambda as well, which is how a javac
+    // before Java 9 made `this::add`. Then: a constant is one handle however often it is
+    // loaded, and the types of two of the handles. Output matches the reference JVM verbatim.
+    assert_success(
+        "samples.methodhandles.constants.MethodHandleConstantsGeneratedExample",
+        "9\n\
+         11\n\
+         42\n\
+         111\n\
+         true\n\
+         (MethodHandleConstantsGeneratedExample)int\n\
+         (MethodHandleConstantsGeneratedExample,int)int\n",
+    );
+}
+
+#[test]
 fn should_make_handles_of_a_reflected_field() {
     // `Lookup.unreflectGetter`, `unreflectSetter` and `unreflectVarHandle`: a method handle or a
     // var handle that is made of a `java.lang.reflect.Field`. A getter and a setter of a field
