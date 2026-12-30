@@ -427,8 +427,10 @@ pub(crate) fn is_assignable_from(
 }
 
 /// `java.lang.Class.isHidden()Z`
-pub(crate) fn is_hidden(_class_ref: i32) -> Result<bool> {
-    Ok(false) // we are treating all classes as non-hidden since we don't have a way to mark them as hidden (yet)
+///
+/// A class of arrays of a hidden class is not hidden itself.
+pub(crate) fn is_hidden(class_ref: i32) -> Result<bool> {
+    Ok(klass(class_ref)?.is_hidden())
 }
 
 /// `java.lang.Class.isInstance(Ljava/lang/Object;)Z`

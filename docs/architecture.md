@@ -1173,9 +1173,17 @@ So the body of a lambda is right below the method that called the lambda:
  at samples.Main.main(Main.java:8)
 ```
 
-`ClassLoader.defineClass0` marks a class as hidden when the JDK asks for a hidden one
-(`JavaClass::is_hidden`). It also gives each class it defines the module of the class that it
-is defined for, as the two are in one package. Whether a method is left out is found the
+`ClassLoader.defineClass0` defines a class for another one (`Lookup.defineClass`,
+`defineHiddenClass`) and gives it the module of that class, as the two are in one package. The
+JDK says whether the class is a hidden one:
+
+| | A hidden class | A class that is not hidden |
+|---|---|---|
+| its name | the name of the class file and a number that no other class has, `samples.Main/0x…` | the name of the class file; a second class of that name is a `LinkageError` |
+| `Class.isHidden` | true (`JavaClass::is_hidden`); it is false for an array of the class | false |
+| its data, `MethodHandles.classData` | the object that the JDK gives, in the field `classData` of the mirror from before the class is initialized | none |
+
+The class is initialized there if the JDK asks for it. Whether a method is left out is found the
 first time a stack trace comes by a frame of it, and is kept with what the frames have of
 the method (`FrameMethod::is_out_of_stack_traces`).
 
@@ -1243,7 +1251,6 @@ sequenceDiagram
 
 ## 9. What is not there yet
 
-- **`Class.isHidden()` is false for a hidden class.**
 - **A stack walk has no locals and no operands of a frame** (`LiveStackFrame`, which only
   the JDK itself can ask for), and no frames of a continuation: every thread has a stack
   of its own.
