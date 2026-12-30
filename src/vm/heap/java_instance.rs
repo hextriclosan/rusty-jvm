@@ -75,6 +75,13 @@ fn block_of(head: alloc::Layout, words: usize) -> alloc::Layout {
 const MIRRORED_SHIFT: u32 = 32;
 
 impl JavaInstance {
+    /// Where the words of an instance are, from where its block starts: behind the reference
+    /// to what describes it. For the code of the just-in-time compiler, which reads and
+    /// writes a word where it is.
+    pub(crate) const WORDS_AT: usize = HEAD_OF_INSTANCE
+        .size()
+        .next_multiple_of(align_of::<AtomicU64>());
+
     /// A new instance of the class `layout` is of, every field of it zero, null or false.
     pub(crate) fn new(layout: &'static Layout) -> Box<Self> {
         let words = layout.words();
@@ -1224,6 +1231,10 @@ pub(crate) enum ObjectKind {
     Array = 2,
 }
 
+/// The kind of an instance, as the byte that a layout begins with: for the code of the
+/// just-in-time compiler.
+pub(crate) const KIND_OF_AN_INSTANCE: u8 = ObjectKind::Instance as u8;
+
 impl ObjectKind {
     /// What the object at `object` is.
     ///
@@ -1423,6 +1434,37 @@ mod tests {
         assert_eq!(instance.klass_id(), 7);
         assert_eq!(instance.mirrored_klass_id(), None);
         assert_eq!(HeapValue::Object(&instance).size(), 40);
+    }
+
+    #[test]
+    fn should_have_its_words_and_what_describes_it_where_generated_code_reads_them() {
+        let of_a_point = layout(990_400, 24, &[("Point", &[("x", "I"), ("y", "J")])]);
+        let instance = JavaInstance::new(of_a_point);
+        let y = of_a_point.field("Point", "y").unwrap();
+        instance.store(y.word, 0x1234_5678_9abc_def0).unwrap();
+        let block = std::ptr::from_ref(&*instance).cast::<u8>();
+        // SAFETY: the block of the instance, which is there to the end of the test: what
+        // describes it first, a pointer, and then its words; and the layout, which has its
+        // kind and the number of its words where it says.
+        unsafe {
+            let word = block.add(JavaInstance::WORDS_AT + 8 * y.word);
+            assert_eq!(word.cast::<u64>().read(), 0x1234_5678_9abc_def0);
+
+            let described_by = block.cast::<*const u8>().read();
+            assert_eq!(described_by, std::ptr::from_ref(of_a_point).cast());
+            let kind = described_by.add(Layout::KIND_AT).read();
+            assert_eq!(kind, KIND_OF_AN_INSTANCE);
+            let words = described_by.add(Layout::WORDS_AT).cast::<usize>().read();
+            assert_eq!(words, of_a_point.words());
+            assert_eq!(words, 3);
+        }
+        // an array says another kind in the same place
+        let array = Array::new_with_values("[I", &[1, 2]);
+        let block = std::ptr::from_ref(&*array).cast::<*const u8>();
+        // SAFETY: an array begins with a pointer to what describes it, as an instance does,
+        // and that begins with its kind.
+        let kind = unsafe { block.read().add(Layout::KIND_AT).read() };
+        assert_ne!(kind, KIND_OF_AN_INSTANCE);
     }
 
     #[test]

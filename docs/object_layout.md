@@ -47,7 +47,8 @@ the table. Nothing is hashed and nothing is locked on the way from a reference t
 ```
 
 - **The slots are in chunks of a million**, which are made as the references get to them and
-  then stay where they are for good: a slot never moves, and neither does an object.
+  then stay where they are for good: a slot never moves, and neither does an object. The
+  place of a chunk is one pointer, to its first slot, and null until the chunk is made.
 - **A chunk is zeroed memory**, of which the system gives the pages as slots in them are
   filled. The table takes eight bytes for every reference that was ever given out, and
   nothing for the two billion there could be.
@@ -56,7 +57,7 @@ the table. Nothing is hashed and nothing is locked on the way from a reference t
 
 | | Who, and when | How |
 |---|---|---|
-| finding an object | any thread, at any time | two loads: the chunk, then the slot |
+| finding an object | any thread, at any time | two loads: the chunk, then the slot. The code of the just-in-time compiler makes the same two by itself for a field ([jit.md](jit.md) §4.6). |
 | putting one in | any thread, at any time | a number that is spare, or a new one; then one store |
 | taking the dead off | the collector, with the world stopped | each slot the marks do not vouch for is emptied, and its object freed |
 

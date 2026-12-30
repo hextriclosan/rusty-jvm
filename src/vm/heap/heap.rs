@@ -6,13 +6,13 @@ use crate::vm::heap::java_instance::HeapValue::{Arr, Object};
 use crate::vm::heap::java_instance::{
     Array, ArrayType, Block, ClassKey, Element, HeapValue, JavaInstance,
 };
-use crate::vm::heap::table::Table;
+use crate::vm::heap::table::{Table, BITS_OF_A_SLOT_IN_ITS_CHUNK};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
 use dashmap::DashMap;
 use serde::Serialize;
 use std::fs::File;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,6 +90,16 @@ impl Heap {
     /// heap is not overfull. Compiled code reads it there at a branch backward.
     pub(crate) fn overfull_flag(&self) -> *const u8 {
         self.overfull.as_ptr().cast()
+    }
+
+    /// Where the chunks of the table of the objects are, and how many bits of a reference
+    /// number its slot in its chunk: for the code of the just-in-time compiler, which goes
+    /// from a reference to its object as the heap does (`Table::chunks_for_compiled_code`).
+    pub(crate) fn chunks_for_compiled_code(&self) -> (*const AtomicPtr<()>, u32) {
+        (
+            self.objects.chunks_for_compiled_code(),
+            BITS_OF_A_SLOT_IN_ITS_CHUNK,
+        )
     }
 
     /// Whether an allocation has taken the heap past its capacity since it was last collected.

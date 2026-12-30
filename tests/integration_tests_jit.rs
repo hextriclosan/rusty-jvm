@@ -919,13 +919,14 @@ fn should_hand_over_between_the_interpreter_and_compiled_code() {
 
 #[test]
 #[cfg(feature = "jit")]
-fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
-    // For `getfield` and `putfield` of a field that the interpreter has found, the code calls
-    // a function of the VM with the word of the field, and no handler. The fixture reads and
-    // writes a field of each type, with the least and the largest numbers, fields that a class
-    // above declares and fields of another object, and reads and writes through a reference
-    // that is null: the code leaves there, and the interpreter throws the exception with its
-    // message. The three ways write what the reference JVM writes.
+fn should_read_and_write_the_fields_of_an_instance_in_place() {
+    // For `getfield` and `putfield` of a field that the interpreter has found, the code goes
+    // from the reference to the word of the field by itself, and reads or writes the word
+    // where it is: it calls nothing. The fixture reads and writes a field of each type, with
+    // the least and the largest numbers, fields that a class above declares and fields of
+    // another object, and reads and writes through a reference that is null: the code leaves
+    // there, and the interpreter throws the exception with its message. The three ways write
+    // what the reference JVM writes.
     const CLASS: &str = "samples.jit.FieldsOfAnInstanceExample";
     const VALUES: &str = "Lsamples/jit/FieldsOfAnInstanceExample$Values;";
     let (before_it_ran, after_it_ran) = run_three_ways(
@@ -946,13 +947,13 @@ fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
         ],
     );
 
-    // Of each method: its instructions that are machine code, its other instructions, and
-    // how many of those go by a function, as `javap -c` shows them: those that read or write
-    // a field, and the one of `read` that asks an array for its length.
+    // Of each method: its instructions that are machine code whatever the interpreter has
+    // found, its other instructions, and how many of those read or write a field, as
+    // `javap -c` shows them.
     let methods = [
         ("main([Ljava/lang/String;)V".to_string(), 31, 34, 1),
         (format!("write({VALUES}I)V"), 49, 20, 12),
-        (format!("read({VALUES})Ljava/lang/String;"), 13, 17, 14),
+        (format!("read({VALUES})Ljava/lang/String;"), 13, 17, 13),
         (format!("writeTheEnds({VALUES}Z)V"), 33, 17, 7),
         (format!("readNumbers({VALUES})Ljava/lang/String;"), 7, 11, 7),
         (format!("ofTheNext({VALUES}I)J"), 18, 17, 16),
@@ -964,37 +965,42 @@ fn should_read_and_write_the_fields_of_an_instance_by_a_function() {
         .iter()
         .map(|(method, in_machine_code, others, _)| (method.as_str(), *in_machine_code, *others))
         .collect();
-    let by_a_function = |compiled: &[(&str, Compiled)], method: &str| {
+    let in_machine_code = |compiled: &[(&str, Compiled)], method: &str| {
         let (_, made) = compiled.iter().find(|(name, _)| *name == method).unwrap();
-        made.by_a_function
+        made.in_machine_code
     };
 
     // With a threshold of 2 a method is compiled when it is called the second time, or in
     // the rounds of its loop: the interpreter has found each of its fields by then, and each
-    // goes by the function. A run that has every VM compile a method before it runs has
-    // nothing to tell of that.
+    // is machine code. A run that has every VM compile a method before it runs has nothing
+    // to tell of that.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     assert_made(&compiled, &made);
     if !every_method_is_compiled_before_it_runs() {
-        // at the least: a step of the compiler that came later has a function for more
-        for (method, _, _, fields) in &methods {
-            assert!(by_a_function(&compiled, method) >= *fields, "{method}");
+        for (method, others_in_machine_code, _, fields) in &methods {
+            let least = others_in_machine_code + fields;
+            assert!(in_machine_code(&compiled, method) >= least, "{method}");
         }
     }
 
-    // With every method compiled before it has run, a field goes by the function only where
-    // a method that ran before has found it: the fields are kept for the class, by the
-    // constant that names each. The first two methods have none found, and go by the handler
-    // for good.
+    // With every method compiled before it has run, a field is machine code only where a
+    // method that ran before has found it: the fields are kept for the class, by the constant
+    // that names each. The first two methods have none found, and their fields go by the
+    // handler for good.
     let compiled = compiled_of_the_class(&before_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     assert_made(&compiled, &made);
-    for (method, _, _, _) in &methods[..2] {
-        assert_eq!(by_a_function(&compiled, method), 0, "{method}");
+    for (method, others_in_machine_code, _, fields) in &methods[..2] {
+        let with_the_fields = others_in_machine_code + fields;
+        assert!(
+            in_machine_code(&compiled, method) < with_the_fields,
+            "{method}"
+        );
     }
     // and `ofTheNext`, which runs after all the fields were read and written, has them all
-    assert!(by_a_function(&compiled, &methods[5].0) >= 16);
+    let (of_the_next, others_in_machine_code, _, fields) = &methods[5];
+    assert!(in_machine_code(&compiled, of_the_next) >= others_in_machine_code + fields);
 }
 
 #[test]
@@ -1195,15 +1201,15 @@ fn should_make_an_object_by_a_function() {
     let by_a_function = by_a_function_of;
 
     // With a threshold of 2 a loop gets its code when its class of objects is initialized:
-    // the `new` goes by the function, with the field that the loop reads, and the two
-    // fields that the constructor writes. The call of a constructor goes by a function as
-    // well. `late` gets its code before its class is initialized: its `new`, the call of
-    // its constructor and the field that it reads go by the handler.
+    // the `new` goes by the function, and so does the call of the constructor, which calls
+    // the constructor above it in turn. `late` gets its code before its class is
+    // initialized: its `new`, the call of its constructor and the field that it reads go by
+    // the handler.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     if !every_method_is_compiled_before_it_runs() {
         assert!(by_a_function(&compiled, "garbage(I)J") >= 2);
-        assert!(by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")) >= 2);
+        assert!(by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")) >= 1);
         assert_eq!(by_a_function(&compiled, "late(I)I"), 0);
     }
     // With every method compiled before it has run, the first loop has nothing kept: its
@@ -1401,11 +1407,11 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
             ("second(I)V", 1),
             // `new`, and the constructor of the exception
             ("third(I)V", 2),
-            // the constructor of the superclass, and the fields
-            ("$Shape.<init>(Ljava/lang/String;J)V", 3),
-            ("$Square.<init>(D)V", 2),
-            // the method of the superclass, a field and a static method
-            ("$Square.describe()Ljava/lang/String;", 3),
+            // the constructor of the superclass
+            ("$Shape.<init>(Ljava/lang/String;J)V", 1),
+            ("$Square.<init>(D)V", 1),
+            // the method of the superclass, and a static method
+            ("$Square.describe()Ljava/lang/String;", 2),
         ] {
             // at the least: a later step of the compiler has more go by a function
             assert!(
@@ -1463,9 +1469,6 @@ fn should_call_the_code_of_the_method_of_an_object_from_the_code_that_calls_it()
     for logged in [&before_it_ran, &after_it_ran] {
         let compiled = compiled_of_the_class(logged, CLASS);
         assert_in_machine_code_or_by_the_handler(&compiled);
-        // The method that calls itself has read its constants when it is compiled, at its
-        // first call or after it: three fields, and the two calls.
-        assert!(by_a_function_of(&compiled, "$Node.sum()J") >= 4);
     }
     // With a threshold of 2 a method has run once when it is compiled, and the interpreter
     // has read the constants that its instructions call by. A run that has every VM compile
@@ -1479,8 +1482,10 @@ fn should_call_the_code_of_the_method_of_an_object_from_the_code_that_calls_it()
             ("cornersOf(Lsamples/jit/CallsOnAnObjectExample$Shape;)I", 3),
             // the two calls of the default method, by the interface
             ("$Shape.describe()Ljava/lang/String;", 2),
-            // the field, and the private method
-            ("$Star.corners()I", 2),
+            // the private method
+            ("$Star.corners()I", 1),
+            // the call of itself, on the next object of the list
+            ("$Node.sum()J", 1),
             // the call by the interface of the lambda
             ("applied(Ljava/util/function/IntUnaryOperator;I)I", 1),
         ] {

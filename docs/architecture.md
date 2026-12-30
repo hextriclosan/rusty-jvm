@@ -350,14 +350,17 @@ arithmetic and the conversions. It reads and writes the slots where they lie. Wh
 instruction has a check that fails, as a division by zero, the code leaves with the frame as
 it was before the instruction, and the interpreter does the instruction and throws.
 
-For `getfield` and `putfield` of a field that the interpreter has found, the code calls a
-function of the VM with the word of the field in an instance and the place of the operands
-(`runtime::get_field`, `runtime::put_field`). The function does what the handler does with
-them, and reads no instruction and looks nothing up. For a null reference the code leaves, as
-for a check that fails. A field that is not found when the method is compiled goes by the
-handler.
+For `getfield` and `putfield` of a field that the interpreter has found, the code reads and
+writes the word of the field where it is, and calls nothing. It goes from the reference to
+the word as the heap goes ([object_layout.md](object_layout.md) §1): the chunk of the
+reference, its slot, the object, and what describes the object, which has to be an instance
+with that word. The word is read and written in one step that no other thread gets into,
+as the interpreter does it. For a null reference, and for any other that the heap would fail
+for, the code leaves, as for a check that fails. A field that is not found when the method
+is compiled goes by the handler.
 
-The array loads, the array stores but `aastore`, and `arraylength` go the same way, by
+The array loads, the array stores but `aastore`, and `arraylength` call a function of the
+VM with the place of their operands, which does what the handler does:
 `runtime::get_element`, `runtime::put_element` and `runtime::array_length`. These functions
 have the null check and the check of the index, and the code leaves where one fails, so that
 the interpreter throws the exception with its message. `aastore` stays with the handler,
