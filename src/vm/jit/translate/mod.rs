@@ -246,6 +246,9 @@ struct Inside {
     /// instruction of the method leaves, the frame gets this, and is at the call: the
     /// interpreter makes the call, and the method runs in a frame of its own.
     held: Vec<Option<Held>>,
+    /// The piece of code that leaves at the call, once a check is written: every check of
+    /// the call leaves by it, as they all leave the same way.
+    leaving: Option<Block>,
 }
 
 /// What the code has of one slot of the operand stack in a register.
@@ -498,15 +501,7 @@ impl Code<'_, '_> {
     /// Nothing that the instruction did may be in the frame yet: the interpreter does it
     /// again from the start.
     fn leave_if(&mut self, fails: Value, pc: usize, depth: usize) {
-        let leaving = self.builder.create_block();
-        let holds = self.builder.create_block();
-        self.builder.set_cold_block(leaving);
-        self.builder.ins().brif(fails, leaving, &[], holds, &[]);
-
-        self.builder.switch_to_block(leaving);
-        self.leave_at(pc, depth);
-
-        self.builder.switch_to_block(holds);
+        self.leave_by(&mut None, fails, pc, depth);
     }
 
     /// Writes the code that leaves at the instruction at `pc`, which the method runs with an
@@ -549,9 +544,13 @@ impl Code<'_, '_> {
 
     /// [`Self::leave_if`] for an instruction with more checks than one: all of them leave
     /// by one piece of code, `leaving`, which is written with the first.
+    ///
+    /// The checks of a method that the code has in itself all leave at the call, so one
+    /// piece of code is for every instruction of the method.
     fn leave_by(&mut self, leaving: &mut Option<Block>, fails: Value, pc: usize, depth: usize) {
+        let of_the_call = self.inside.as_ref().and_then(|call| call.leaving);
         let holds = self.builder.create_block();
-        match *leaving {
+        match leaving.or(of_the_call) {
             Some(written) => {
                 self.builder.ins().brif(fails, written, &[], holds, &[]);
             }
@@ -562,6 +561,9 @@ impl Code<'_, '_> {
                 self.builder.switch_to_block(block);
                 self.leave_at(pc, depth);
                 *leaving = Some(block);
+                if let Some(call) = &mut self.inside {
+                    call.leaving = Some(block);
+                }
             }
         }
         self.builder.switch_to_block(holds);
@@ -624,6 +626,15 @@ impl Code<'_, '_> {
             .ins()
             .load(types::I64, Self::flags(), object, 0);
         (object, described_by)
+    }
+
+    /// The id of the class of an instance, by what describes the instance, at
+    /// `described_by`: 64 bits.
+    fn class_of_an_instance(&mut self, described_by: Value) -> Value {
+        let at = self.to_an_object.class_at;
+        self.builder
+            .ins()
+            .load(types::I64, Self::flags(), described_by, at)
     }
 
     /// Whether what describes an object, at `described_by`, is not of the kind `kind`: not

@@ -324,6 +324,21 @@ impl MethodRef {
             .map(|method| Implementation::Shared(Arc::clone(method)))
     }
 
+    /// The classes of object that this constant was called on, each with the method of the
+    /// class, if they are no more than the constant keeps at hand: an instruction that has
+    /// met one class or two mostly meets no other. `None` for a constant that has met more.
+    pub(crate) fn of_the_classes_at_hand(
+        &self,
+    ) -> Option<[Option<(ClassKey, &JavaMethod)>; FIRST_CLASSES]> {
+        if self.of_later_classes.get().is_some() {
+            return None;
+        }
+        Some(std::array::from_fn(|number| {
+            let (class, method) = self.of_first_classes[number].get()?;
+            Some((*class, &**method))
+        }))
+    }
+
     /// Keeps `method` as what is called by this constant on an object of the class `class`.
     pub(crate) fn keep_of_class(&self, class: ClassKey, method: &Arc<JavaMethod>) {
         for kept in &self.of_first_classes {
@@ -557,6 +572,41 @@ mod tests {
             "([Ljava/lang/Object;)Ljava/lang/Object;",
         );
         assert_eq!(Target::new(placeholder).unwrap().argument_chunks(), 1);
+    }
+
+    #[test]
+    fn should_tell_the_classes_that_a_constant_keeps_at_hand() {
+        let read = method_ref("(I)I");
+        let classes = |read: &MethodRef| -> Option<Vec<ClassKey>> {
+            let at_hand = read.of_the_classes_at_hand()?;
+            Some(at_hand.iter().flatten().map(|(class, _)| *class).collect())
+        };
+        assert_eq!(classes(&read), Some(vec![]));
+
+        let first = method("Square", "area", "(I)I");
+        read.keep_of_class(ClassKey::Instance(7), &first);
+        assert_eq!(classes(&read), Some(vec![ClassKey::Instance(7)]));
+        let [Some((_, kept)), None] = read.of_the_classes_at_hand().unwrap() else {
+            panic!("one class is at hand");
+        };
+        assert!(std::ptr::eq(kept, &*first));
+        // the same class again changes nothing
+        read.keep_of_class(ClassKey::Instance(7), &method("Other", "area", "(I)I"));
+        assert_eq!(classes(&read), Some(vec![ClassKey::Instance(7)]));
+
+        // a second class is at hand too, with its method
+        let second = method("Circle", "area", "(I)I");
+        read.keep_of_class(ClassKey::Array(64), &second);
+        let both = vec![ClassKey::Instance(7), ClassKey::Array(64)];
+        assert_eq!(classes(&read), Some(both));
+        let [_, Some((_, kept))] = read.of_the_classes_at_hand().unwrap() else {
+            panic!("two classes are at hand");
+        };
+        assert!(std::ptr::eq(kept, &*second));
+
+        // with a third the constant has met more classes than it keeps at hand
+        read.keep_of_class(ClassKey::Instance(9), &method("Line", "area", "(I)I"));
+        assert!(read.of_the_classes_at_hand().is_none());
     }
 
     #[test]

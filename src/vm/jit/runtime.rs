@@ -13,7 +13,7 @@ use crate::vm::execution_engine::thread_stack;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{
-    Array, ArrayType, JavaInstance, KIND_OF_AN_ARRAY, KIND_OF_AN_INSTANCE,
+    Array, ArrayType, ClassKey, JavaInstance, KIND_OF_AN_ARRAY, KIND_OF_AN_INSTANCE,
 };
 use crate::vm::heap::layout::Layout;
 use crate::vm::jni::java_thread::JavaThread;
@@ -356,6 +356,31 @@ pub(super) fn method_to_have_inside(
         return None;
     }
     Some((method.frame_method_of_code().ok()?, chunks))
+}
+
+/// The methods that `called` keeps for the classes of object that its instruction has met,
+/// each with the id of its class, and the chunks of the call, the object that it is made on
+/// among them: for a call on an object that the code may have the instructions of a method
+/// for, in itself (`translate/inside.rs`). The instruction has met one class or two, and no
+/// more: `None` if it has met more than the constant keeps at hand.
+///
+/// A class is left out if it is one of arrays, and if its method is one that the code
+/// cannot call by itself ([`runs_in_a_frame`]).
+pub(super) fn methods_of_the_classes_at_hand(
+    called: &'static MethodRef,
+) -> Option<(Vec<(usize, &'static FrameMethod)>, usize)> {
+    let chunks = called.argument_chunks() + 1;
+    let at_hand = called.of_the_classes_at_hand()?;
+    let methods = at_hand.into_iter().flatten().filter_map(|(class, method)| {
+        let ClassKey::Instance(class) = class else {
+            return None;
+        };
+        if !runs_in_a_frame(method, chunks) {
+            return None;
+        }
+        Some((class, method.frame_method_of_code().ok()?))
+    });
+    Some((methods.collect(), chunks))
 }
 
 /// Where the flag is that says whether a class with a finalizer has been loaded: a byte that
@@ -854,6 +879,8 @@ pub(super) struct WayToAnObject {
     pub(super) kind_of_an_array: u8,
     /// Where what describes an instance has the number of its words.
     pub(super) number_of_words_at: i32,
+    /// Where what describes an instance has the id of its class.
+    pub(super) class_at: i32,
     /// Where an instance has its words, from where it starts.
     pub(super) words_at: i32,
     /// Where what describes an array has the number of bytes of an element, and whether an
@@ -880,6 +907,7 @@ pub(super) fn way_to_an_object() -> WayToAnObject {
         kind_of_an_instance: KIND_OF_AN_INSTANCE,
         kind_of_an_array: KIND_OF_AN_ARRAY,
         number_of_words_at: Layout::WORDS_AT as i32,
+        class_at: Layout::CLASS_AT as i32,
         words_at: JavaInstance::WORDS_AT as i32,
         element_bytes_at: ArrayType::ELEMENT_BYTES_AT as i32,
         unsigned_at: ArrayType::UNSIGNED_AT as i32,

@@ -1,5 +1,5 @@
 //! A call of a small method as the instructions of the method, in the code that calls it:
-//! `invokestatic` and `invokespecial` of a method that the VM never looks into.
+//! of a method that the VM never looks into.
 //!
 //! A call makes a frame, runs the method in it, and takes the frame away: some 540 machine
 //! instructions for a method that reads a field. Most of what Java calls is that small. So
@@ -9,9 +9,10 @@
 //! That is right only for a method with no place where the VM can look at its frame
 //! (`docs/jit.md` §2), as there is no frame to look at. So the method:
 //!
-//! - **is one that the instruction names for good**: that of an `invokestatic` or of an
-//!   `invokespecial`, which the interpreter keeps for the constant. It is no native method and
-//!   no `synchronized` one.
+//! - **is one that the code can tell**: that of an `invokestatic` or of an `invokespecial`,
+//!   which the interpreter keeps for the constant, or the method of a class of object that
+//!   an `invokevirtual` or an `invokeinterface` has met, if it has met one class or two
+//!   ([`translate_on_an_object`]). It is no native method and no `synchronized` one.
 //! - **is short, and one run of instructions**: no branch, so no loop and no poll, no handler
 //!   of an exception, and no local but its arguments.
 //! - **calls nothing, and makes no object**: its instructions are loads and stores of its
@@ -41,12 +42,15 @@ use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{Blocks, Constants};
-use crate::vm::jit::runtime::{finalizer_declared_flag, method_to_have_inside, notes_a_finalizer};
+use crate::vm::jit::runtime::{
+    finalizer_declared_flag, method_to_have_inside, methods_of_the_classes_at_hand,
+    notes_a_finalizer,
+};
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::stack_frame::FrameMethod;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, InstBuilder, Value};
+use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Value};
 
 /// How many bytes of code a method has at the most for the code of its callers to have its
 /// instructions. A method that reads a field and returns it has five.
@@ -88,6 +92,7 @@ pub(super) fn translate(
         pc,
         depth,
         held: code.held.clone(),
+        leaving: None,
     });
     code.slots = code.slots.inside(arguments_at, method.locals());
     code.refs = method.refs();
@@ -112,6 +117,192 @@ pub(super) fn translate(
         Returned::Wide(value) => code.put_long(top, value),
     }
     true
+}
+
+/// [`translate`] for a call on an object, by `invokevirtual` or by `invokeinterface`: the
+/// method that runs is told by the class of the object, at each call. An instruction that has
+/// met objects of one class or of two mostly meets no other, and the constant `called` keeps
+/// the method of each of those classes at hand.
+///
+/// So the code asks the object for its class. For an object of a class that the constant
+/// has at hand, the code has the instructions of the method of that class, if the method is
+/// one to have inside. For any other object it makes the call, as it does where it has no
+/// method inside: by the function of the VM, which goes by the class of the object. The
+/// ways come together after the call, with what the method returned in a register.
+///
+/// A call on null leaves at the call, and the interpreter throws.
+///
+/// Returns whether it wrote the call. If not, nothing is changed.
+pub(super) fn translate_on_an_object(
+    code: &mut Code<'_, '_>,
+    call: Call,
+    called: &'static MethodRef,
+    pc: usize,
+    depth: usize,
+) -> bool {
+    if code.inside.is_some() || !matches!(call, Call::Virtual | Call::Interface) {
+        return false;
+    }
+    let Some((at_hand, chunks)) = methods_of_the_classes_at_hand(called) else {
+        return false;
+    };
+    let Some(arguments_at) = depth.checked_sub(chunks) else {
+        return false;
+    };
+    // the classes whose method is one to have inside, each with the blocks of the method
+    let to_have_inside: Vec<_> = at_hand
+        .into_iter()
+        .filter_map(|(class, method)| {
+            let blocks = blocks_of_a_method_to_have_inside(method, chunks)?;
+            Some((class, method, blocks))
+        })
+        .collect();
+    let (false, Some(returns)) = (to_have_inside.is_empty(), Returns::by(called.signature()))
+    else {
+        return false;
+    };
+
+    // what the code has of the operand stack before the call, the arguments among it
+    let before = code.held.clone();
+    let calls = code.builder.create_block();
+    let after = code.builder.create_block();
+    let returned = returns
+        .bits()
+        .map(|bits| code.builder.append_block_param(after, bits));
+
+    // The object is below the arguments. Where the heap has no object for the reference,
+    // as for null, the code leaves at the call, and the interpreter throws. That is how an
+    // instruction of a method inside leaves as well: they all do by one piece of code.
+    code.inside = Some(Inside {
+        pc,
+        depth,
+        held: before.clone(),
+        leaving: None,
+    });
+    let reference = code.value_of(code.of_the_stack(arguments_at));
+    let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
+    let instance = code.to_an_object.kind_of_an_instance;
+    let is_no_instance = code.is_not_of_the_kind(described_by, instance);
+    let asks_its_class = code.builder.create_block();
+    code.builder
+        .ins()
+        .brif(is_no_instance, calls, &[], asks_its_class, &[]);
+    code.builder.switch_to_block(asks_its_class);
+    let its_class = code.class_of_an_instance(described_by);
+
+    let of_the_caller = (code.slots, code.refs);
+    for (class, method, blocks) in to_have_inside {
+        // an object of this class goes on with the instructions of its method, and any
+        // other with the next class, or with the call
+        let has_inside = code.builder.create_block();
+        let is_of_another = code.builder.create_block();
+        let is_of_the_class = code
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, its_class, class as i64);
+        code.builder
+            .ins()
+            .brif(is_of_the_class, has_inside, &[], is_of_another, &[]);
+
+        code.builder.switch_to_block(has_inside);
+        code.held = before.clone();
+        code.slots = code.slots.inside(arguments_at, method.locals());
+        code.refs = method.refs();
+        let written = write(code, false, method, &blocks, arguments_at);
+        (code.slots, code.refs) = of_the_caller;
+        match written.and_then(|written| returns.value_of(written)) {
+            Some(value) => {
+                let value: Vec<BlockArg> = value.into_iter().map(BlockArg::Value).collect();
+                code.builder.ins().jump(after, &value);
+            }
+            // An instruction of the method has no machine code. What is written of the
+            // method only reads, and nothing takes what it read: the call is made.
+            None => {
+                code.builder.ins().jump(calls, &[]);
+            }
+        }
+        code.builder.switch_to_block(is_of_another);
+    }
+    code.inside = None;
+    code.builder.ins().jump(calls, &[]);
+
+    // any other object: the call, by the function of the VM, which writes the operand stack
+    // to the frame for it. What the method returns is on the operand stack of the frame.
+    code.builder.switch_to_block(calls);
+    code.held = before.clone();
+    code.call(call, called, pc, depth);
+    let top = code.of_the_stack(arguments_at);
+    let from_the_frame = match returns {
+        Returns::Nothing => None,
+        Returns::Value | Returns::Reference => Some(code.value_of(top)),
+        Returns::Wide => Some(code.long_of(top)),
+    };
+    let from_the_frame: Vec<BlockArg> = from_the_frame.into_iter().map(BlockArg::Value).collect();
+    code.builder.ins().jump(after, &from_the_frame);
+
+    // After the call, whichever way it was made: the code has of the operand stack below the
+    // arguments what it had before, and what the method returned. The call that was made
+    // wrote what is below to the frame as well, which changes nothing of it.
+    code.builder.switch_to_block(after);
+    code.held = before;
+    code.held.truncate(arguments_at);
+    match (returns, returned) {
+        (Returns::Value, Some(value)) => code.put_value(top, value),
+        (Returns::Reference, Some(reference)) => code.put_reference(top, reference),
+        (Returns::Wide, Some(value)) => code.put_long(top, value),
+        _ => {}
+    }
+    true
+}
+
+/// What a method returns, by its descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Returns {
+    /// Nothing: it is `void`.
+    Nothing,
+    /// A value of one slot that is no reference.
+    Value,
+    /// A reference.
+    Reference,
+    /// A `long` or a `double`.
+    Wide,
+}
+
+impl Returns {
+    /// What a method with the name and the descriptor `signature` returns, as `sum:(I)J`
+    /// has them. `None` if that is no name with a descriptor.
+    fn by(signature: &str) -> Option<Self> {
+        let (_, returned) = signature.rsplit_once(')')?;
+        Some(match returned.as_bytes().first()? {
+            b'V' => Returns::Nothing,
+            b'J' | b'D' => Returns::Wide,
+            b'L' | b'[' => Returns::Reference,
+            b'Z' | b'B' | b'C' | b'S' | b'I' | b'F' => Returns::Value,
+            _ => return None,
+        })
+    }
+
+    /// The type of the value that the code has what is returned as, if anything is returned.
+    fn bits(self) -> Option<types::Type> {
+        match self {
+            Returns::Nothing => None,
+            Returns::Value | Returns::Reference => Some(types::I32),
+            Returns::Wide => Some(types::I64),
+        }
+    }
+
+    /// The value that the instructions of a method returned, `written`, if it is of this
+    /// kind: nothing for a method that returns nothing. `None` if the method returned another
+    /// kind of value than its descriptor says.
+    fn value_of(self, written: Returned) -> Option<Option<Value>> {
+        match (self, written) {
+            (Returns::Nothing, Returned::Nothing) => Some(None),
+            (Returns::Value, Returned::Value(value))
+            | (Returns::Reference, Returned::Reference(value))
+            | (Returns::Wide, Returned::Wide(value)) => Some(Some(value)),
+            _ => None,
+        }
+    }
 }
 
 /// What a method returns to the code that has its instructions.
