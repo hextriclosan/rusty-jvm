@@ -156,6 +156,7 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         "ClasspathDemo.java",
         "HelpfulNpeDebugInfo.java",
         "ReflectedParametersExample.java",
+        "AccessFlagsOfReflectionExample.java",
     ];
 
     let mut normal_files = Vec::new();
@@ -211,6 +212,11 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         (&["-g", "-d"], "HelpfulNpeDebugInfo.java"),
         // Compiled with `-parameters` so that its methods name their parameters.
         (&["-parameters", "-d"], "ReflectedParametersExample.java"),
+        // Compiled for Java 16, the last release whose class files have the flag of `strictfp`.
+        (
+            &["--release", "16", "-d"],
+            "AccessFlagsOfReflectionExample.java",
+        ),
         (&["-XDstringConcat=inline", "-d"], "StringConcatInline.java"),
         (
             &["--patch-module", "java.base=.", "-d"],

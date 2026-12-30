@@ -3421,6 +3421,18 @@ fn should_tell_the_components_of_a_record() {
 }
 
 #[test]
+fn should_give_the_access_flags_of_classes_and_members() {
+    // `accessFlags()` of classes, fields, constructors, methods and parameters, with `strictfp`,
+    // which only the class files of old releases have, and of primitive types and arrays, which
+    // have no class file. A class of arrays has the access of the class of its elements.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.accessflags.AccessFlagsOfReflectionExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_make_checksums_of_bytes_arrays_and_buffers() {
     // CRC-32, CRC-32C and Adler-32 of one byte, of a part of an array, of a buffer on the heap
     // and of a direct one, and a GZIP stream, whose reader takes its header byte by byte.

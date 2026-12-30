@@ -378,6 +378,8 @@ builtin_natives! {
     "java/lang/Class": instance fn isHidden() -> boolean => sn::class::is_hidden;  // we are treating all classes as non-hidden since we don't have a way to mark them as hidden (yet)
     "java/lang/Class": instance fn isInstance(obj: object) -> boolean => sn::class::class_is_instance;
     "java/lang/Class": instance fn getConstantPool() -> constant_pool => sn::class::get_constant_pool;
+    "java/lang/Class": instance fn getClassAccessFlagsRaw0() -> int => sn::reflecton::get_class_access_flags; // JDK 25
+    "java/lang/Class": instance fn getClassFileVersion0() -> int => sn::class::get_class_file_version0;
     "java/lang/Class": instance fn getNestHost0() -> class => sn::class::get_nest_host0;
     "java/lang/Class": instance fn getRecordComponents0() -> record_component_array => sn::class::get_record_components0;
     "java/lang/Class": instance fn isRecord0() -> boolean => sn::class::is_record0;
@@ -955,6 +957,7 @@ pub(super) fn find_builtin_native(method_signature: &str) -> Option<i64> {
 const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("java/io/WinNTFileSystem", "getFinalPath0"),
     ("java/lang/Class", "forName0"),
+    ("java/lang/Class", "getClassAccessFlagsRaw0"),
     ("java/lang/Thread", "getStackTrace0"),
     ("java/lang/ref/Reference", "get0"),
     ("jdk/internal/misc/Unsafe", "objectFieldOffset1"),
