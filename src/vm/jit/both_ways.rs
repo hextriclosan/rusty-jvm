@@ -18,6 +18,8 @@ use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::heap::layout::testing::layout;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::class_refs::ClassRef;
+use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::java_method::{CodeContext, JavaMethod};
 use crate::vm::method_area::method_refs::{MethodRef, Target};
@@ -124,7 +126,9 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
     let slots = Slots::new(LOCALS);
     let translated =
         super::translate::translate(generator, bytecode, &blocks, slots, None).unwrap();
-    method.jit().keep(Compiled::new(translated.entry, blocks));
+    method
+        .jit()
+        .keep(Compiled::new(translated.entry, blocks, translated.waiting));
     method
 }
 
@@ -171,11 +175,18 @@ impl BothWays {
         let generator = super::generator().unwrap();
         let slots = Slots::new(LOCALS);
         let translated = super::translate::translate_to_call(
-            generator, bytecode, &blocks, slots, refs, step_up_to,
+            generator,
+            bytecode,
+            &blocks,
+            slots,
+            refs,
+            [step_up_to, step_up_to],
         )
         .unwrap();
         let made = translated.made;
-        method.jit().keep(Compiled::new(translated.entry, blocks));
+        method
+            .jit()
+            .keep(Compiled::new(translated.entry, blocks, translated.waiting));
         Self { method, last, made }
     }
 
@@ -781,7 +792,9 @@ impl Calls {
         let refs = Some(self.refs);
         let translated =
             super::translate::translate(generator, method.code(), &blocks, slots, refs).unwrap();
-        method.jit().keep(Compiled::new(translated.entry, blocks));
+        method
+            .jit()
+            .keep(Compiled::new(translated.entry, blocks, translated.waiting));
         translated.made
     }
 }
@@ -851,6 +864,83 @@ fn should_leave_at_a_call_of_a_method_that_has_no_code() {
     // and enters the code of the caller again where the call returned to it.
     let (ended, entered, called) = run_the_calls(caller, |frame| frame.set_local(0, 21));
     assert_eq!((ended, entered, called), (Ok(vec![43]), 2, 0));
+}
+
+#[test]
+fn should_count_the_instructions_that_wait_as_it_makes_the_code() {
+    //  0 goto 7, 3 aload_0, 4 getfield #9, which the method does not get to,
+    //  7 aload_0, 8 getfield #1, 11 pop, 12 aload_0, 13 getfield #2, 16 pop,
+    // 17 getstatic #3, 20 pop, 21 new #4, 24 pop, 25 aload_0, 26 checkcast #5,
+    // 29 instanceof #5, 32 pop, 33 invokestatic #6, 36 pop, 37 aload_0,
+    // 38 invokevirtual #7, 41 pop, 42 aload_0, 43 monitorenter, 44 return
+    #[rustfmt::skip]
+    let bytecode = [
+        GOTO, 0, 7,
+        ALOAD_0, GETFIELD, 0, 9,
+        ALOAD_0, GETFIELD, 0, 1, POP,
+        ALOAD_0, GETFIELD, 0, 2, POP,
+        GETSTATIC, 0, 3, POP,
+        NEW, 0, 4, POP,
+        ALOAD_0, CHECKCAST, 0, 5, INSTANCEOF, 0, 5, POP,
+        INVOKESTATIC, 0, 6, POP,
+        ALOAD_0, INVOKEVIRTUAL, 0, 7, POP,
+        ALOAD_0, MONITORENTER,
+        RETURN,
+    ];
+    let refs = Refs::for_a_test(16);
+    // what the compiler makes of the method with what the class has found by now
+    let made_now = |refs: Option<&'static Refs>| {
+        let method = method_with(&bytecode, Vec::new(), refs);
+        let blocks = blocks_of(method);
+        let translated = super::translate::translate(
+            super::generator().unwrap(),
+            &bytecode,
+            &blocks,
+            Slots::new(LOCALS),
+            refs,
+        )
+        .unwrap();
+        // the door counts the same, with no code made
+        assert_eq!(
+            translated.waiting,
+            super::translate::waiting_in(&bytecode, &blocks, refs)
+        );
+        (translated.waiting, translated.made)
+    };
+
+    // Nothing is found: the eight instructions that name a field, a class or a method wait,
+    // and the one that the method does not get to is not among them. `monitorenter` and the
+    // return go by the handler too, and wait for nothing.
+    let (waiting, made) = made_now(Some(refs));
+    assert_eq!(waiting, 8);
+    assert_eq!(made.by_the_handler, 10);
+    assert_eq!(made.by_a_function, 0);
+    let in_machine_code = made.in_machine_code;
+
+    // a field of an instance is found: its instruction is machine code
+    let of_a_class = layout(990_610, 16, &[("Test", &[("number", "I")])]);
+    refs.fields()
+        .note(2, of_a_class.field("Test", "number").unwrap());
+    let (waiting, made) = made_now(Some(refs));
+    assert_eq!(waiting, 7);
+    assert_eq!(made.by_the_handler, 9);
+    assert_eq!(made.in_machine_code, in_machine_code + 1);
+
+    // a static field, and the class of the two casts
+    let field = Arc::new(FieldValue::new("I".parse().unwrap()).unwrap());
+    refs.fields().keep_static(3, &field);
+    refs.classes()
+        .get_or_read(5, || Ok(ClassRef::new("Test".to_string())))
+        .unwrap();
+    let (waiting, made) = made_now(Some(refs));
+    assert_eq!(waiting, 4);
+    assert_eq!(made.by_the_handler, 6);
+
+    // A class that keeps nothing has every one of them go by the handler, and none of them
+    // waits: nothing is ever found for it.
+    let (waiting, made) = made_now(None);
+    assert_eq!(waiting, 0);
+    assert_eq!(made.by_the_handler, 10);
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use super::runtime::Compiled;
 use crate::vm::error::{Error, Result};
 use crate::vm::stack::stack_frame::FrameMethod;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 /// How many calls and loop rounds make a method hot, unless `-XX:CompileThreshold` says.
@@ -141,20 +141,94 @@ pub(super) fn count(method: &FrameMethod) {
     }
 }
 
+/// Counts an instruction that the code of `method` did by the handler for want of what the
+/// interpreter had not found when the code was made, and has the method looked at again
+/// when its code has done enough of them ([`waits_before_a_look`]).
+///
+/// A method is compiled with what the interpreter has found of its constants by then. What
+/// the interpreter finds later, that code never has: the instruction of a field, a class or a
+/// method that was not used before stays with the handler, which costs some hundreds of
+/// machine instructions each time. So a method whose code goes that way often is worth
+/// compiling once more.
+///
+/// Returns whether the frame that waited is to leave the code: the count got to where the
+/// method is looked at again. The frame is then in the newest code of the method from its
+/// next way in on, also if it was in code that the method had before.
+pub(super) fn count_a_wait(method: &FrameMethod) -> bool {
+    let Some(policy) = POLICY.get() else {
+        return false;
+    };
+    let waits = waits_before_a_look(method.code().len(), policy.threshold);
+    if !method.jit().count_a_wait(waits) {
+        return false;
+    }
+    super::compile_again(method);
+    true
+}
+
+/// How many instructions the code of a method does by the handler for want of what the
+/// interpreter had not found, for each byte of the code of the method, before the method is
+/// looked at again.
+///
+/// To compile a method takes 8 microseconds for each of its instructions, which is 170,000
+/// machine instructions, or some 90,000 for a byte of its code. An instruction that waits
+/// takes about 260 machine instructions more than it takes in code that has what it names.
+/// So the waits of a method have taken what new code takes to make when there are 350 of
+/// them for each byte of the method: before that the VM cannot know that new code gives
+/// back what it takes, and long after that it has lost more by waiting than new code takes.
+/// The method is looked at a little before, as a program that waits so much mostly goes on
+/// so.
+///
+/// A count that does not ask for the size of the method compiles the large ones too early.
+/// With 1,000 waits for any method, the sort of the performance tests took 23% more machine
+/// instructions under `-Xcomp` over its first thousand rounds, for two methods of 400
+/// instructions that were compiled again, each to take a few calls out of the handler.
+const WAITS_FOR_A_BYTE: u32 = 256;
+
+/// How many waits of a method with `bytes` bytes of code make the VM look at the method
+/// again: [`WAITS_FOR_A_BYTE`] for each byte, and as many as make a method hot at the least,
+/// which is `threshold`.
+fn waits_before_a_look(bytes: usize, threshold: u32) -> u32 {
+    // the code of a method is shorter than 65,536 bytes, so this is far from the count that
+    // says that the waits are not counted
+    let by_its_size = u32::try_from(bytes)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(WAITS_FOR_A_BYTE)
+        .min(NO_MORE_WAITS - 1);
+    by_its_size.max(threshold)
+}
+
+/// How many times a method is compiled again at the most. Each code of a method stays for as
+/// long as the VM runs, so a method takes no more room than for this many and its first.
+const MOST_AGAIN: u32 = 2;
+
+/// The count of the waits of a method whose waits are not counted: the method is looked at
+/// again right now, or it was compiled again as often as a method is.
+const NO_MORE_WAITS: u32 = u32::MAX;
+
 /// What the compiler keeps for a method: how many of its calls and loop rounds were counted,
 /// and its code, once it has any.
 pub(crate) struct OfMethod {
     count: AtomicU32,
-    /// The machine code of the method. A method is compiled once, by the thread whose count
-    /// made it hot, and the code is there for as long as the VM runs.
-    code: OnceLock<Compiled>,
+    /// The newest machine code of the method, null until it has any. A method is compiled
+    /// by the thread whose count made it hot, and again when its code has waited long for
+    /// what the interpreter had not found ([`count_a_wait`]). Each code of a method is there
+    /// for as long as the VM runs: a frame can be in the code that was made first when the
+    /// next is made, and goes on in it.
+    code: AtomicPtr<Compiled>,
+    /// How many instructions the code of the method did by the handler for want of what the
+    /// interpreter had not found, since the newest code was made or the method was looked
+    /// at again.
+    waited: AtomicU32,
+    /// How many times the method was compiled again.
+    again: AtomicU32,
 }
 
 impl std::fmt::Debug for OfMethod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OfMethod")
             .field("count", &self.count)
-            .field("compiled", &self.code.get().is_some())
+            .field("compiled", &self.compiled().is_some())
             .finish()
     }
 }
@@ -167,7 +241,9 @@ impl OfMethod {
     pub(crate) const fn new() -> Self {
         Self {
             count: AtomicU32::new(0),
-            code: OnceLock::new(),
+            code: AtomicPtr::new(std::ptr::null_mut()),
+            waited: AtomicU32::new(0),
+            again: AtomicU32::new(0),
         }
     }
 
@@ -175,18 +251,65 @@ impl OfMethod {
     pub(crate) const fn never() -> Self {
         Self {
             count: AtomicU32::new(NEVER),
-            code: OnceLock::new(),
+            code: AtomicPtr::new(std::ptr::null_mut()),
+            waited: AtomicU32::new(0),
+            again: AtomicU32::new(0),
         }
     }
 
-    /// The code of the method, if it was compiled.
+    /// The newest code of the method, if it was compiled.
+    #[inline]
     pub(crate) fn compiled(&self) -> Option<&Compiled> {
-        self.code.get()
+        // SAFETY: the pointer is null, or that of a `Compiled` which `keep` put there for as
+        // long as the VM runs.
+        unsafe { self.code.load(Ordering::Acquire).as_ref() }
     }
 
-    /// Keeps `compiled` as the code of the method. A method has its first code for good.
+    /// Keeps `compiled` as the newest code of the method, and starts the count of its waits
+    /// anew. The code that the method had before stays where it is, with what tells of it:
+    /// a frame can be in it, and goes on in it until it leaves.
     pub(super) fn keep(&self, compiled: Compiled) {
-        let _ = self.code.set(compiled);
+        let newest = Box::into_raw(Box::new(compiled));
+        // what was there before is left where it is, for good
+        let before = self.code.swap(newest, Ordering::AcqRel);
+        if !before.is_null() {
+            self.again.fetch_add(1, Ordering::Relaxed);
+        }
+        self.count_the_waits_anew();
+    }
+
+    /// Whether the method can be compiled again: it was not, as often as a method is.
+    pub(super) fn can_be_compiled_again(&self) -> bool {
+        self.again.load(Ordering::Relaxed) < MOST_AGAIN
+    }
+
+    /// Starts the count of the waits anew: the method has new code, or it was looked at
+    /// again and is left as it is.
+    pub(super) fn count_the_waits_anew(&self) {
+        self.waited.store(0, Ordering::Relaxed);
+    }
+
+    /// Counts an instruction that the code of the method did by the handler for want of what
+    /// the interpreter had not found, and tells whether the method is to be looked at again
+    /// by it: the count got to `waits`. It tells so once, however many threads count at the
+    /// same time, and the waits are counted no more until the count is started anew.
+    fn count_a_wait(&self, waits: u32) -> bool {
+        let waited = self.waited.load(Ordering::Relaxed);
+        if waited == NO_MORE_WAITS {
+            return false;
+        }
+        let is_the_last = waited + 1 >= waits;
+        let now = match is_the_last {
+            true => NO_MORE_WAITS,
+            false => waited + 1,
+        };
+        // A count that the count of another thread takes the place of is lost: the count
+        // need not be exact. Only one thread makes it the last.
+        let counted = self
+            .waited
+            .compare_exchange(waited, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok();
+        counted && is_the_last
     }
 
     /// Adds one to the count, and tells whether that made the method hot: the count got to
@@ -332,6 +455,77 @@ mod tests {
             // it passes the threshold by no more than one for each of the other threads
             assert!((2_000..2_000 + THREADS).contains(&of_method.counted()));
         }
+    }
+
+    #[test]
+    fn should_tell_once_that_the_code_of_a_method_has_waited_long() {
+        const WAITS: u32 = 40;
+        let of_method = OfMethod::new();
+        for waited in 1..WAITS {
+            assert!(!of_method.count_a_wait(WAITS), "at {waited}");
+        }
+        // the method is to be looked at again at this wait, and at none after it
+        assert!(of_method.count_a_wait(WAITS));
+        for _ in 0..100 {
+            assert!(!of_method.count_a_wait(WAITS));
+        }
+        // until the count is started anew
+        of_method.count_the_waits_anew();
+        for waited in 1..WAITS {
+            assert!(!of_method.count_a_wait(WAITS), "at {waited}");
+        }
+        assert!(of_method.count_a_wait(WAITS));
+        assert!(!of_method.count_a_wait(WAITS));
+    }
+
+    #[rstest]
+    // a method of the size that most are: by its size
+    #[case(100, 5_000, 25_600)]
+    #[case(100, 1, 25_600)]
+    // a small one: as many waits as make a method hot
+    #[case(5, 5_000, 5_000)]
+    #[case(0, 1, 1)]
+    // the largest method there can be, and the largest threshold
+    #[case(65_535, 5_000, 16_776_960)]
+    #[case(65_535, MAX_THRESHOLD as u32, MAX_THRESHOLD as u32)]
+    fn should_look_at_a_method_again_after_waits_by_its_size(
+        #[case] bytes: usize,
+        #[case] threshold: u32,
+        #[case] waits: u32,
+    ) {
+        assert_eq!(waits_before_a_look(bytes, threshold), waits);
+        // never the count that says that the waits are not counted
+        assert!(waits_before_a_look(usize::MAX, threshold) < NO_MORE_WAITS);
+    }
+
+    #[test]
+    fn should_tell_once_that_a_code_has_waited_long_when_many_threads_count() {
+        const THREADS: u32 = 8;
+        const WAITS: u32 = 1_000;
+        for _ in 0..50 {
+            let of_method = OfMethod::new();
+            // Each thread counts as many waits as tell by themselves: a count that is lost to
+            // another thread does not keep the method from being told of.
+            let told: u32 = std::thread::scope(|scope| {
+                let counters: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            (0..WAITS).filter(|_| of_method.count_a_wait(WAITS)).count() as u32
+                        })
+                    })
+                    .collect();
+                counters.into_iter().map(|c| c.join().unwrap()).sum()
+            });
+            assert_eq!(told, 1);
+        }
+    }
+
+    #[test]
+    fn should_have_no_code_until_it_is_kept() {
+        assert!(OfMethod::new().compiled().is_none());
+        assert!(OfMethod::never().compiled().is_none());
+        // and a method with no code was not compiled again
+        assert!(OfMethod::new().can_be_compiled_again());
     }
 
     #[test]

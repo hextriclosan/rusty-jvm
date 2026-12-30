@@ -57,11 +57,12 @@ pub(super) struct Made {
 }
 
 /// Logs what became of `method`, which was compiled: how many blocks its code is cut into, how
-/// many ways in it has, what the compiler made of it, and how long it took to compile.
+/// many ways in it has, what the compiler made of it, and how long it took to compile. If
+/// `again` is set, the method had code before, and the line starts with `again`.
 pub(super) fn compiled(
     method: &FrameMethod,
-    blocks: usize,
-    ways_in: usize,
+    again: bool,
+    (blocks, ways_in): (usize, usize),
     made: Made,
     took: Duration,
 ) {
@@ -73,8 +74,7 @@ pub(super) fn compiled(
         std::io::stdout(),
         "{}",
         compiled_line(
-            method.class_name(),
-            method.method_name(),
+            (method.class_name(), method.method_name(), again),
             blocks,
             ways_in,
             made,
@@ -96,16 +96,16 @@ pub(super) fn not_compiled(method: &FrameMethod, reason: &str) {
 }
 
 fn compiled_line(
-    class_name: &str,
-    method_name: &str,
+    (class_name, method_name, again): (&str, &str, bool),
     blocks: usize,
     ways_in: usize,
     made: Made,
     took: Duration,
 ) -> String {
     format!(
-        "[jit] {}: {blocks} {}, {ways_in} {} in, {} in machine code, {} by a function, \
+        "[jit] {}{}: {blocks} {}, {ways_in} {} in, {} in machine code, {} by a function, \
          {} by the handler, {} bytes, {:.1} ms",
+        if again { "again " } else { "" },
         name_of(class_name, method_name),
         if blocks == 1 { "block" } else { "blocks" },
         if ways_in == 1 { "way" } else { "ways" },
@@ -162,8 +162,7 @@ mod tests {
         };
         assert_eq!(
             compiled_line(
-                "samples/jit/HotMethodsExample",
-                "withALongLoop:(I)J",
+                ("samples/jit/HotMethodsExample", "withALongLoop:(I)J", false),
                 4,
                 2,
                 made,
@@ -180,14 +179,25 @@ mod tests {
         };
         assert_eq!(
             compiled_line(
-                "java/lang/String",
-                "<init>:([BB)V",
+                ("java/lang/String", "<init>:([BB)V", false),
                 1,
                 1,
                 made,
                 Duration::from_millis(12)
             ),
             "[jit] java.lang.String.<init>([BB)V: 1 block, 1 way in, 0 in machine code, \
+             3 by a function, 7 by the handler, 96 bytes, 12.0 ms"
+        );
+        // a method that is compiled again says so first
+        assert_eq!(
+            compiled_line(
+                ("java/lang/String", "<init>:([BB)V", true),
+                1,
+                1,
+                made,
+                Duration::from_millis(12)
+            ),
+            "[jit] again java.lang.String.<init>([BB)V: 1 block, 1 way in, 0 in machine code, \
              3 by a function, 7 by the handler, 96 bytes, 12.0 ms"
         );
     }

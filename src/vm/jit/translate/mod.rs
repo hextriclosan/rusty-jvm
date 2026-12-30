@@ -60,9 +60,9 @@ use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
-    call_interface, call_special, call_static, call_virtual, cast, drem, frem, leaves_at,
-    new_instance, overfull_flag, poll, return_, step, way_to_an_object, Entry, WayToAnObject,
-    GOES_ON, LEFT, ON,
+    call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
+    layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
+    way_to_an_object, Entry, WayToAnObject, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -87,6 +87,64 @@ pub(in crate::vm::jit) struct Translated {
     pub(in crate::vm::jit) entry: Entry,
     /// How many of its instructions are done each way, and how many bytes the code is.
     pub(in crate::vm::jit) made: Made,
+    /// How many of its instructions go by the handler for want of what the interpreter has
+    /// not found yet ([`waits_for_what_is_not_found`]).
+    pub(in crate::vm::jit) waiting: usize,
+}
+
+/// Whether the instruction `op` with the operands `operands` goes by the handler only for
+/// want of what the interpreter has not found of its constant, by `refs`: the field, the
+/// class or the method that it names. Such an instruction has better code once the handler
+/// has run it, and its class has what is found.
+///
+/// It tells no for an instruction of a class that keeps nothing, and for one whose constant
+/// is found and has no better code: a call of a native method, as one.
+pub(in crate::vm::jit) fn waits_for_what_is_not_found(
+    refs: Option<&'static Refs>,
+    op: u8,
+    operands: &[u8],
+) -> bool {
+    let (Some(refs), [high, low, ..]) = (refs, operands) else {
+        return false;
+    };
+    let index = u16::from_be_bytes([*high, *low]);
+    let called = || refs.methods().kept(index);
+    match op {
+        GETFIELD | PUTFIELD => refs.fields().get(index).is_none(),
+        GETSTATIC | PUTSTATIC => refs.fields().static_at(index).is_none(),
+        NEW => layout_of_new(refs, index).is_none(),
+        CHECKCAST | INSTANCEOF => class_of_a_cast(refs, index).is_none(),
+        INVOKESTATIC => called().is_none_or(|called| called.of_static().is_none()),
+        INVOKESPECIAL => called().is_none_or(|called| called.of_special().is_none()),
+        INVOKEVIRTUAL | INVOKEINTERFACE => called().is_none(),
+        _ => false,
+    }
+}
+
+/// How many instructions of the method with the code `code`, cut into `blocks`, go by the
+/// handler for want of what the interpreter has not found yet, by `refs` as it is now: what
+/// [`Translated::waiting`] is of code that is made now, with no code made.
+pub(in crate::vm::jit) fn waiting_in(
+    code: &[u8],
+    blocks: &Blocks,
+    refs: Option<&'static Refs>,
+) -> usize {
+    let mut waiting = 0;
+    // a block that the method does not get to has no code
+    let with_code = blocks.blocks().iter().filter(|block| block.depth.is_some());
+    for block in with_code {
+        let mut pc = block.start;
+        while pc < block.end {
+            let length = instruction_length(code, pc).filter(|length| *length > 0);
+            let operands = length.and_then(|length| code.get(pc + 1..pc + length));
+            let (Some(length), Some(operands)) = (length, operands) else {
+                break;
+            };
+            waiting += usize::from(waits_for_what_is_not_found(refs, code[pc], operands));
+            pc += length;
+        }
+    }
+    waiting
 }
 
 // No block has the number that tells the code to go on, or the one that tells it to leave.
@@ -830,22 +888,31 @@ pub(in crate::vm::jit) fn translate(
     slots: Slots,
     refs: Option<&'static Refs>,
 ) -> Result<Translated, String> {
-    translate_to_call(generator, code, blocks, slots, refs, step)
+    translate_to_call(
+        generator,
+        code,
+        blocks,
+        slots,
+        refs,
+        [step, step_that_waits],
+    )
 }
 
-/// [`translate`] with `step` as the function that the code calls for an instruction it has
-/// no machine code for: a unit test has one that stops the code where the test says.
+/// [`translate`] with `steps` as the functions that the code calls for an instruction it has
+/// no machine code for, and for one that waits for what the interpreter has not found: a unit
+/// test has one that stops the code where the test says.
 pub(in crate::vm::jit) fn translate_to_call(
     generator: &Generator,
     code: &[u8],
     blocks: &Blocks,
     slots: Slots,
     refs: Option<&'static Refs>,
-    step: extern "C" fn(*mut c_void, u64, u64, u64) -> i64,
+    steps: [extern "C" fn(*mut c_void, u64, u64, u64) -> i64; 2],
 ) -> Result<Translated, String> {
     // the code calls the VM by its address: nothing is linked
-    let step = step as *const () as usize;
+    let [step, step_that_waits] = steps.map(|step| step as *const () as usize);
     let mut made = Made::default();
+    let mut waiting = 0;
     let (entry, bytes) = generator.method(|builder, given, call_conv| {
         let (context, first_slot, stop_flag, way_in) = (given[0], given[1], given[2], given[3]);
         let mut step_signature = Signature::new(call_conv);
@@ -999,6 +1066,11 @@ pub(in crate::vm::jit) fn translate_to_call(
                 // A return has the handler of the returns by a function of its own, which
                 // gets the instruction where the step gets the next pc: the step would read
                 // the instruction, and look for its handler among all.
+                // An instruction that waits for what the interpreter has not found is
+                // counted by its step: its method is compiled again when it has waited long.
+                let waits = waits_for_what_is_not_found(refs, op, operands);
+                waiting += usize::from(waits);
+                let step = if waits { step_that_waits } else { step };
                 let (function, last) = match op {
                     IRETURN..=RETURN => (return_ as *const () as usize, i64::from(op)),
                     _ if goes_on => (step, next as i64),
@@ -1037,7 +1109,11 @@ pub(in crate::vm::jit) fn translate_to_call(
         Ok(())
     })?;
     made.bytes = bytes;
-    Ok(Translated { entry, made })
+    Ok(Translated {
+        entry,
+        made,
+        waiting,
+    })
 }
 
 /// Whether a method goes on from the instruction `op` to the one after it in the code, on one
@@ -1053,6 +1129,95 @@ fn goes_on_to_the_next(op: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::heap::layout::testing::layout;
+    use crate::vm::method_area::class_refs::ClassRef;
+    use crate::vm::method_area::java_method::JavaMethod;
+    use crate::vm::method_area::method_refs::{MethodRef, Target};
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    /// A method with no code, for a constant that names one.
+    fn a_method(name: &str) -> Arc<JavaMethod> {
+        Arc::new(JavaMethod::new(
+            "()V".parse().unwrap(),
+            "Waits",
+            &format!("{name}:()V"),
+            None,
+            false,
+            Vec::new(),
+            0,
+            name,
+            None,
+            None,
+            HashSet::new(),
+            None,
+            0,
+        ))
+    }
+
+    #[test]
+    fn should_tell_an_instruction_that_waits_for_what_the_interpreter_has_not_found() {
+        let refs = Refs::for_a_test(16);
+        let waits = |op: u8, index: u8| waits_for_what_is_not_found(Some(refs), op, &[0, index]);
+        // nothing is found yet: every instruction that names a field, a class or a method
+        // waits
+        let all = [
+            GETFIELD,
+            PUTFIELD,
+            GETSTATIC,
+            PUTSTATIC,
+            NEW,
+            CHECKCAST,
+            INSTANCEOF,
+            INVOKESTATIC,
+            INVOKESPECIAL,
+            INVOKEVIRTUAL,
+            INVOKEINTERFACE,
+        ];
+        for op in all {
+            assert!(waits(op, 1), "{op}");
+            // and none of a class that keeps nothing has anything to wait for
+            assert!(!waits_for_what_is_not_found(None, op, &[0, 1]), "{op}");
+        }
+        // an instruction that names no such thing does not wait, nor one that is cut short
+        for op in [NOP, IADD, LDC, GOTO, IRETURN, INVOKEDYNAMIC, ANEWARRAY] {
+            assert!(!waits(op, 1), "{op}");
+        }
+        assert!(!waits_for_what_is_not_found(Some(refs), GETFIELD, &[0]));
+
+        // a field of an instance that is found
+        let of_a_class = layout(990_600, 16, &[("Waits", &[("number", "I")])]);
+        refs.fields()
+            .note(2, of_a_class.field("Waits", "number").unwrap());
+        assert!(!waits(GETFIELD, 2) && !waits(PUTFIELD, 2));
+        // which is no static field
+        assert!(waits(GETSTATIC, 2));
+
+        // a class that is read: a cast has it, and `new` waits for its layout
+        let class = refs
+            .classes()
+            .get_or_read(3, || Ok(ClassRef::new("Waits".to_string())))
+            .unwrap();
+        assert!(!waits(CHECKCAST, 3) && !waits(INSTANCEOF, 3));
+        assert!(waits(NEW, 3));
+        class.keep_of_new(of_a_class);
+        assert!(!waits(NEW, 3));
+
+        // A constant of a method that is read: a call on an object has what it goes by. A
+        // call of the one method that the constant names waits for that method, each
+        // instruction for its own.
+        let called = refs
+            .methods()
+            .get_or_read(4, || MethodRef::new("Waits".to_string(), "m", "()V", false))
+            .unwrap();
+        assert!(!waits(INVOKEVIRTUAL, 4) && !waits(INVOKEINTERFACE, 4));
+        assert!(waits(INVOKESTATIC, 4) && waits(INVOKESPECIAL, 4));
+        called.keep_of_static(Target::new(a_method("m")).unwrap());
+        assert!(!waits(INVOKESTATIC, 4));
+        assert!(waits(INVOKESPECIAL, 4));
+        called.keep_of_special(Target::new(a_method("m")).unwrap());
+        assert!(!waits(INVOKESPECIAL, 4));
+    }
 
     #[test]
     fn should_tell_the_instructions_that_never_go_on_to_the_next() {
