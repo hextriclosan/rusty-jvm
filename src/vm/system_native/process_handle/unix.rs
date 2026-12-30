@@ -160,7 +160,11 @@ mod tests {
         let process = system::process(id).unwrap();
         assert_eq!(process.parent, parent_id() as i32);
         assert_eq!(process.user, Uid::current().as_raw());
-        assert!(process.cpu_time.unwrap() > 0);
+        // Linux counts the time by its ticks, and this process may be younger than one of them
+        let start = std::time::Instant::now();
+        while system::process(id).unwrap().cpu_time.unwrap() == 0 {
+            assert!(start.elapsed().as_secs() < 60, "the time stands still");
+        }
 
         let all = system::all();
         let (_, of_all) = all.iter().find(|(each, _)| *each == id).unwrap();
