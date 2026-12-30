@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `java.lang.StackWalker` walks the stack: `walk` gives the frames of the thread with their classes, methods, descriptors and lines, and `getCallerClass` the class of the caller. The VM had no natives for it.
 * `System.getenv` gives the environment of the process: one variable by its name, and all of them as a map. The VM had no native for it.
 * A call of a native method that no library has a function for throws `UnsatisfiedLinkError`, with the method in its message as the reference JVM has it, and the program can catch it. The VM ended with an error there.
 * `invokespecial` on null throws `NullPointerException` at the call. A class file of Java 10 or older calls a private method by that instruction: the method ran with `this` as null, so a method that does not look at its object returned, and one that does threw from inside itself, with another message and a frame more in its stack trace

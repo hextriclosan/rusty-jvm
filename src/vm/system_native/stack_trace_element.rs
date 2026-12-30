@@ -77,8 +77,49 @@ pub(crate) fn init_stack_trace_elements(
     for index in 0..depth {
         let frame = throwable::frame_of(backtrace_ref, index)?;
         let method = frame.method();
+        let line_number = if frame.is_native() {
+            NATIVE_MARKER
+        } else {
+            i32::from(frame.line_number())
+        };
+        let element_ref = HEAP.get_array_value(element_array_ref, index)?[0];
+        fill_in(
+            element_ref,
+            method.class_name(),
+            method.method_name(),
+            line_number,
+        )?;
+    }
 
-        let klass = CLASSES.get(method.class_name())?;
+    Ok(())
+}
+
+/// `java.lang.StackTraceElement.initStackTraceElement(Ljava/lang/StackTraceElement;Ljava/lang/StackFrameInfo;)V`
+///
+/// Fills in `element_ref` by the frame that a stack walk gave as `stack_frame_info_ref`
+/// ([`stack_walker`](super::stack_walker)): its method, and the instruction it was at.
+pub(crate) fn init_stack_trace_element(element_ref: i32, stack_frame_info_ref: i32) -> Result<()> {
+    let (method, bci) = super::stack_walker::method_and_bci_of(stack_frame_info_ref)?;
+    let line_number = if method.is_native() {
+        NATIVE_MARKER
+    } else {
+        i32::from(method.frame_method().line_at(bci))
+    };
+    fill_in(
+        element_ref,
+        method.class_name(),
+        method.name_signature(),
+        line_number,
+    )
+}
+
+/// Fills in the element `element_ref` for a frame of the method `method_name`, a name with
+/// its descriptor, of the class `class_name`, at the line `line_number` of its source. The
+/// rest is found here by those names: the mirror of the class, its source file, and where
+/// it is from.
+fn fill_in(element_ref: i32, class_name: &str, method_name: &str, line_number: i32) -> Result<()> {
+    {
+        let klass = CLASSES.get(class_name)?;
         let class_ref = klass.mirror_clazz_ref()?;
         let class_name_ref = {
             let external_name = klass.external_name();
@@ -87,7 +128,7 @@ pub(crate) fn init_stack_trace_elements(
 
         let method_name_ref = {
             // without its descriptor
-            let method_name = method.method_name().split(':').next().unwrap_or_default();
+            let method_name = method_name.split(':').next().unwrap_or_default();
             StringPoolHelper::get_string(method_name)?
         };
 
@@ -96,15 +137,8 @@ pub(crate) fn init_stack_trace_elements(
             StringPoolHelper::get_string(source_file)?
         };
 
-        let line_number = if frame.is_native() {
-            NATIVE_MARKER
-        } else {
-            i32::from(frame.line_number())
-        };
-
         let origin = Origin::of(class_ref)?;
 
-        let element_ref = HEAP.get_array_value(element_array_ref, index)?[0];
         HEAP.set_object_field_value(
             element_ref,
             CLASS_NAME,
