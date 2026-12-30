@@ -123,7 +123,23 @@ impl JavaMethod {
     }
 
     /// [`Self::frame_method`] of a method that has code, for a frame that runs it.
+    ///
+    /// Every call of a method with code asks. What the first call made is at hand, and the
+    /// look at it is a part of who asks: as a function that is called, it took a call 19
+    /// machine instructions.
+    #[cfg_attr(optimized, inline(always))]
     pub(crate) fn frame_method_of_code(&self) -> Result<&'static FrameMethod> {
+        match self.frame_method.get() {
+            Some(made) if self.code_context.is_some() => Ok(made),
+            _ => self.frame_method_of_code_at_first(),
+        }
+    }
+
+    /// [`Self::frame_method_of_code`] where nothing is at hand yet: at the first call of the
+    /// method, and for a method with no code, which fails.
+    #[cold]
+    #[inline(never)]
+    fn frame_method_of_code_at_first(&self) -> Result<&'static FrameMethod> {
         if self.code_context.is_none() {
             return Err(Error::new_execution(&format!(
                 "Code context is missing for {}.{}",
@@ -394,7 +410,20 @@ impl JavaMethod {
     /// A `@PolymorphicSignature` method reports only its receiver: its declared descriptor is a
     /// placeholder that says nothing about the parameters, so the rest stay untagged unless a caller
     /// has the call site's own descriptor to work from.
+    ///
+    /// Every call asks, and reads what the first call found as a part of itself.
+    #[cfg_attr(optimized, inline(always))]
     pub fn arg_ref_chunks(&self) -> Result<&[bool]> {
+        match self.arg_ref_chunks.get() {
+            Some(found) => Ok(found),
+            None => self.arg_ref_chunks_at_first(),
+        }
+    }
+
+    /// [`Self::arg_ref_chunks`] at the first call, which finds them.
+    #[cold]
+    #[inline(never)]
+    fn arg_ref_chunks_at_first(&self) -> Result<&[bool]> {
         self.arg_ref_chunks
             .get_or_try_init(|| {
                 if self.is_polymorphic_signature() {

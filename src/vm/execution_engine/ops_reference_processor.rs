@@ -574,7 +574,30 @@ impl Deref for Named {
     }
 }
 
+/// The method that the constant at `index` names for an `invoke` instruction of
+/// `stack_frame`: as the class of the frame keeps it, or as `cpool_getter` reads it out of
+/// the pool the first time, which is then kept.
+///
+/// An instruction that has run before finds its constant kept. That look is a part of the
+/// handler: as a function that is called, with the reading in it, it took a call 58 machine
+/// instructions.
+#[cfg_attr(optimized, inline(always))]
 fn called_method<F>(stack_frame: &StackFrame, index: u16, cpool_getter: F) -> Result<Called>
+where
+    F: Fn(&ConstantPool, u16) -> Option<(String, String, String)>,
+{
+    let kept = stack_frame.method_refs().and_then(|refs| refs.kept(index));
+    match kept {
+        Some(kept) => Ok(Called::Kept(kept)),
+        None => read_called_method(stack_frame, index, cpool_getter),
+    }
+}
+
+/// [`called_method`] for a constant that is not kept yet: it is read, and kept if the class
+/// of the frame keeps anything.
+#[cold]
+#[inline(never)]
+fn read_called_method<F>(stack_frame: &StackFrame, index: u16, cpool_getter: F) -> Result<Called>
 where
     F: Fn(&ConstantPool, u16) -> Option<(String, String, String)>,
 {

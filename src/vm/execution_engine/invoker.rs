@@ -344,6 +344,11 @@ impl Deref for Chunks {
 /// Entering may block this OS thread until the monitor is free, so it comes last, once the
 /// arguments are in the frame's locals and the frame is, where there is one, on the stack: a
 /// stack trace taken meanwhile then shows the blocked method, as in HotSpot.
+///
+/// Every call asks, and few methods are `synchronized`: the question is a part of who asks,
+/// and only such a method goes on to [`enter_the_monitor_of`]. As one function that is
+/// called, it took a call 16 machine instructions to find that there is nothing to do.
+#[cfg_attr(optimized, inline(always))]
 pub(crate) fn enter_method_monitor(
     frame: &mut StackFrame,
     java_method: &JavaMethod,
@@ -351,6 +356,12 @@ pub(crate) fn enter_method_monitor(
     if !java_method.is_synchronized() {
         return Ok(());
     }
+    enter_the_monitor_of(frame, java_method)
+}
+
+/// [`enter_method_monitor`] for a method that is `synchronized`.
+#[inline(never)]
+fn enter_the_monitor_of(frame: &mut StackFrame, java_method: &JavaMethod) -> Result<()> {
     let obj_ref = if java_method.is_static() {
         CLASSES.get(java_method.class_name())?.mirror_clazz_ref()?
     } else {
