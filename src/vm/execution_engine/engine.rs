@@ -1,7 +1,10 @@
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::common::throw_exception_with_ref;
+use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::execution_engine::common::last_frame_mut;
-use crate::vm::execution_engine::invoker::{enter_method_monitor, invoke_from_the_stack};
+use crate::vm::execution_engine::invoker::{
+    enter_method_monitor, invoke_from_the_stack, is_called_on_null,
+};
 use crate::vm::execution_engine::opcode::IFEQ;
 use crate::vm::execution_engine::thread_stack;
 use crate::vm::execution_engine::{
@@ -451,7 +454,16 @@ impl<'a> Run<'a> {
                 Some((method, called.argument_chunks() + 1, method.class_name()))
             }
         };
+        // an `invokespecial` of a method that is no constructor asks whether it is on null
+        let can_be_on_null = matches!(call, CallOfCode::Special)
+            && called
+                .of_special()
+                .is_some_and(|target| !target.is_a_constructor());
         let made = match found {
+            // on null it throws, as its handler has it: no method runs
+            Some((_, chunks, _)) if can_be_on_null && is_called_on_null(stack_frames, chunks) => {
+                return throw_null_pointer_exception(stack_frames);
+            }
             Some((method, chunks, class_name)) => {
                 invoke_from_the_stack(stack_frames, called, method, chunks, class_name)
             }

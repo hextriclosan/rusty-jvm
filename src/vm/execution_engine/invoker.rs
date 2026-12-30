@@ -82,6 +82,20 @@ pub(crate) fn invoke_from_the_stack(
     enter_method_monitor(frame, java_method)
 }
 
+/// Whether a call with `chunks` chunks of arguments is made on null: the object that the
+/// method is called on is the first of them, below the others on the operand stack of the
+/// frame on top. Such a call throws a `NullPointerException` at the instruction, and no method
+/// runs (JVMS §6.5): of `invokespecial` as much as of `invokevirtual`.
+///
+/// Each call by `invokespecial` asks: it is a part of who asks.
+#[cfg_attr(optimized, inline(always))]
+pub(crate) fn is_called_on_null(stack_frames: &StackFrames, chunks: usize) -> bool {
+    let object = stack_frames
+        .last()
+        .and_then(|frame| frame.value_below_the_top(chunks));
+    object == Some(0)
+}
+
 /// How many arguments a call has at most to keep them where they are taken, and off the heap.
 const FEW_ARGUMENTS: usize = 8;
 
@@ -396,6 +410,25 @@ mod tests {
         // what the call does not take stays
         let left: i32 = last_frame_mut(&mut stack_frames).unwrap().pop();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn should_tell_a_call_on_null_by_the_object_below_its_arguments() {
+        // an object, and two arguments above it, one of them null
+        let on_an_object = frames_with(&[9, 5, 0, 7]);
+        assert!(!is_called_on_null(&on_an_object, 3));
+        // the same call on null: the arguments do not matter
+        let on_null = frames_with(&[9, 0, 6, 7]);
+        assert!(is_called_on_null(&on_null, 3));
+        assert!(!is_called_on_null(&on_null, 2));
+        // a call with no argument but the object
+        assert!(is_called_on_null(&frames_with(&[4, 0]), 1));
+        assert!(!is_called_on_null(&frames_with(&[0, 4]), 1));
+        // a call that the operand stack is too shallow for, or that no frame makes, is none
+        // on null: whoever makes it tells what is wrong with it
+        assert!(!is_called_on_null(&frames_with(&[0]), 2));
+        assert!(!is_called_on_null(&frames_with(&[0]), 0));
+        assert!(!is_called_on_null(&StackFrames::new(Vec::new()), 1));
     }
 
     #[test]

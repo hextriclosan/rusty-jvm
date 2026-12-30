@@ -6,7 +6,9 @@ use crate::vm::exception::helpers::{
     throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, store_ex_pc};
-use crate::vm::execution_engine::invoker::{arguments_off_the_stack, invoke_from_the_stack};
+use crate::vm::execution_engine::invoker::{
+    arguments_off_the_stack, invoke_from_the_stack, is_called_on_null,
+};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
@@ -155,6 +157,13 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             };
             let java_method = target.method();
             let chunks = target.argument_chunks() + 1;
+            // A javac before Java 11 makes this instruction for a call of a private method,
+            // which can be on null: the call throws, and the method does not run. A
+            // constructor is called on what `new` made, and is not asked.
+            if !target.is_a_constructor() && is_called_on_null(stack_frames, chunks) {
+                throw_null_pointer_exception(stack_frames)?;
+                return Ok(());
+            }
             let class_name = java_method.class_name();
             trace!(
                 "INVOKESPECIAL -> {class_name}.{}({:?})",

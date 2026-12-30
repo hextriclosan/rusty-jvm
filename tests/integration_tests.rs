@@ -4223,6 +4223,28 @@ fn should_handle_operand_stack_overflow() {
 }
 
 #[test]
+fn should_throw_for_invokespecial_of_a_private_method_on_null() {
+    // Hand-made bytecode (see `utils/classfile_generators`): a class file of Java 8, in which
+    // a private method is called by `invokespecial`, as the javac of that release has it. JVMS
+    // §6.5: a call on null throws `NullPointerException` at the instruction, and the method
+    // does not run, whether it looks at its object or not. A loop makes fifty such calls on an
+    // object and fifty on null, and one call of each of two methods writes the message of the
+    // exception, the method on top of its stack trace and how many frames it has: those of the
+    // method that calls. Output matches the reference JVM verbatim.
+    assert_success(
+        "samples.opcodes.invokespecial.InvokespecialOnNullGeneratedExample",
+        "600\n\
+         50000\n\
+         Cannot invoke \"samples.opcodes.invokespecial.InvokespecialOnNullGeneratedExample.five()\" because \"<parameter1>\" is null\n\
+         fiveOnce\n\
+         2\n\
+         Cannot invoke \"samples.opcodes.invokespecial.InvokespecialOnNullGeneratedExample.seven()\" because \"<parameter1>\" is null\n\
+         sevenOnce\n\
+         2\n",
+    );
+}
+
+#[test]
 fn should_throw_for_monitorexit_of_a_monitor_the_frame_never_entered() {
     // Hand-made bytecode (see `utils/classfile_generators`): `aload_0; monitorexit; return` on an
     // object the method never entered. JVMS §6.5: `IllegalMonitorStateException`, thrown at the
