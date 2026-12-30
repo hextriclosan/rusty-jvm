@@ -369,6 +369,12 @@ the heap may be collected to make room, makes the instance and puts the referenc
 the operand stack. Where there is no room the code leaves, and the interpreter throws the
 `OutOfMemoryError`.
 
+`checkcast` and `instanceof` call `runtime::cast` with the class that the interpreter keeps
+for their constant. The interpreter keeps with it each answer that it found: whether an
+object of a class is one of that class. The function looks the answer up by the class of the
+object. Where none is kept yet, and where an object cannot be cast, the code leaves, and the
+interpreter finds the answer and keeps it, or throws the `ClassCastException`.
+
 A static field that the interpreter keeps for the class of the method is read and written by
 the code where it is: its value is one word at a place that stays (`FieldValue::word_at`).
 The code does that in one step that no other thread gets into, as the interpreter does, so

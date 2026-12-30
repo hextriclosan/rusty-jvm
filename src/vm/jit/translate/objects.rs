@@ -1,5 +1,6 @@
-//! Objects, by a function: `new` of a class whose layout the interpreter keeps. Its handler is
-//! in `execution_engine/ops_reference_processor.rs`.
+//! Objects, by a function: `new` of a class whose layout the interpreter keeps, and
+//! `checkcast` and `instanceof`. Their handlers are in
+//! `execution_engine/ops_reference_processor.rs`.
 //!
 //! The interpreter keeps the layout of a class with the constant that names the class, once
 //! the class is initialized (`ClassRefs`): from then on there is nothing to do before the
@@ -11,10 +12,19 @@
 //! and the interpreter does the instruction, and throws the `OutOfMemoryError`. A class
 //! that is not initialized when the method is compiled goes by the handler, which
 //! initializes it at the moment the interpreter does.
+//!
+//! Whether an object is one of a class is what the class of the object tells, and the
+//! interpreter keeps each answer that it finds with the constant that names the class
+//! (`ClassRef`). For `checkcast` and `instanceof` the code calls a function of the VM with
+//! that class (`runtime::cast`), which looks the answer up by the class of the object. Where
+//! no answer is kept yet, and where an object cannot be cast, the code leaves, and the
+//! interpreter does the instruction: it finds the answer and keeps it, or throws the
+//! `ClassCastException` with its message. An instruction whose constant no instruction
+//! has read yet goes by the handler.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::layout_of_new;
+use crate::vm::jit::runtime::{class_of_a_cast, layout_of_new};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is one of this file whose class is kept. Returns
@@ -26,14 +36,23 @@ pub(super) fn translate(
     pc: usize,
     depth: usize,
 ) -> bool {
-    if op != NEW {
+    if !matches!(op, NEW | CHECKCAST | INSTANCEOF) {
         return false;
     }
     let index = u16::from_be_bytes([operands[0], operands[1]]);
-    let Some(layout) = code.refs.and_then(|refs| layout_of_new(refs, index)) else {
-        return false;
+    let left = if op == NEW {
+        let Some(layout) = code.refs.and_then(|refs| layout_of_new(refs, index)) else {
+            return false;
+        };
+        code.instance(layout, pc, depth)
+    } else {
+        let kept = code.refs.and_then(|refs| class_of_a_cast(refs, index));
+        let (Some(class), Some(top)) = (kept, depth.checked_sub(1)) else {
+            return false;
+        };
+        let place = code.place_of(code.of_the_stack(top));
+        code.cast(op == CHECKCAST, place, class)
     };
-    let left = code.instance(layout, pc, depth);
     code.leave_if(left, pc, depth);
     true
 }
@@ -42,6 +61,7 @@ pub(super) fn translate(
 mod tests {
     use crate::vm::execution_engine::opcode::*;
     use crate::vm::heap::heap::HEAP;
+    use crate::vm::heap::java_instance::JavaInstance;
     use crate::vm::heap::layout::testing::layout;
     use crate::vm::heap::layout::Layout;
     use crate::vm::jit::both_ways::BothWays;
@@ -57,6 +77,97 @@ mod tests {
     const INITIALIZED: u8 = 1;
     const NOT_INITIALIZED: u8 = 2;
     const NOT_READ: u8 = 3;
+
+    /// A constant that names a class of which `checkcast` and `instanceof` know two answers:
+    /// an object of [`CLASS`] is one of it, and an object of `Other` is none.
+    const OF_CASTS: u8 = 4;
+
+    /// What the interpreter keeps of the class of the code of the casts: the constant
+    /// [`OF_CASTS`], with its two answers, and [`NOT_READ`]. Returns it with an object for
+    /// which the answer is yes, one for which it is no, and one of a class that was never
+    /// asked of.
+    fn of_the_casts() -> (&'static Refs, [i32; 3]) {
+        let refs = Refs::for_a_test(8);
+        let class = refs
+            .classes()
+            .get_or_read(u16::from(OF_CASTS), || {
+                Ok(ClassRef::new("Shape".to_string()))
+            })
+            .unwrap();
+        let instance = |klass_id: usize| {
+            let of_class = layout(klass_id, 16, &[("java/lang/Object", &[])]);
+            HEAP.create_instance(JavaInstance::new(of_class))
+        };
+        let objects = [instance(990_210), instance(990_211), instance(990_212)];
+        class.keep_is_instance(HEAP.class_key(objects[0]).unwrap(), true);
+        class.keep_is_instance(HEAP.class_key(objects[1]).unwrap(), false);
+        (refs, objects)
+    }
+
+    fn object(reference: i32) -> impl Fn(&mut StackFrame) {
+        move |frame| frame.set_local(0, Slot::Ref(reference))
+    }
+
+    #[test]
+    fn should_tell_whether_an_object_is_of_a_class_by_the_function() {
+        let (refs, [of_the_class, of_another, never_asked_of]) = of_the_casts();
+        let code = [ICONST_5, ALOAD_0, INSTANCEOF, 0, OF_CASTS, RETURN];
+        let both_ways = BothWays::of_a_class(&code, Some(refs));
+        let made = both_ways.made;
+        let instructions = (
+            made.in_machine_code,
+            made.by_a_function,
+            made.by_the_handler,
+        );
+        assert_eq!(instructions, (2, 1, 1));
+
+        // one for an object of the class, zero for another object and for null: a number,
+        // where the reference was, above a value that stays
+        for (reference, answer) in [(of_the_class, 1), (of_another, 0), (0, 0)] {
+            let (_, _, stack) = both_ways.run(object(reference));
+            assert_eq!(stack, [Slot::Value(5), Slot::Value(answer)], "{reference}");
+        }
+        // No answer is kept for the class of this object: the code leaves at the
+        // instruction, and the interpreter finds the answer.
+        let (pc, _, stack) = both_ways.run_the_code(object(never_asked_of));
+        assert_eq!(
+            (pc, stack),
+            (2, vec![Slot::Value(5), Slot::Ref(never_asked_of)])
+        );
+    }
+
+    #[test]
+    fn should_cast_an_object_of_the_class_and_null_by_the_function() {
+        let (refs, [of_the_class, of_another, never_asked_of]) = of_the_casts();
+        let code = [ICONST_5, ALOAD_0, CHECKCAST, 0, OF_CASTS, RETURN];
+        let both_ways = BothWays::of_a_class(&code, Some(refs));
+        assert_eq!(both_ways.made.by_a_function, 1);
+
+        // the reference stays where it is, as a reference
+        for reference in [of_the_class, 0] {
+            let (_, _, stack) = both_ways.run(object(reference));
+            assert_eq!(stack, [Slot::Value(5), Slot::Ref(reference)], "{reference}");
+        }
+        // An object that cannot be cast, and one of a class with no answer kept: the code
+        // leaves at the instruction with the frame as it was, and the interpreter throws,
+        // or finds the answer.
+        for reference in [of_another, never_asked_of] {
+            let (pc, _, stack) = both_ways.run_the_code(object(reference));
+            assert_eq!((pc, stack), (2, vec![Slot::Value(5), Slot::Ref(reference)]));
+        }
+    }
+
+    #[test]
+    fn should_leave_a_cast_whose_constant_was_not_read_to_the_handler() {
+        let (refs, _) = of_the_casts();
+        // the handler reads the constant, and keeps the class with its first answer
+        for op in [CHECKCAST, INSTANCEOF] {
+            let made = BothWays::of_a_class(&[ALOAD_0, op, 0, NOT_READ, RETURN], Some(refs)).made;
+            assert_eq!((made.by_a_function, made.by_the_handler), (0, 2), "{op}");
+            let made = BothWays::of(&[ALOAD_0, op, 0, OF_CASTS, RETURN]).made;
+            assert_eq!((made.by_a_function, made.by_the_handler), (0, 2), "{op}");
+        }
+    }
 
     /// What the interpreter keeps of the class of these tests, and the layout of the class
     /// that is initialized.

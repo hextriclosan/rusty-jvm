@@ -18,8 +18,8 @@
 //! writes the slots of the frame where they lie, and calls nothing. A few call a small
 //! function of the VM that is no handler, as `frem` does for its remainder, and `getfield`
 //! and `putfield` for a field that the interpreter has found, the array loads and stores but
-//! `aastore`, `arraylength`, and `new` of a class that is initialized. A static field that
-//! the interpreter keeps is read and written where it is. Every other instruction is
+//! `aastore`, `arraylength`, `new` of a class that is initialized, and `checkcast` and
+//! `instanceof`. A static field that the interpreter keeps is read and written where it is. Every other instruction is
 //! done by the function of the interpreter for one instruction (`runtime::step`), which is
 //! what makes the compiler complete.
 //!
@@ -54,13 +54,14 @@ use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
 use super::runtime::{
-    array_length, drem, frem, get_element, get_field, leaves_at, new_instance, number_of,
+    array_length, cast, drem, frem, get_element, get_field, leaves_at, new_instance, number_of,
     overfull_flag, poll, put_element, put_field, step, Entry, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
 use crate::vm::heap::layout::{Field, Kind, Layout};
+use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -128,7 +129,7 @@ struct Code<'a, 'b> {
     calls_a_function: bool,
     /// What the interpreter has found of the constants of the method's class, if anything is
     /// kept of it: the code is made by what is found when the method is compiled.
-    refs: Option<&'a Refs>,
+    refs: Option<&'static Refs>,
     /// `runtime::get_field` and `runtime::put_field`, as the code calls them.
     of_fields: [(SigRef, usize); 2],
     /// `runtime::get_element` and `runtime::put_element`, as the code calls them, and
@@ -137,6 +138,8 @@ struct Code<'a, 'b> {
     of_the_length: (SigRef, usize),
     /// `runtime::new_instance`, as the code calls it.
     of_new: (SigRef, usize),
+    /// `runtime::cast`, as the code calls it.
+    of_casts: (SigRef, usize),
 }
 
 /// Where the code is after the machine code of an instruction.
@@ -481,6 +484,24 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
+    /// Has the function of the VM for `instanceof`, and for `checkcast` if `checks` is set,
+    /// ask whether the object whose reference is at `place` is one of the class `class`.
+    /// Returns what the function returns: zero if it did what the instruction does, and
+    /// another number if the code has to leave.
+    fn cast(&mut self, checks: bool, place: Value, class: &'static ClassRef) -> Value {
+        let (signature, address) = self.of_casts;
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let class = std::ptr::from_ref(class) as i64;
+        let class = self.builder.ins().iconst(types::I64, class);
+        let checks = self.builder.ins().iconst(types::I64, i64::from(checks));
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &[place, class, checks]);
+        self.calls_a_function = true;
+        self.builder.inst_results(call)[0]
+    }
+
     /// Reads the slot `slot` whole: its tag and its value.
     fn whole(&mut self, slot: usize) -> Value {
         let at = frame::slot_at(slot);
@@ -564,7 +585,7 @@ pub(in crate::vm::jit) fn translate(
     code: &[u8],
     blocks: &Blocks,
     slots: Slots,
-    refs: Option<&Refs>,
+    refs: Option<&'static Refs>,
 ) -> Result<Translated, String> {
     translate_to_call(generator, code, blocks, slots, refs, step)
 }
@@ -576,7 +597,7 @@ pub(in crate::vm::jit) fn translate_to_call(
     code: &[u8],
     blocks: &Blocks,
     slots: Slots,
-    refs: Option<&Refs>,
+    refs: Option<&'static Refs>,
     step: extern "C" fn(*mut c_void, u64, u64, u64) -> i64,
 ) -> Result<Translated, String> {
     // the code calls the VM by its address: nothing is linked
@@ -644,6 +665,8 @@ pub(in crate::vm::jit) fn translate_to_call(
         let of_the_length = (length_signature, array_length as *const () as usize);
         // `new`: what `step` gets, with the layout of the class where `step` has the next pc
         let of_new = (step_signature, new_instance as *const () as usize);
+        // a cast: the place of the reference, the class, and which of the two it is
+        let of_casts = (field_signature, cast as *const () as usize);
 
         let dispatch = builder.create_block();
         let gone_to = builder.append_block_param(dispatch, types::I64);
@@ -692,6 +715,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_elements,
             of_the_length,
             of_new,
+            of_casts,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {
