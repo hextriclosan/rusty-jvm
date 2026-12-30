@@ -3,4 +3,6 @@
 
 pub(crate) mod memory;
 pub(crate) mod operating_system;
+pub(crate) mod options;
 pub(crate) mod runtime;
+pub(crate) mod threads;

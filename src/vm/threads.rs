@@ -1,14 +1,16 @@
+use crate::vm::contention::{self, Contention};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::i64_to_vec;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::known_field::KnownField;
+use crate::vm::os_thread::OsThread;
 use crate::vm::safepoint;
 use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, LazyLock};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::thread::{JoinHandle, ThreadId};
+use std::time::{Duration, Instant};
 use tracing::{debug, error};
 
 /// `Thread.State` encodings written to `Thread$FieldHolder.threadStatus`, using the JVMTI bit
@@ -66,6 +68,10 @@ static NON_DAEMON_THREADS: LazyLock<Mutex<Vec<JoinHandle<()>>>> =
 pub(crate) struct Parker {
     waking: Mutex<Waking>,
     changed: Condvar,
+    /// How often the thread was blocked and waited.
+    contention: Mutex<Contention>,
+    /// The thread of the system it is on, once it is up.
+    os_thread: OnceLock<OsThread>,
 }
 
 /// What a [`Parker`] has for its thread to find.
@@ -170,6 +176,28 @@ pub(crate) fn set_thread_status(thread_ref: i32, status: i32) {
 pub(crate) fn set_current_thread_status(status: i32) {
     if let Some(thread_ref) = JavaThread::current_thread() {
         set_thread_status(thread_ref, status);
+        if let Some(parker) = parker_of(thread_ref) {
+            let mut contention = parker.contention.lock();
+            contention.enter(status, Instant::now(), contention::is_timed());
+        }
+    }
+}
+
+/// The status of the thread `thread_ref` is the `java.lang.Thread` of.
+pub(crate) fn status_of(thread_ref: i32) -> crate::vm::error::Result<i32> {
+    match HOLDER_OF_A_THREAD.reference(thread_ref)? {
+        0 => Ok(thread_status::NEW),
+        holder_ref => STATUS_OF_A_HOLDER.int(holder_ref),
+    }
+}
+
+static DAEMON_OF_A_HOLDER: KnownField = KnownField::new("java/lang/Thread$FieldHolder", "daemon");
+
+/// Whether the thread `thread_ref` is the `java.lang.Thread` of is a daemon.
+pub(crate) fn is_daemon(thread_ref: i32) -> crate::vm::error::Result<bool> {
+    match HOLDER_OF_A_THREAD.reference(thread_ref)? {
+        0 => Ok(false),
+        holder_ref => Ok(DAEMON_OF_A_HOLDER.int(holder_ref)? != 0),
     }
 }
 
@@ -178,11 +206,83 @@ pub(crate) fn set_current_thread_status(status: i32) {
 /// kept, not even one from the Java the new thread runs first.
 pub(crate) fn register_parker(thread_ref: i32) {
     PARKERS.insert(thread_ref, Arc::default());
+    STARTED.fetch_add(1, Ordering::Relaxed);
+    MOST_AT_A_TIME.fetch_max(PARKERS.len(), Ordering::Relaxed);
+}
+
+/// How many threads there have been, those that ended with them.
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// The most threads that there were at a time, since the start or since [`reset_peak_count`].
+static MOST_AT_A_TIME: AtomicUsize = AtomicUsize::new(0);
+
+/// The `java.lang.Thread` of each thread of the VM by the identity that a monitor knows its owner
+/// by.
+static BY_IDENTITY: LazyLock<DashMap<ThreadId, i32>> = LazyLock::new(DashMap::new);
+
+/// What the calling thread, which has its [`Parker`], tells of itself when it is up: what others
+/// find it by.
+pub(crate) fn introduce_current_thread(thread_ref: i32) {
+    BY_IDENTITY.insert(std::thread::current().id(), thread_ref);
+    if let Some(parker) = parker_of(thread_ref) {
+        let _ = parker.os_thread.set(OsThread::current());
+    }
+}
+
+/// The `java.lang.Thread` of the thread that `identity` is of, if it is alive.
+pub(crate) fn thread_of(identity: ThreadId) -> Option<i32> {
+    BY_IDENTITY.get(&identity).map(|thread_ref| *thread_ref)
+}
+
+/// The `java.lang.Thread` of each live thread, in no order. Nothing holds one but its thread:
+/// whoever goes on with them roots them before the world can stop.
+pub(crate) fn live_threads() -> Vec<i32> {
+    PARKERS.iter().map(|parker| *parker.key()).collect()
+}
+
+/// How many threads are alive.
+pub(crate) fn live_count() -> usize {
+    PARKERS.len()
+}
+
+/// How many threads there have been.
+pub(crate) fn started_count() -> u64 {
+    STARTED.load(Ordering::Relaxed)
+}
+
+/// The most threads that were alive at a time.
+pub(crate) fn peak_count() -> usize {
+    MOST_AT_A_TIME.load(Ordering::Relaxed)
+}
+
+/// Starts to look for the [`peak_count`] anew, from the threads that are alive now.
+pub(crate) fn reset_peak_count() {
+    MOST_AT_A_TIME.store(PARKERS.len(), Ordering::Relaxed);
+}
+
+/// How often the thread was blocked and waited, `None` if it is not alive.
+pub(crate) fn contention_of(thread_ref: i32) -> Option<Contention> {
+    let parker = parker_of(thread_ref)?;
+    let contention = *parker.contention.lock();
+    Some(contention.up_to(Instant::now()))
+}
+
+/// Forgets for how long the thread was blocked and waited.
+pub(crate) fn reset_contention_times(thread_ref: i32) {
+    if let Some(parker) = parker_of(thread_ref) {
+        parker.contention.lock().reset_times();
+    }
+}
+
+/// The thread of the system that the thread is on, `None` if it is not up.
+pub(crate) fn os_thread_of(thread_ref: i32) -> Option<OsThread> {
+    parker_of(thread_ref)?.os_thread.get().copied()
 }
 
 /// Drops the parker of a terminated thread, or of one that never started.
 pub(crate) fn unregister_parker(thread_ref: i32) {
     PARKERS.remove(&thread_ref);
+    BY_IDENTITY.retain(|_, of_a_thread| *of_a_thread != thread_ref);
 }
 
 /// The parker of the thread `thread_ref` is the `java.lang.Thread` of, if it has one. The map is
@@ -237,8 +337,9 @@ pub(crate) fn register_non_daemon(handle: JoinHandle<()>) {
 ///
 /// Called once by the thread that shuts the VM down, after `main` ended. Loops until the registry
 /// drains, so that threads spawned *by* other non-daemon threads while we are joining are awaited
-/// too. A thread that terminated by panicking is logged and otherwise ignored (a panic is already contained by the OS
-/// thread boundary and cannot poison shared state — locks here are `parking_lot`).
+/// too. A thread that terminated by panicking is logged and otherwise ignored (a panic is already
+/// contained by the OS thread boundary and cannot poison shared state — locks here are
+/// `parking_lot`).
 pub(crate) fn join_all_non_daemon() {
     loop {
         let handles: Vec<JoinHandle<()>> = std::mem::take(&mut *NON_DAEMON_THREADS.lock());

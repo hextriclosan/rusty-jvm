@@ -1,5 +1,6 @@
 mod assertions;
 mod commons;
+mod contention;
 mod error;
 mod exception;
 mod execution_engine;
@@ -11,6 +12,7 @@ mod jni;
 mod launcher;
 mod method_area;
 mod monitor;
+mod os_thread;
 mod perf_data;
 mod properties;
 mod safepoint;

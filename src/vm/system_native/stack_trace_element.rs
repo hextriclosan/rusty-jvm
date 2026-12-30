@@ -80,7 +80,7 @@ pub(crate) fn init_stack_trace_elements(
         let line_number = if frame.is_native() {
             NATIVE_MARKER
         } else {
-            i32::from(frame.line_number())
+            as_java(frame.line_number())
         };
         let element_ref = HEAP.get_array_value(element_array_ref, index)?[0];
         fill_in(
@@ -94,6 +94,15 @@ pub(crate) fn init_stack_trace_elements(
     Ok(())
 }
 
+/// The number of a line as a `StackTraceElement` has it: -1 for no line, which a method without a
+/// table of lines gives as 0.
+fn as_java(line_number: u16) -> i32 {
+    match line_number {
+        0 => -1,
+        line_number => i32::from(line_number),
+    }
+}
+
 /// `java.lang.StackTraceElement.initStackTraceElement(Ljava/lang/StackTraceElement;Ljava/lang/StackFrameInfo;)V`
 ///
 /// Fills in `element_ref` by the frame that a stack walk gave as `stack_frame_info_ref`
@@ -103,7 +112,7 @@ pub(crate) fn init_stack_trace_element(element_ref: i32, stack_frame_info_ref: i
     let line_number = if method.is_native() {
         NATIVE_MARKER
     } else {
-        i32::from(method.frame_method().line_at(bci))
+        as_java(method.frame_method().line_at(bci))
     };
     fill_in(
         element_ref,

@@ -8,7 +8,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::vec_to_i64;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::method_area::with_method_area;
-use crate::vm::stack::stack_frames_util::StackFramesUtil;
+use crate::vm::stack::stack_frames_util::{StackElement, StackFramesUtil};
 use crate::vm::system_native::{stack_trace_element, throwable};
 use crate::vm::{monitor, safepoint, threads};
 use std::time::{Duration, Instant};
@@ -65,7 +65,9 @@ pub(crate) fn holds_lock(object_ref: i32) -> Result<bool> {
     Ok(crate::vm::monitor::holds_lock(object_ref))
 }
 
-static mut NEXT_TID_OFFSET: i64 = 3; // todo: should have volatile semantics
+/// The id of the next thread. The main thread has the one below the first of them, which is
+/// `Thread.PRIMORDIAL_TID`, by itself.
+static mut NEXT_TID_OFFSET: i64 = 4; // todo: should have volatile semantics
 /// `java/lang/Thread.getNextThreadIdOffset()J`
 pub(crate) fn get_next_threadid_offset() -> Result<i64> {
     Ok(&raw const NEXT_TID_OFFSET as i64) // todo: `NEXT_TID_OFFSET` should have volatile semantics
@@ -139,8 +141,13 @@ pub(crate) fn get_stack_trace0(this: i32) -> Result<i32> {
         }
     };
 
+    stack_trace_of(&frames)
+}
+
+/// The `StackTraceElement[]` of a stack trace of `frames`.
+pub(super) fn stack_trace_of(frames: &[StackElement]) -> Result<i32> {
     let depth = frames.len() as i32;
-    let backtrace_ref = throwable::build_backtrace(&frames)?;
+    let backtrace_ref = throwable::build_backtrace(frames)?;
 
     let elements_ref = HEAP.create_array("[Ljava/lang/StackTraceElement;", depth);
     for index in 0..depth {
@@ -218,6 +225,7 @@ pub(crate) fn start0(this: i32) -> Result<()> {
 fn run_thread(this: i32, announced: u64) {
     let _attached = safepoint::attach(Some(announced));
     JavaThread::set_current_thread(this);
+    threads::introduce_current_thread(this);
 
     let ended = invoke_run(this).map(|_| ());
     match &ended {

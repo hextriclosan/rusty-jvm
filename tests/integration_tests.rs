@@ -8301,3 +8301,15 @@ fn should_tell_a_program_of_the_vm_and_of_the_machine() {
         ExecutionResult::Success,
     );
 }
+
+#[test]
+fn should_tell_a_program_of_its_threads() {
+    // `ThreadMXBean`: the counts, the state, the stack and the locks of threads that are blocked,
+    // wait, are parked and sleep, how long each stood still and had a processor, and the
+    // threads of a deadlock of monitors and of locks. And the options of the VM
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.ThreadManagementExample",
+        ExecutionResult::Success,
+    );
+}
