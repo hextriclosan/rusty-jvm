@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `Class.getNestMembers` gives the members of a nest, for which the VM had no native. The host of a nest comes from the class file, where the VM took it from the name of the class, and a hidden class is in the nest of the class that defined it if the program asks for it
 * `Class.forName` calls the `loadClass` of the class of the loader, where it called that of `java.lang.ClassLoader` always, and throws what the loader threw, where it threw a new `ClassNotFoundException`
 * `Class.getModifiers` of a class of arrays gives the access of the class of its elements: a class of arrays of a private class is private. It was public always
 * `accessFlags()` of a class, a field, a method, a constructor and a parameter gives their flags. The VM had no native for the version of a class file, which tells the JDK what the flags mean. A Minecraft server asks for them when it makes its world

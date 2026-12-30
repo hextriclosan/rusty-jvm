@@ -7,7 +7,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{clazz_ref, klass, strip_nest_host};
+use crate::vm::helper::{clazz_ref, klass};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
@@ -473,13 +473,28 @@ fn packed_version(version: ClassFileVersion) -> i32 {
 
 /// `java.lang.Class.getNestHost0()Ljava/lang/Class;`
 pub(crate) fn get_nest_host0(class_ref: i32) -> Result<i32> {
+    clazz_ref(klass(class_ref)?.nest_host()?)
+}
+
+/// `java.lang.Class.getNestMembers0()[Ljava/lang/Class;`
+///
+/// The host first, then the members in the order of its class file. As in HotSpot, a class that
+/// is not there, or that has another host, is left out.
+pub(crate) fn get_nest_members0(class_ref: i32) -> Result<i32> {
     let klass = klass(class_ref)?;
+    let host_name = klass.nest_host()?;
+    let host = CLASSES.get(host_name)?;
 
-    let nest_host_class_ref = strip_nest_host(klass.this_class_name())
-        .map(clazz_ref)
-        .unwrap_or(Ok(class_ref));
-
-    nest_host_class_ref
+    let mut member_refs = vec![host.mirror_clazz_ref()?];
+    for member in host.nest_members()? {
+        let Ok(member) = CLASSES.get(&member) else {
+            continue;
+        };
+        if member.nest_host()? == host_name {
+            member_refs.push(member.mirror_clazz_ref()?);
+        }
+    }
+    Ok(HEAP.create_array_with_values("[Ljava/lang/Class;", &member_refs))
 }
 
 /// `java.lang.Class.isRecord0()Z`
