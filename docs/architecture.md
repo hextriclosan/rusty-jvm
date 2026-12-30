@@ -594,7 +594,7 @@ run of any instruction of the class that means the same method looks it up. A fr
 | Instruction | What is kept for the constant | What a later run still does |
 |---|---|---|
 | `invokestatic` | the method, once its class is initialized | nothing: the class needs no look |
-| `invokespecial` | the method | nothing |
+| `invokespecial` | the method | looks whether the object is null: such a call throws |
 | `invokevirtual`, `invokeinterface` | the method of every class of object the instruction was run on | asks the heap for the class of the object |
 
 ```mermaid

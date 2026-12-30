@@ -139,15 +139,25 @@ pub(crate) struct Target {
     /// How many chunks of the operand stack the arguments take as the descriptor of the method
     /// itself has them, the object it is called on not counted.
     argument_chunks: usize,
+    /// Whether the method is a constructor.
+    constructor: bool,
 }
 
 impl Target {
     pub(crate) fn new(method: Arc<JavaMethod>) -> Result<Self> {
         let argument_chunks = argument_chunks(method.get_method_descriptor())?;
+        let constructor = method.name() == "<init>";
         Ok(Self {
             method,
             argument_chunks,
+            constructor,
         })
+    }
+
+    /// Whether the method is a constructor: `invokespecial` calls it on the object that `new`
+    /// just made, or on the one that is constructed, and neither is null.
+    pub(crate) fn is_a_constructor(&self) -> bool {
+        self.constructor
     }
 
     pub(crate) fn method(&self) -> &JavaMethod {
@@ -607,6 +617,16 @@ mod tests {
         // with a third the constant has met more classes than it keeps at hand
         read.keep_of_class(ClassKey::Instance(9), &method("Line", "area", "(I)I"));
         assert!(read.of_the_classes_at_hand().is_none());
+    }
+
+    #[test]
+    fn should_tell_a_constructor_from_every_other_method() {
+        let constructor = Target::new(method("Shape", "<init>", "(I)V")).unwrap();
+        assert!(constructor.is_a_constructor());
+        for (name, descriptor) in [("area", "(IJ)I"), ("init", "()V"), ("<clinit>", "()V")] {
+            let target = Target::new(method("Shape", name, descriptor)).unwrap();
+            assert!(!target.is_a_constructor(), "{name}");
+        }
     }
 
     #[test]
