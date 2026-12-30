@@ -273,17 +273,23 @@ pub fn resolve_method_handle(
             let method_type_ref = build_methodtype_ref(method_or_field_descriptor)?;
             vec![refc.into(), method_type_ref.into()]
         }
-        ReferenceKind::REF_getField => {
+        ReferenceKind::REF_getField
+        | ReferenceKind::REF_getStatic
+        | ReferenceKind::REF_putField
+        | ReferenceKind::REF_putStatic => {
             let field_type_ref = clazz_ref(method_or_field_descriptor)?;
             vec![refc.into(), method_name_ref.into(), field_type_ref.into()]
         }
-        ReferenceKind::REF_getStatic
-        | ReferenceKind::REF_putField
-        | ReferenceKind::REF_putStatic
-        | ReferenceKind::REF_invokeSpecial => {
-            return Err(Error::new_execution(&format!(
-                "resolve_method_handle: Unsupported yet reference kind: {reference_kind:?}"
-            )))
+        // a method that is called as `invokespecial` calls it from the class of the constant
+        ReferenceKind::REF_invokeSpecial => {
+            let method_type_ref = build_methodtype_ref(method_or_field_descriptor)?;
+            let caller_ref = clazz_ref(current_class_name)?;
+            vec![
+                refc.into(),
+                method_name_ref.into(),
+                method_type_ref.into(),
+                caller_ref.into(),
+            ]
         }
     };
     let method_handle_ref = Executor::invoke_non_static_method(

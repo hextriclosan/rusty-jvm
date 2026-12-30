@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A method handle constant of every kind is made: `getStatic`, `putField`, `putStatic` and `invokeSpecial` beside those that were there. A class file of Java 8 has `invokeSpecial` for a reference to a private method (`this::add`): the VM ended with an error there.
 * `Lookup.unreflectGetter`, `unreflectSetter` and `unreflectVarHandle` make a handle of a reflected field. The VM ended with a panic there.
 * `InetAddress.getLocalHost`, `InetAddress.getByName` and `getAllByName` find a host by its name: the VM asks the system for the name of this host and for the addresses of a host. It had no natives for that.
 * `java.lang.StackWalker` walks the stack: `walk` gives the frames of the thread with their classes, methods, descriptors and lines, and `getCallerClass` the class of the caller. The VM had no natives for it.
