@@ -130,6 +130,11 @@ pub(crate) fn set_pending_sync_failed_exception(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/io/SyncFailedException", message)
 }
 
+/// Sets a pending `UnknownHostException` with the given message.
+pub(crate) fn set_pending_unknown_host_exception(message: &str) -> Result<()> {
+    set_pending_exception_with_message("java/net/UnknownHostException", message)
+}
+
 /// Sets a pending `SocketException` with the given message.
 pub(crate) fn set_pending_socket_exception(message: &str) -> Result<()> {
     set_pending_exception_with_message("java/net/SocketException", message)
