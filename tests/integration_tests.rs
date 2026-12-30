@@ -2293,6 +2293,17 @@ fn should_resize_random_access_file() {
 }
 
 #[test]
+fn should_give_the_file_stores() {
+    // the file system of a file with its name, type and space, all file systems, and the key of a
+    // file, which has the number of its device
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.io.filestores.FileStoresExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_create_change_and_delete_files() {
     utils::assert_same_as_reference_jvm_in_new_dir(
         "samples.io.fileoperations.FileOperations",

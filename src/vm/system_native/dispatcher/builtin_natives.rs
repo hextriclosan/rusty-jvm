@@ -173,8 +173,11 @@ jni_types! {
     native_library_impl       : ref   | i32  | jobject      | "Ljdk/internal/loader/NativeLibraries$NativeLibraryImpl;";
     constant_pool             : ref   | i32  | jobject      | "Ljdk/internal/reflect/ConstantPool;";
     unix_file_attrs           : ref   | i32  | jobject      | "Lsun/nio/fs/UnixFileAttributes;";
+    unix_file_store_attrs     : ref   | i32  | jobject      | "Lsun/nio/fs/UnixFileStoreAttributes;";
+    unix_mount_entry          : ref   | i32  | jobject      | "Lsun/nio/fs/UnixMountEntry;";
     first_file                : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$FirstFile;";
     volume_info               : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$VolumeInformation;";
+    disk_free_space           : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;";
 
     // arrays
     byte_array                : ref   | i32  | jbyteArray   | "[B";
@@ -803,6 +806,24 @@ builtin_natives! {
     "sun/nio/fs/UnixNativeDispatcher": static fn rmdir0(path_ptr: long) -> void => sn::platform_native_dispatcher::unix::rmdir0;
     "sun/nio/fs/UnixNativeDispatcher": static fn realpath0(path_ptr: long) -> byte_array => sn::platform_native_dispatcher::unix::realpath0;
     "sun/nio/fs/UnixNativeDispatcher": static fn strerror(errnum: int) -> byte_array => sn::platform_native_dispatcher::unix::strerror;
+    "sun/nio/fs/UnixNativeDispatcher": static fn statvfs0(path_ptr: long, attrs: unix_file_store_attrs) -> void => sn::platform_native_dispatcher::unix::statvfs0;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+    "sun/nio/fs/BsdNativeDispatcher": static fn initIDs() -> void => sn::platform_native_dispatcher::bsd::init_ids;
+    "sun/nio/fs/BsdNativeDispatcher": static fn getfsstat() -> long => sn::platform_native_dispatcher::bsd::getfsstat;
+    "sun/nio/fs/BsdNativeDispatcher": static fn fsstatEntry(iterator: long, entry: unix_mount_entry) -> int => sn::platform_native_dispatcher::bsd::fsstat_entry;
+    "sun/nio/fs/BsdNativeDispatcher": static fn endfsstat(iterator: long) -> void => sn::platform_native_dispatcher::bsd::endfsstat;
+    "sun/nio/fs/BsdNativeDispatcher": static fn getmntonname0(path_ptr: long) -> byte_array => sn::platform_native_dispatcher::bsd::getmntonname0;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+    "sun/nio/fs/LinuxNativeDispatcher": static fn init() -> void => sn::platform_native_dispatcher::linux::init;
+    "sun/nio/fs/LinuxNativeDispatcher": static fn setmntent0(path_ptr: long, mode_ptr: long) -> long => sn::platform_native_dispatcher::linux::setmntent0;
+    "sun/nio/fs/LinuxNativeDispatcher": static fn getmntent0(stream: long, entry: unix_mount_entry, buffer: long, length: int) -> int => sn::platform_native_dispatcher::linux::getmntent0;
+    "sun/nio/fs/LinuxNativeDispatcher": static fn endmntent(stream: long) -> void => sn::platform_native_dispatcher::linux::endmntent;
     }
 
     #[cfg(windows)]
@@ -825,6 +846,9 @@ builtin_natives! {
     "sun/nio/fs/WindowsNativeDispatcher": static fn CloseHandle(handle: long) -> void => sn::platform_native_dispatcher::win::close_handle;
     "sun/nio/fs/WindowsNativeDispatcher": static fn GetVolumePathName0(address_ptr: long) -> string => sn::platform_native_dispatcher::win::get_volume_path_name0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn GetVolumeInformation0(address_ptr: long, info_ref: volume_info) -> void => sn::platform_native_dispatcher::win::get_volume_information0;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn GetLogicalDrives() -> int => sn::platform_native_dispatcher::win::get_logical_drives;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn GetDiskFreeSpaceEx0(address_ptr: long, space_ref: disk_free_space) -> void => sn::platform_native_dispatcher::win::get_disk_free_space_ex0;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn GetDiskFreeSpace0(address_ptr: long, space_ref: disk_free_space) -> void => sn::platform_native_dispatcher::win::get_disk_free_space0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn GetDriveType0(address_handle: long) -> int => sn::platform_native_dispatcher::win::get_drive_type0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn FormatMessage(error_code: int) -> string => sn::platform_native_dispatcher::win::format_message;
     "sun/nio/fs/WindowsNativeDispatcher": static fn GetFullPathName0(address_ptr: long) -> string => sn::platform_native_dispatcher::win::get_full_path_name0;
