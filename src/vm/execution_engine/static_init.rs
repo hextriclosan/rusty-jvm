@@ -52,7 +52,7 @@ impl StaticInit {
         let failure = {
             // Held for as long as the initializer runs, which is Java: a thread that waits here
             // for another one to finish initializing the class waits safe.
-            let guard = safepoint::lock_reentrant(java_class.static_fields_init_state());
+            let guard = safepoint::lock(java_class.static_fields_init_state());
             match guard.get_inner_state() {
                 InnerState::Initialized => return Ok(()), // already initialized, nothing to do
                 InnerState::Initializing => {
@@ -90,8 +90,7 @@ impl StaticInit {
         // are told, whether its own initializer threw or its superclass's did (JVMS §5.5, step 7)
         if let Some(throwable_ref) = failure.throwable_ref() {
             let description = Self::describe_failure(throwable_ref);
-            safepoint::lock_reentrant(java_class.static_fields_init_state())
-                .set_failure(description);
+            safepoint::lock(java_class.static_fields_init_state()).set_failure(description);
         }
         Err(Self::initialization_failure(java_class, failure)?)
     }

@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn should_hold_in_flight_what_a_weak_global_reference_is_resolved_to() {
-        let roots = || JavaThread::roots(JavaThread::frame_roots());
+        let roots = || JavaThread::roots(Vec::new());
         let _frame = NativeFrame::enter();
         let in_flight = JavaThread::in_flight();
         let (local, global, weak) = (new_local(9101), new_global(9102), new_weak_global(9103));

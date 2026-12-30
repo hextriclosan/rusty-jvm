@@ -1,5 +1,6 @@
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::known_field::KnownField;
 use crate::vm::safepoint;
 use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
@@ -78,11 +79,17 @@ struct Waking {
 impl Parker {
     /// `LockSupport.park`: takes the permit if it is granted, and waits for it otherwise, for
     /// `timeout` at most. Returns with the permit taken, whether it was granted or not: the
-    /// wait may end for no reason, as that of `park` may.
+    /// wait may end for no reason, as that of `park` may. The thread has the state of one that
+    /// waits only if it does.
     pub(crate) fn park(&self, timeout: Option<Duration>) {
         let mut waking = self.waking.lock();
         if !waking.permit {
+            set_current_thread_status(match timeout {
+                Some(_) => thread_status::TIMED_WAITING,
+                None => thread_status::WAITING,
+            });
             self.wait(&mut waking, timeout);
+            set_current_thread_status(thread_status::RUNNABLE);
         }
         waking.permit = false;
     }
@@ -134,23 +141,18 @@ pub(crate) fn next_eetop() -> i64 {
     NEXT_EETOP.fetch_add(1, Ordering::Relaxed)
 }
 
+static HOLDER_OF_A_THREAD: KnownField = KnownField::new("java/lang/Thread", "holder");
+static STATUS_OF_A_HOLDER: KnownField =
+    KnownField::new("java/lang/Thread$FieldHolder", "threadStatus");
+
 /// Writes `status` (a [`thread_status`] value) into `thread_ref`'s `Thread$FieldHolder.threadStatus`,
 /// which is what `Thread.getState()` reports. Best-effort: any failure to reach the field is ignored
 /// (thread state is observational and must never break the operation that updates it).
 pub(crate) fn set_thread_status(thread_ref: i32, status: i32) {
-    let Ok(holder) = HEAP.get_object_field_value(thread_ref, "java/lang/Thread", "holder") else {
-        return;
-    };
-    match holder.first() {
-        // A live thread always has its FieldHolder; only write when it's actually present so we
-        // don't push a null ref through `set_object_field_value`'s error path on every update.
-        Some(&holder_ref) if holder_ref != 0 => {
-            let _ = HEAP.set_object_field_value(
-                holder_ref,
-                "java/lang/Thread$FieldHolder",
-                "threadStatus",
-                vec![status],
-            );
+    match HOLDER_OF_A_THREAD.reference(thread_ref) {
+        // A live thread always has its FieldHolder; only write when it's actually present.
+        Ok(holder_ref) if holder_ref != 0 => {
+            let _ = STATUS_OF_A_HOLDER.set_int(holder_ref, status);
         }
         _ => {
             debug!("set_thread_status: thread {thread_ref} has no holder; skipping status update")

@@ -842,7 +842,7 @@ pub(crate) fn ensure_class_initialized0(_this: i32, class_ref: i32) -> Result<()
 /// `jdk.internal.misc.Unsafe.shouldBeInitialized0(Ljava/lang/Class;)Z`
 pub(crate) fn should_be_initialized0(_this: i32, class_ref: i32) -> Result<bool> {
     let klass = klass(class_ref)?;
-    let guard = safepoint::lock_reentrant(klass.static_fields_init_state());
+    let guard = safepoint::lock(klass.static_fields_init_state());
     Ok(guard.get_inner_state() != Initialized)
 }
 
