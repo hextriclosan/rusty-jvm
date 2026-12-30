@@ -105,7 +105,8 @@ its parent announces it.
 - global JNI references;
 - the reference objects the collector cleared that the Reference Handler has not taken yet
   (§3);
-- interned strings.
+- interned strings;
+- the two beans of the heap that `java.lang.management` gives (§8).
 
 No class is ever unloaded and no interned string is ever dropped, so these two grow with the
 program.
@@ -429,6 +430,20 @@ down; and how long the collection took once the world was stopped.
 `-Xlog:gc*` does the same. Nothing else of what `-Xlog` takes on HotSpot is read: no other
 tags, levels, outputs or decorations.
 
+### From the program: `java.lang.management`
+
+A program asks the same of the beans of the platform. The natives are in
+`vm/system_native/management/memory.rs`, and `vm/gc/history.rs` has what the collections did.
+
+| Bean | What it is here |
+|---|---|
+| `MemoryMXBean` | the heap: what its objects take, its capacity and its maximum (§4). `setVerbose` turns `-Xlog:gc` on and off |
+| `MemoryPoolMXBean` | one pool, `Heap`: the same, with the peak, and with what the last collection left |
+| `GarbageCollectorMXBean` | one collector, `Mark Sweep`: how many collections there were, how long the world was stopped for them, and the `GcInfo` of the last one |
+
+HotSpot has a pool for each generation, and some outside the heap, and names them and its
+collectors differently.
+
 ## 9. Testing
 
 `tests/integration_tests_gc.rs` runs `GcRootsExample`, which holds objects in each of the
@@ -511,6 +526,10 @@ tested nothing.
 - **Letting go of a variable after its last use.** A variable that is in scope holds its
   object whether it is read again or not (§2). HotSpot's compiled code does not hold it; its
   interpreter does.
+- **The memory outside the heap for a program.** `MemoryMXBean.getNonHeapMemoryUsage()` has
+  nothing in use, and there is no pool for it.
+- **Thresholds and notifications of the beans.** The pool supports no threshold, and nobody
+  is told of a collection. There is no dump of the heap.
 - **A limit on what the VM allocates for itself.** It is collected at the next poll at the
   earliest, and never refused (§4).
 - **A bound on the memory of the process.** `-Xmx` bounds the heap in the sizes its objects

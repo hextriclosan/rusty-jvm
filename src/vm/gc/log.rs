@@ -27,6 +27,16 @@ pub(super) fn init(jvm_options: &[String]) {
     ENABLED.store(asked_for(jvm_options), Ordering::Relaxed);
 }
 
+/// Whether the collections are logged.
+pub(crate) fn is_logged() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Turns the log on or off, as `MemoryMXBean.setVerbose` does.
+pub(crate) fn set_logged(logged: bool) {
+    ENABLED.store(logged, Ordering::Relaxed);
+}
+
 /// Whether one of `jvm_options` selects the `gc` tag for the log: `-Xlog:gc`, or `-Xlog:gc*`,
 /// which adds the tags HotSpot logs along with it and there are none of here. Nothing else of
 /// what `-Xlog` takes on HotSpot is read: no other tags, levels, outputs or decorations.
@@ -39,7 +49,7 @@ fn asked_for(jvm_options: &[String]) -> bool {
 /// Logs `collection`, the one with the number `number`, which ran for `cause` and stopped the
 /// world for `pause`.
 pub(super) fn collection(number: u64, cause: Cause, collection: &Collection, pause: Duration) {
-    if !ENABLED.load(Ordering::Relaxed) {
+    if !is_logged() {
         return;
     }
     let uptime = STARTED.get().map(Instant::elapsed).unwrap_or_default();

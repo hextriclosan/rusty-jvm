@@ -55,11 +55,14 @@
 //! No class is ever unloaded, and no interned string is ever dropped.
 
 pub(crate) mod finalization;
+mod history;
 mod log;
 pub(crate) mod references;
 mod room;
 mod roots;
 
+pub(crate) use history::{history, peak_used, reset_peak_used};
+pub(crate) use log::{is_logged, set_logged};
 pub(crate) use references::SoftReferences;
 pub(crate) use room::{make_room, make_room_for_array, make_room_for_arrays, out_of_memory_error};
 
@@ -74,7 +77,7 @@ use parking_lot::Mutex;
 use references::{Referent, ReferentField, Strength};
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use tracing::trace;
@@ -131,9 +134,6 @@ pub(crate) struct Collection {
 
 /// Whether `-XX:+GCStressAtSafepoints` is on.
 static STRESS: AtomicBool = AtomicBool::new(false);
-
-/// How many collections there have been.
-static COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// What the collector has to know of the instances of a class to follow their references. A
 /// class has its fields for good, so this is found out once.
@@ -234,6 +234,7 @@ fn collect_stopped(
 ) -> Result<Collection> {
     let started = Instant::now();
     let used_before = HEAP.used();
+    let capacity_before = HEAP.capacity();
     let before = HEAP.object_count();
 
     let mut marks = Marks::new(HEAP.next_reference(), soft);
@@ -278,8 +279,8 @@ fn collect_stopped(
         cleared: cleared.len(),
         soft_kept: marks.soft_kept,
     };
-    let number = COLLECTIONS.fetch_add(1, Ordering::Relaxed);
-    log::collection(number, cause, &collection, started.elapsed());
+    let (number, pause) = history::record(started, capacity_before, collection);
+    log::collection(number, cause, &collection, pause);
     trace!("collected ({cause}): {collection:?}");
     Ok(collection)
 }

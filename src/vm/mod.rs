@@ -36,6 +36,7 @@ use crate::vm::perf_data::init_perf_file;
 use crate::vm::properties::resolve_classpath;
 use crate::vm::properties::system_properties::init_system_properties;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
+use crate::vm::system_native::management;
 use crate::vm::system_native::properties_provider::properties::is_bigendian;
 use crate::vm::system_native::system::start_nano_time;
 use crate::vm::system_native::thread;
@@ -77,6 +78,7 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
     gc::init(arguments.jvm_options(), arguments.advanced_jvm_options());
     jit::init(arguments.jvm_options(), arguments.advanced_jvm_options())?;
     init_system_properties(arguments)?;
+    management::runtime::init(arguments);
     gc::finalization::init(arguments.java_launcher_options())?;
 
     // Java's main thread runs on an OS thread of its own, as HotSpot's launcher has it, so that

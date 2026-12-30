@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* `java.lang.management` tells of the runtime, the classes, the heap and its collector, and the operating system, and the platform `MBeanServer` works. The VM did not have the library of the package, and a Minecraft server logged an error. The threads are not there yet. `ProcessHandle.current()` gives the process
 * The main thread is alive for `Thread.isAlive`, another thread can join it, and it ends when `main` does. An exception that ends `main` is told of at once and not after the last thread ended, and with no empty line after it
 * `Thread.getStackTrace` gives the stack of a thread that waits, sleeps or is blocked, and at once. It was empty, and took two seconds. A thread in `LockSupport.park` is `WAITING` or `TIMED_WAITING`, where it was `RUNNABLE`
 * `Files.copy` copies a file, a directory and a link on Linux and macOS, with the attributes if the program asks for them. A program reads and changes the permissions, the owner, the group, the times and the user-defined attributes of a file, `Files.probeContentType` gives the type of a file on macOS, and a directory stream is a `SecureDirectoryStream`. `creationTime()` is the time when the file was made. The VM had no natives for them

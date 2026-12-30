@@ -35,6 +35,7 @@ Objects that are no longer reachable are reclaimed by a mark and sweep garbage c
 - [java.nio][java.nio-api] (partially)
 - [java.util.zip][java.util.zip-api] (partially)
 - [java.lang.System][java.lang.system-api] (most features)
+- [java.lang.management][java.lang.management-api] (partially)
 - [JAR-files][jar] loading and execution
 - [Shared libraries loading and execution][jni-lib-load] (partially)
 - [Java Native Interface Functions][jni-funcs] (partially)
@@ -235,6 +236,7 @@ and implement new native methods.
 [java.lang.reflect-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/package-summary.html
 [java.lang.thread-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.html
 [java.util.zip-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/zip/package-summary.html
+[java.lang.management-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.management/java/lang/management/package-summary.html
 [java.lang.system-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/System.html
 [jar]: https://docs.oracle.com/en/java/javase/25/docs/specs/jar/jar.html
 [jni-lib-load]: https://docs.oracle.com/en/java/javase/25/docs/specs/jni/design.html#compiling-loading-and-linking-native-methods
