@@ -170,14 +170,13 @@ pub(super) fn count_a_wait(method: &FrameMethod) -> bool {
 /// interpreter had not found, for each byte of the code of the method, before the method is
 /// looked at again.
 ///
-/// To compile a method takes 8 microseconds for each of its instructions, which is 170,000
-/// machine instructions, or some 90,000 for a byte of its code. An instruction that waits
+/// To compile a method takes 6 microseconds for each of its instructions, which is 100,000
+/// machine instructions, or some 57,000 for a byte of its code. An instruction that waits
 /// takes about 260 machine instructions more than it takes in code that has what it names.
-/// So the waits of a method have taken what new code takes to make when there are 350 of
+/// So the waits of a method have taken what new code takes to make when there are 220 of
 /// them for each byte of the method: before that the VM cannot know that new code gives
 /// back what it takes, and long after that it has lost more by waiting than new code takes.
-/// The method is looked at a little before, as a program that waits so much mostly goes on
-/// so.
+/// The method is looked at when its waits have taken about that.
 ///
 /// A count that does not ask for the size of the method compiles the large ones too early.
 /// With 1,000 waits for any method, the sort of the performance tests took 23% more machine

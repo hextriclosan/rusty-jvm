@@ -22,6 +22,15 @@ use std::sync::Mutex;
 pub(super) const QUIET_IN_THE_LOG: &str = "cranelift_jit=warn,cranelift_codegen=warn,\
      cranelift_frontend=warn,cranelift_module=warn,cranelift_native=warn,regalloc2=warn";
 
+/// Whether Cranelift verifies a function before it makes machine code of it: it looks whether
+/// the instructions that `translate` wrote are well formed, at several places of a compile.
+///
+/// What the verifier finds is a fault of the compiler of the VM, not of a program, and it
+/// takes a third of the time of a compile. So it is on in a build with debug assertions,
+/// which is every build that CI tests and a debug build of a developer, and off in a plain
+/// release build.
+const VERIFIES: bool = cfg!(debug_assertions);
+
 /// A function of machine code that adds two numbers: what the generator makes to try itself.
 pub(super) type Sum = extern "C" fn(i64, i64) -> i64;
 
@@ -65,6 +74,9 @@ impl Generator {
             .map_err(|error| error.to_string())?;
         flags
             .set("is_pic", "false")
+            .map_err(|error| error.to_string())?;
+        flags
+            .set("enable_verifier", if VERIFIES { "true" } else { "false" })
             .map_err(|error| error.to_string())?;
         let isa = cranelift_native::builder()
             .map_err(|message| message.to_string())?
@@ -213,6 +225,32 @@ mod tests {
         let generator = Generator::for_this_machine().unwrap();
         generator.tries_itself().unwrap();
         generator.tries_itself().unwrap();
+    }
+
+    #[test]
+    fn should_verify_a_function_in_a_build_with_debug_assertions_only() {
+        let generator = Generator::for_this_machine().unwrap();
+        let module = generator.module.lock().unwrap();
+        let verifies = module.0.isa().flags().enable_verifier();
+        assert_eq!(verifies, cfg!(debug_assertions));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn should_refuse_a_function_that_the_verifier_finds_a_fault_in() {
+        let generator = Generator::for_this_machine().unwrap();
+        // a function that is to return a value, and returns none
+        let refused = generator.generate(0, 1, |builder, _, _| {
+            builder.ins().return_(&[]);
+            Ok(())
+        });
+        let Err(reason) = refused else {
+            panic!("a function with a fault was generated");
+        };
+        assert!(reason.contains("Verifier"), "{reason}");
+        // the generator goes on after it
+        let sum = generator.sum().unwrap();
+        assert_eq!(sum(40, 2), 42);
     }
 
     #[test]
