@@ -92,8 +92,10 @@ public class SelectorsExample {
         });
         interrupter.start();
         int ready = selector.select();
+        // a join throws while the interrupt is there, if the other thread has not ended yet
+        boolean interrupted = Thread.interrupted();
         interrupter.join();
-        System.out.println("interrupted: " + ready + " " + Thread.interrupted());
+        System.out.println("interrupted: " + ready + " " + interrupted);
 
         Thread closer = new Thread(() -> {
             sleep(30);
