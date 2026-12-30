@@ -69,6 +69,10 @@ pub(crate) fn available0(obj_ref: i32) -> Result<i32> {
     let Some(mut file) = get_by_raw_id(obj_ref, FileInputStream)? else {
         return Ok(0);
     };
+    #[cfg(unix)]
+    if let Some(waiting) = waiting_input(&file) {
+        return Ok(waiting);
+    }
     let current_pos = match file.stream_position() {
         Ok(p) => p,
         Err(e) => {
@@ -94,6 +98,23 @@ pub(crate) fn available0(obj_ref: i32) -> Result<i32> {
         available as i32
     };
     Ok(available)
+}
+
+/// How many bytes a pipe, a terminal or a socket has for whoever reads it, `None` for a `file` that
+/// is none of them: such a file has no position and no size.
+#[cfg(unix)]
+fn waiting_input(file: &std::fs::File) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileTypeExt;
+
+    let of = file.metadata().ok()?.file_type();
+    if !(of.is_fifo() || of.is_char_device() || of.is_socket()) {
+        return None;
+    }
+    let mut waiting = 0;
+    // SAFETY: the file is open, and the call writes the one number.
+    let told = unsafe { nix::libc::ioctl(file.as_raw_fd(), nix::libc::FIONREAD, &mut waiting) };
+    (told >= 0).then_some(waiting)
 }
 
 /// `java.io.FileInputStream.readBytes([BII)I`

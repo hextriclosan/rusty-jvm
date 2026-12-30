@@ -142,9 +142,57 @@ impl OsThread {
     }
 }
 
+/// Names the calling thread `name` in the system, as much of it as the system takes.
+#[cfg(unix)]
+pub(crate) fn name_current(name: &str) {
+    /// The bytes of a name, without the zero after it.
+    const MOST: usize = if cfg!(target_os = "linux") { 15 } else { 63 };
+    let name = name.replace('\0', "");
+    let name = &name[..name.floor_char_boundary(MOST)];
+    let name = std::ffi::CString::new(name).expect("the zeros were taken out");
+    // SAFETY: the name ends with a zero, and has a length that the system takes. If it does not
+    // take it for another reason, the thread keeps the name it has.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        nix::libc::pthread_setname_np(nix::libc::pthread_self(), name.as_ptr());
+        #[cfg(target_os = "macos")]
+        nix::libc::pthread_setname_np(name.as_ptr());
+    }
+}
+
+/// Threads of Windows get no name.
+#[cfg(windows)]
+pub(crate) fn name_current(_name: &str) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn should_name_a_thread_with_what_the_system_takes() {
+        let name = || {
+            let mut name = [0; 128];
+            // SAFETY: there is room for a name of the length that is told.
+            unsafe {
+                let this = nix::libc::pthread_self();
+                nix::libc::pthread_getname_np(this, name.as_mut_ptr(), name.len());
+                std::ffi::CStr::from_ptr(name.as_ptr())
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        std::thread::spawn(move || {
+            name_current("a reader");
+            assert_eq!(name(), "a reader");
+            let long = "a name that is long for each of the systems ".repeat(3);
+            name_current(&long);
+            assert!(name().len() >= 15 && long.starts_with(&name()));
+        })
+        .join()
+        .unwrap();
+    }
     use std::time::Instant;
 
     #[test]

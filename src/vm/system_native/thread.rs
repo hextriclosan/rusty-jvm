@@ -9,6 +9,7 @@ use crate::vm::helper::vec_to_i64;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::stack::stack_frames_util::{StackElement, StackFramesUtil};
+use crate::vm::system_native::string::get_utf8_string_by_ref;
 use crate::vm::system_native::{stack_trace_element, throwable};
 use crate::vm::{monitor, safepoint, threads};
 use std::time::{Duration, Instant};
@@ -71,6 +72,16 @@ static mut NEXT_TID_OFFSET: i64 = 4; // todo: should have volatile semantics
 /// `java/lang/Thread.getNextThreadIdOffset()J`
 pub(crate) fn get_next_threadid_offset() -> Result<i64> {
     Ok(&raw const NEXT_TID_OFFSET as i64) // todo: `NEXT_TID_OFFSET` should have volatile semantics
+}
+
+/// `java/lang/Thread.setNativeName(Ljava/lang/String;)V`
+///
+/// Gives the thread of the system the name, for whoever looks at the process from outside. The
+/// JDK calls it on the thread itself.
+pub(crate) fn set_native_name(_this: i32, name_ref: i32) -> Result<()> {
+    let name = get_utf8_string_by_ref(name_ref)?;
+    crate::vm::os_thread::name_current(&name);
+    Ok(())
 }
 
 /// `java/lang/Thread.setPriority0(I)V`
