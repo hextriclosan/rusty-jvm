@@ -24,6 +24,7 @@ pub(crate) mod native_libraries;
 pub(crate) mod native_seed_generator;
 #[cfg(unix)]
 mod native_thread;
+pub(crate) mod net;
 mod network_interface;
 mod null_pointer_exception;
 pub(crate) mod object;

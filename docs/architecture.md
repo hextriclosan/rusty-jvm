@@ -1224,6 +1224,11 @@ sequenceDiagram
   `platform`. A printed line is the same.
 - **The stack of a thread that waits or sleeps is empty** for another thread that asks for
   it ([threading.md](threading.md) §13).
+- **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
+  for datagrams, for multicast, for urgent data and for selectors, none of the options that
+  only some systems have, and none for Windows. The VM sends no signal to a thread that waits
+  in a call of the system (`NativeThread`), so on Linux such a thread can go on waiting after
+  another thread closes its socket.
 - **An uncaught exception ends in an empty line** on the standard error, after its stack
   trace.
 - **The `IllegalArgumentException` of the native has less in it.** It has no cause, and it

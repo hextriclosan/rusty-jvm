@@ -4679,6 +4679,40 @@ fn should_move_and_link_files() {
     );
 }
 
+// On Windows the JDK has other natives for these, which the VM does not have yet.
+#[cfg(unix)]
+#[test]
+fn should_connect_by_sockets() {
+    // A server and a client of TCP on this machine, each in a thread of its own: by the
+    // channels of `java.nio`, with reads and writes of more than one buffer, options and the
+    // end of one side; by the sockets of `java.net`, with a port that is taken and with limits
+    // of time that run out; and by channels that do not wait. A port where nobody listens
+    // refuses each of them.
+    assert_success(
+        "samples.net.sockets.SocketsExample",
+        "a server channel listens on 127.0.0.1, on a port of its own: true, reuses its address: true\n\
+         the server has a connection from 127.0.0.1, on its port: true, from another port: true\n\
+         options: no delay true, keep alive true, linger -1 then 5, a receive buffer of 16 K or more: true\n\
+         the server read: ping\n\
+         the server wrote 5 bytes, and then read: -1\n\
+         the client was connected: true, to the port of the server: true\n\
+         the client read 5 bytes: PI and NG!\n\
+         the port is taken: Address already in use\n\
+         nobody came: Accept timed out\n\
+         a socket from 127.0.0.1 to 127.0.0.1, connected: true\n\
+         the server read 'h', and 5 more are there: ello\n\
+         nothing more: Read timed out\n\
+         the end: -1\n\
+         the client read: bye\n\
+         no connection yet: true\n\
+         connected with no wait: true, nothing to read: 0\n\
+         then: x\n\
+         a socket: ConnectException, Connection refused\n\
+         a channel: ConnectException, Connection refused\n\
+         a channel that does not wait: ConnectException, true\n",
+    );
+}
+
 #[test]
 fn should_support_exceptions() {
     let expected_error_text = if cfg!(windows) {
