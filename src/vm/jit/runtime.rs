@@ -88,6 +88,8 @@ pub(crate) struct Compiled {
     /// How many instructions of the code go by the handler for want of what the interpreter
     /// had not found when the code was made ([`step_that_waits`]).
     waiting: usize,
+    /// What the code has of the methods that it calls, in one number (`translate::called_in`).
+    called: u64,
 }
 
 impl Compiled {
@@ -101,12 +103,14 @@ impl Compiled {
     /// given here: the door has the one call.
     ///
     /// `waiting` is how many instructions of the code go by the handler for want of what the
-    /// interpreter had not found when the code was made.
-    pub(super) fn new(entry: Entry, blocks: Blocks, waiting: usize) -> Self {
+    /// interpreter had not found when the code was made, and `called` is what the code has of the
+    /// methods that it calls, in one number.
+    pub(super) fn new(entry: Entry, blocks: Blocks, waiting: usize, called: u64) -> Self {
         Self {
             entry,
             blocks,
             waiting,
+            called,
         }
     }
 
@@ -114,6 +118,12 @@ impl Compiled {
     /// had not found when the code was made.
     pub(super) fn waiting(&self) -> usize {
         self.waiting
+    }
+
+    /// What the code has of the methods that it calls, in one number: code that is made when the
+    /// calls have met more has another.
+    pub(super) fn called(&self) -> u64 {
+        self.called
     }
 
     /// The blocks that the code was made by. Every code of a method is cut into the same
@@ -290,6 +300,32 @@ impl Context<'_, '_> {
             .map_or(LEFT, |number| number as i64)
     }
 
+    /// Counts for `method` that its code had the VM do what newer code can do by itself
+    /// (`policy::count_a_wait`). Returns whether the frame of the method is to leave the code, and
+    /// `None` if the compiler panicked: the panic is kept as one of a step is, as the code has
+    /// nothing that tells how to unwind it.
+    fn counts_a_wait(&mut self, method: &'static FrameMethod) -> Option<bool> {
+        let counts = || super::policy::count_a_wait(method);
+        match std::panic::catch_unwind(AssertUnwindSafe(counts)) {
+            Ok(leaves) => Some(leaves),
+            Err(panic) => {
+                self.panicked = Some(panic);
+                None
+            }
+        }
+    }
+
+    /// Counts a call that the VM makes for the code of the frame on top, as [`counts_a_wait`]
+    /// counts and returns: code makes a call of a method that it knows by itself, or has the
+    /// method inside. It comes here for an object of a class that the call had not met when the
+    /// code was made, and where the instructions of a method inside gave up.
+    ///
+    /// [`counts_a_wait`]: Context::counts_a_wait
+    fn counts_a_call(&mut self) -> Option<bool> {
+        let caller = self.frames.last().map(StackFrame::method);
+        caller.map_or(Some(false), |caller| self.counts_a_wait(caller))
+    }
+
     /// The method that a call of compiled code on an object calls by the constant `called`,
     /// for [`call_virtual`]: what the interpreter keeps for the class of the object, if it is
     /// a method that the code can call by itself ([`runs_in_a_frame`]). The frame on top has
@@ -450,7 +486,7 @@ pub(super) fn method_to_have_inside(
 }
 
 /// How compiled code tells which method a call on an object runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ToldBy {
     /// By the id of the class of the object: the call has met one class or two.
     TheClass,
@@ -689,6 +725,12 @@ unsafe fn call_on_an_object(
         let (of_the_code, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
         match of_the_code.method_of_the_object((pc, depth), called) {
             Some(method) => {
+                match of_the_code.counts_a_call() {
+                    Some(false) => {}
+                    // the frame is in the newest code when the call has returned to it
+                    Some(true) => return step(context, pc, depth, next_pc),
+                    None => return LEFT,
+                }
                 let call = CallOfCode::OnAnObject(&method);
                 of_the_code.frame_of_a_call((pc, depth, next_pc), called, call)
             }
@@ -721,8 +763,13 @@ unsafe fn call(
     let next_pc = pc + BYTES_OF_A_CALL;
     let entered = {
         // SAFETY: as in `step`, and a constant is kept for good.
-        let (context, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
-        context.frame_of_a_call((pc, depth, next_pc), called, call)
+        let (of_the_code, called) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*called) };
+        match of_the_code.counts_a_call() {
+            Some(false) => {}
+            Some(true) => return step(context, pc, depth, next_pc),
+            None => return LEFT,
+        }
+        of_the_code.frame_of_a_call((pc, depth, next_pc), called, call)
     };
     // SAFETY: what the caller says, and the frame of the method is on top.
     unsafe { enter_for_a_call(context, entered, next_pc) }
@@ -953,17 +1000,9 @@ pub(super) extern "C" fn step_that_waits(
     let (Some(method), None, None) = (method, &context.failed, &context.panicked) else {
         return gone;
     };
-    // a panic of the compiler is kept as one of a step is: the code has nothing that tells
-    // how to unwind it
-    let leaves =
-        std::panic::catch_unwind(AssertUnwindSafe(|| super::policy::count_a_wait(method)));
-    match leaves {
-        Ok(false) => gone,
-        Ok(true) => LEFT,
-        Err(panic) => {
-            context.panicked = Some(panic);
-            LEFT
-        }
+    match context.counts_a_wait(method) {
+        Some(false) => gone,
+        _ => LEFT,
     }
 }
 

@@ -129,7 +129,8 @@ fn compile(method: &FrameMethod) {
 
 /// Looks again at `method`, whose code has waited long for what the interpreter had not
 /// found when the code was made, and compiles it again if the interpreter has found any of
-/// it since: code that is made now has fewer instructions that wait. The new code is the
+/// it since: code that is made now has fewer instructions that wait, or has methods
+/// inside, or calls methods by itself, whose classes had not been met. The new code is the
 /// code of the method from here on, and `-Xlog:jit` tells what became of the method in a line
 /// that starts with `again`.
 ///
@@ -144,24 +145,27 @@ fn compile_again(method: &FrameMethod) {
     if !of_method.can_be_compiled_again() {
         return;
     }
-    if waiting_now(method, has) < has.waiting() {
+    if has_more_now(method, has) {
         compile_now(method, true);
     } else {
         of_method.count_the_waits_anew();
     }
 }
 
-/// How many instructions of `method`, which has the code `has`, would wait for what the
-/// interpreter has not found, in code that is made now.
+/// Whether code of `method` that is made now does more by itself than `has`, the code that the
+/// method has: fewer of its instructions wait for what the interpreter has not found, or it has
+/// other methods inside, or calls others on objects.
 #[cfg(feature = "jit")]
-fn waiting_now(method: &FrameMethod, has: &runtime::Compiled) -> usize {
-    translate::waiting_in(method.code(), has.blocks(), method.refs())
+fn has_more_now(method: &FrameMethod, has: &runtime::Compiled) -> bool {
+    let (code, blocks, refs) = (method.code(), has.blocks(), method.refs());
+    translate::waiting_in(code, blocks, refs) < has.waiting()
+        || translate::called_in(code, blocks, refs) != has.called()
 }
 
 /// A build without the feature `jit` makes no code, and none again.
 #[cfg(not(feature = "jit"))]
-fn waiting_now(_: &FrameMethod, _: &runtime::Compiled) -> usize {
-    usize::MAX
+fn has_more_now(_: &FrameMethod, _: &runtime::Compiled) -> bool {
+    false
 }
 
 /// [`compile`], for the first code of a method or, if `again` is set, for code that takes
@@ -195,6 +199,8 @@ fn translated(
     refs: Option<&'static Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
     let of_the_method = translate::frames::OfTheMethod::of(method);
+    // read before the code is made: a class that is met meanwhile is one that the code lacks
+    let called = translate::called_in(method.code(), &blocks, refs);
     let translated = translate::translate(
         generator()?,
         method.code(),
@@ -204,7 +210,7 @@ fn translated(
         of_the_method,
     )?;
 
-    let compiled = runtime::Compiled::new(translated.entry, blocks, translated.waiting);
+    let compiled = runtime::Compiled::new(translated.entry, blocks, translated.waiting, called);
     Ok((compiled, translated.made))
 }
 

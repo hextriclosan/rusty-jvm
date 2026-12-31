@@ -33,6 +33,8 @@
 use super::{frames, inside, known, Call, Code};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
+use crate::vm::method_area::java_class::Refs;
+use crate::vm::method_area::method_refs::MethodRef;
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, which
 /// the method runs with an operand stack of `depth` slots, if it is one of these, with a
@@ -45,30 +47,14 @@ pub(super) fn translate(
     pc: usize,
     depth: usize,
 ) -> bool {
-    let call = match op {
-        INVOKESTATIC => Call::Static,
-        INVOKESPECIAL => Call::Special,
-        INVOKEVIRTUAL => Call::Virtual,
-        INVOKEINTERFACE => Call::Interface,
-        _ => return false,
-    };
-    let index = u16::from_be_bytes([operands[0], operands[1]]);
-    if call == Call::Static {
+    if op == INVOKESTATIC {
+        let index = u16::from_be_bytes([operands[0], operands[1]]);
         if let Some(known) = known::known(code.refs, index) {
             known::translate(code, known, depth);
             return true;
         }
     }
-    let called = code.refs.and_then(|refs| match call {
-        Call::Static => method_of_a_call(refs, index, false),
-        Call::Special => method_of_a_call(refs, index, true),
-        Call::Virtual => constant_of_a_call_on_an_object(refs, index, None),
-        // the chunks of the call and a zero come after the index
-        Call::Interface => {
-            constant_of_a_call_on_an_object(refs, index, Some([operands[2], operands[3]]))
-        }
-    });
-    let Some(called) = called else {
+    let Some((call, called)) = call_by(code.refs, op, operands) else {
         return false;
     };
     // a small method that the VM never looks into is no call: the code has its instructions
@@ -81,4 +67,32 @@ pub(super) fn translate(
     }
     code.call(call, called, pc, depth);
     true
+}
+
+/// The call that the instruction `op` with the operands `operands` is, and the constant that it
+/// calls by, if it is one of the four, with a constant that the interpreter has read and a method
+/// that the code can call. `refs` is what the interpreter has found of the class of the method.
+pub(super) fn call_by(
+    refs: Option<&'static Refs>,
+    op: u8,
+    operands: &[u8],
+) -> Option<(Call, &'static MethodRef)> {
+    let call = match op {
+        INVOKESTATIC => Call::Static,
+        INVOKESPECIAL => Call::Special,
+        INVOKEVIRTUAL => Call::Virtual,
+        INVOKEINTERFACE => Call::Interface,
+        _ => return None,
+    };
+    let index = u16::from_be_bytes([operands[0], operands[1]]);
+    let called = refs.and_then(|refs| match call {
+        Call::Static => method_of_a_call(refs, index, false),
+        Call::Special => method_of_a_call(refs, index, true),
+        Call::Virtual => constant_of_a_call_on_an_object(refs, index, None),
+        // the chunks of the call and a zero come after the index
+        Call::Interface => {
+            constant_of_a_call_on_an_object(refs, index, Some([operands[2], operands[3]]))
+        }
+    });
+    Some((call, called?))
 }

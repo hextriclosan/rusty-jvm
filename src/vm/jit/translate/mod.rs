@@ -64,6 +64,7 @@ use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
 use super::log::Made;
+use super::policy;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
     layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
@@ -84,6 +85,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch};
 use inside::{Inside, Meeting};
 use std::ffi::c_void;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -144,22 +146,60 @@ pub(in crate::vm::jit) fn waiting_in(
     blocks: &Blocks,
     refs: Option<&'static Refs>,
 ) -> usize {
-    let mut waiting = 0;
-    // a block that the method does not get to has no code
-    let with_code = blocks.blocks().iter().filter(|block| block.depth.is_some());
-    for block in with_code {
-        let mut pc = block.start;
-        while pc < block.end {
-            let length = instruction_length(code, pc).filter(|length| *length > 0);
-            let operands = length.and_then(|length| code.get(pc + 1..pc + length));
-            let (Some(length), Some(operands)) = (length, operands) else {
-                break;
-            };
-            waiting += usize::from(waits_for_what_is_not_found(refs, code[pc], operands));
-            pc += length;
+    instructions_with_code(code, blocks)
+        .filter(|(_, op, operands)| waits_for_what_is_not_found(refs, *op, operands))
+        .count()
+}
+
+/// What code that is made now has of the methods that it calls, in one number: which it has inside,
+/// and which of the methods of objects it calls by itself. It is another number if a call has met
+/// more since, and code that is made then goes less often by the VM. `code`, `blocks` and `refs` are
+/// as for [`waiting_in`].
+pub(in crate::vm::jit) fn called_in(
+    code: &[u8],
+    blocks: &Blocks,
+    refs: Option<&'static Refs>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for (_, op, operands) in instructions_with_code(code, blocks) {
+        let Some((call, called)) = calls::call_by(refs, op, operands) else {
+            continue;
+        };
+        if policy::inlines() {
+            if let Some(within) = inside::plan_from_the_outside(call, called) {
+                within.hash(&mut hasher);
+            }
+        }
+        if matches!(call, Call::Virtual | Call::Interface) {
+            // in any order: which method the most classes have can change with each class
+            let told = frames::told_to_call(called).map(|told| {
+                let mut hasher = DefaultHasher::new();
+                told.hash(&mut hasher);
+                hasher.finish()
+            });
+            told.fold(0, |all, one| all ^ one).hash(&mut hasher);
         }
     }
-    waiting
+    hasher.finish()
+}
+
+/// The instructions of the method with the code `code`, cut into `blocks`, each by its place, its
+/// opcode and its operands. A block that the method does not get to has no code.
+fn instructions_with_code<'a>(
+    code: &'a [u8],
+    blocks: &'a Blocks,
+) -> impl Iterator<Item = (usize, u8, &'a [u8])> {
+    let with_code = blocks.blocks().iter().filter(|block| block.depth.is_some());
+    with_code.flat_map(move |block| {
+        let mut pc = block.start;
+        std::iter::from_fn(move || {
+            let at = pc;
+            let length =
+                instruction_length(code, at).filter(|length| at < block.end && *length > 0)?;
+            pc += length;
+            Some((at, code[at], code.get(at + 1..at + length)?))
+        })
+    })
 }
 
 // No block has the number that tells the code to go on, or the one that tells it to leave.

@@ -145,9 +145,12 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
         OfTheMethod::of(method),
     )
     .unwrap();
-    method
-        .jit()
-        .keep(Compiled::new(translated.entry, blocks, translated.waiting));
+    method.jit().keep(Compiled::new(
+        translated.entry,
+        blocks,
+        translated.waiting,
+        0,
+    ));
     method
 }
 
@@ -211,9 +214,12 @@ impl BothWays {
         )
         .unwrap();
         let made = translated.made;
-        method
-            .jit()
-            .keep(Compiled::new(translated.entry, blocks, translated.waiting));
+        method.jit().keep(Compiled::new(
+            translated.entry,
+            blocks,
+            translated.waiting,
+            0,
+        ));
         Self { method, last, made }
     }
 
@@ -895,9 +901,12 @@ impl Calls {
             OfTheMethod::of(method),
         )
         .unwrap();
-        method
-            .jit()
-            .keep(Compiled::new(translated.entry, blocks, translated.waiting));
+        method.jit().keep(Compiled::new(
+            translated.entry,
+            blocks,
+            translated.waiting,
+            0,
+        ));
         translated.made
     }
 }
@@ -2107,6 +2116,15 @@ fn should_have_the_small_methods_of_two_classes_inside_a_call_on_an_object() {
             assert_eq!((entered, called), (1, 0), "{constant:?}");
         }
 
+        // what code that is made now calls by itself: the same, until the instruction meets a class
+        let called_now = || {
+            let blocks = blocks_of(caller);
+            let refs = caller.refs();
+            super::translate::called_in(caller.code(), &blocks, refs)
+        };
+        let of_two_classes = called_now();
+        assert_eq!(called_now(), of_two_classes);
+
         // an object of a third class, which the instruction meets after the code was made,
         // has its method called
         let method = class.method_of_the_class_of(
@@ -2121,6 +2139,8 @@ fn should_have_the_small_methods_of_two_classes_inside_a_call_on_an_object() {
         let (ended, entered, called) = run_the_calls(caller, on_the_third);
         assert_eq!(ended, Ok(vec![13]), "{constant:?}");
         assert_eq!((entered, called), (1, 1), "{constant:?}");
+
+        assert_ne!(called_now(), of_two_classes, "{constant:?}");
 
         // Code that is made when the instruction has met three classes has no method
         // inside: each call is made.

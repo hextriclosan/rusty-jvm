@@ -2007,6 +2007,50 @@ fn should_call_on_objects_of_many_classes_from_the_code() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_compile_a_method_again_for_the_classes_that_its_calls_met_later() {
+    // The code of a method calls the methods of the classes that its calls have met when it is
+    // made, and has the VM call those of the others. When the VM has done so for long, the
+    // method is compiled again. The calls of the fixture, one by a class and one by an interface,
+    // meet objects of one class for thousands of rounds, and then those of the next, four
+    // times. A loop that is entered once meets them while it runs. The class that comes last
+    // throws, two frames deep, and a call on null throws. The three ways write what the
+    // reference JVM writes.
+    const CLASS: &str = "samples.jit.LaterClassesExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "a call by a class: 21332533380000",
+            "a call by a class: 800020000",
+            "a call by a class: 40332",
+            "a call by a class: 800020000",
+            "asked: 40000 40000",
+            "a call by an interface: 800020000",
+            "a call by an interface: 5599860000",
+            "a call by an interface: 799980000",
+            "a call by an interface: -799980000",
+            "one loop: 2765698501800869014",
+            "asked: 30000 160000 30000",
+            "/ by zero: area from once from rounds",
+            "null: once",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        let again = compiled_again_of_the_class(logged, CLASS);
+        assert_in_machine_code_or_by_the_handler(&again);
+        for method in [
+            "once(Lsamples/jit/LaterClassesExample$Shape;I)I",
+            "apply(Ljava/util/function/IntUnaryOperator;JI)J",
+            "oneLoop([Lsamples/jit/LaterClassesExample$Shape;I)J",
+        ] {
+            let times = again.iter().filter(|(again, _)| *again == method).count();
+            // each code stays for as long as the VM runs, so there is an end to it
+            assert!((1..=2).contains(&times), "{method}: {times}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a
