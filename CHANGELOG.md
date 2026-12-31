@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* With `-Xjit`, a cast and an `instanceof` are answered in compiled code: a cast takes 40 machine instructions, where it took 116, and a tick of a Minecraft server 7% fewer
 * The table of the objects is one piece of addresses, so one load leads from a reference to its object. With `-Xjit` a tick of a Minecraft server takes 9% less time, and its start 6%. The VM reserves 32 GB of addresses for it, which take no memory: a limit of the addresses of a process (`ulimit -v`) must leave room for them
 * With `-Xjit`, compiled code finds an object once for all the fields of it that it reads and writes. A tick of a Minecraft server with 300 mobs takes 60 ms, where it took 70 ms
 * With `-Xjit`, a method is compiled again when its calls have met objects of other classes for long. Its first code asked the VM to make those calls for good. Such a call takes 74 machine instructions, where it took 1,041

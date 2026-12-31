@@ -1375,6 +1375,15 @@ impl HeapValue<'_> {
         }
     }
 
+    /// Where what describes the object is: the one [`Layout`] of its class, or the one
+    /// [`ArrayType`] of its type. It is the first thing in the object, and there for good.
+    pub(crate) fn described_at(self) -> usize {
+        match self {
+            HeapValue::Object(instance) => ptr::from_ref(instance.layout) as usize,
+            HeapValue::Arr(array) => ptr::from_ref(array.of) as usize,
+        }
+    }
+
     /// A copy of the object, with the same fields or elements: what `Object.clone()` makes.
     pub(crate) fn copy(self) -> Block {
         match self {

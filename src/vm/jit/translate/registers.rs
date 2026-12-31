@@ -32,7 +32,9 @@ pub(super) struct Known {
     copies: HashMap<usize, Held>,
     /// The value of a slot that the code has whole, 32 bits, by the 64 bits of the slot.
     values: HashMap<Value, Value>,
-    /// Where the object of a reference is.
+    /// What the slot of a reference has: where its object is, or null if it is null.
+    read: HashMap<Value, Value>,
+    /// Where the object of a reference is that is not null.
     objects: HashMap<Value, Value>,
     /// What describes an object, by where the object is.
     described: HashMap<Value, Value>,
@@ -79,6 +81,14 @@ impl Known {
     /// How many words the object of `reference` has at the least, if it is known as an instance.
     pub(super) fn words(&self, reference: Value) -> Option<usize> {
         self.words.get(&reference).copied()
+    }
+
+    pub(super) fn read(&self, reference: Value) -> Option<Value> {
+        self.read.get(&reference).copied()
+    }
+
+    pub(super) fn note_what_was_read(&mut self, reference: Value, object: Value) {
+        self.read.insert(reference, object);
     }
 
     pub(super) fn object(&self, reference: Value) -> Option<Value> {

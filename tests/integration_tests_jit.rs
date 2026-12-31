@@ -2078,6 +2078,31 @@ fn should_find_an_object_once_and_read_its_fields_as_they_are_now() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_cast_objects_of_many_classes_in_the_code() {
+    // Compiled code finds the answer to a cast in a table, by the class of the object, and asks the
+    // VM for a class that has no place in it. The fixture asks objects of eleven kinds, arrays and
+    // null among them, by a class, by interfaces and by types of arrays, and objects of 160 classes,
+    // which are more than the table has places. A cast that is wrong throws in the method that
+    // has it, with the message of the reference JVM. The three ways write what the reference JVM
+    // writes.
+    const CLASS: &str = "samples.jit.CastsOfManyClassesExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "kinds: -800301251519333248",
+            "casts: -8401569226805889544",
+            "many: 6609053942227711168",
+            "wrong: value value no: 5",
+            "class samples.jit.CastsOfManyClassesExample$Other cannot be cast to class samples.jit.CastsOfManyClassesExample$Plain (samples.jit.CastsOfManyClassesExample$Other and samples.jit.CastsOfManyClassesExample$Plain are in unnamed module of loader 'app')",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

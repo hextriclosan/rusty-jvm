@@ -70,13 +70,15 @@ use super::policy;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
     layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
-    waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, LEFT, ON,
+    waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT,
+    ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
 use crate::vm::heap::layout::Layout;
 use crate::vm::method_area::class_refs::ClassRef;
+use crate::vm::method_area::class_refs::{BITS_BELOW_A_PLACE, PLACES_OF_ANSWERS};
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::{MethodRef, BITS_OF_A_METHOD_NUMBER, METHOD_NUMBERS};
 use crate::vm::stack::slot::Slot;
@@ -663,9 +665,31 @@ impl Code<'_, '_> {
         if let Some(object) = self.known.object(reference) {
             return object;
         }
-        let asks = self.known.words(reference).is_none();
+        let object = self.read_the_slot(reference, leaving, pc, depth);
+        if self.known.words(reference).is_none() {
+            let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
+            self.leave_by(leaving, none, pc, depth);
+        }
+        self.known.note_the_object(reference, object);
+        object
+    }
+
+    /// What the slot of `reference` has in the table of the heap, 64 bits: where its object is,
+    /// or zero if there is none, as for null. Where a slot cannot be read that has no memory, the
+    /// code leaves for a number that is no reference, as [`Self::object_at`] does.
+    fn read_the_slot(
+        &mut self,
+        reference: Value,
+        leaving: &mut Option<Block>,
+        pc: usize,
+        depth: usize,
+    ) -> Value {
+        if let Some(object) = self.known.read(reference) {
+            return object;
+        }
         let way = self.to_an_object;
         let number = self.builder.ins().uextend(types::I64, reference);
+        let asks = self.known.words(reference).is_none();
         if let Some(made) = way.made.filter(|_| asks) {
             let made = self.builder.ins().iconst(types::I64, made as i64);
             let made = self.builder.ins().load(types::I64, Self::flags(), made, 0);
@@ -681,11 +705,7 @@ impl Code<'_, '_> {
         let slot = self.builder.ins().ishl_imm_u(number, 3);
         let slot = self.builder.ins().iadd(slots, slot);
         let object = self.builder.ins().load(types::I64, Self::flags(), slot, 0);
-        if asks {
-            let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
-            self.leave_by(leaving, none, pc, depth);
-        }
-        self.known.note_the_object(reference, object);
+        self.known.note_what_was_read(reference, object);
         object
     }
 
@@ -1073,15 +1093,73 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
-    /// Has the function of the VM ask whether the object that `reference` refers to, 32 bits, is
-    /// one of the class `class`: `null_is_one` tells it of null. Returns what the function returns:
-    /// [`IS_ONE`], [`IS_NONE`] or [`NOT_TOLD`], 64 bits. The function looks at no frame.
+    /// Whether the object that `reference` refers to, 32 bits that the instruction at `pc` has from
+    /// its operand stack of `depth` slots, is one of the class `class`: 64 bits, [`IS_ONE`],
+    /// [`IS_NONE`] or [`NOT_TOLD`]. For null it is what `null_is_one` tells.
+    ///
+    /// The code looks into the answers of the class by what describes the object. For a class of
+    /// object that has no place there it asks a function of the VM (`runtime::cast`), which writes
+    /// the place.
+    ///
+    /// [`IS_ONE`]: crate::vm::jit::runtime::IS_ONE
+    /// [`IS_NONE`]: crate::vm::jit::runtime::IS_NONE
+    /// [`NOT_TOLD`]: crate::vm::jit::runtime::NOT_TOLD
     fn is_one_of(
         &mut self,
         reference: Value,
         class: &'static ClassRef,
         null_is_one: bool,
+        (pc, depth): (usize, usize),
     ) -> Value {
+        let done = self.builder.create_block();
+        let answer = self.builder.append_block_param(done, types::I64);
+        let object = self.read_the_slot(reference, &mut None, pc, depth);
+        let known = self.known.clone();
+        if self.known.object(reference).is_none() {
+            let for_null = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::from(null_is_one));
+            let is_an_object = self.builder.create_block();
+            let is_null = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
+            self.builder.ins().brif(
+                is_null,
+                done,
+                &[BlockArg::Value(for_null)],
+                is_an_object,
+                &[],
+            );
+            self.builder.switch_to_block(is_an_object);
+        }
+
+        // the place of what describes the object, and what is there: that, with the answer in its
+        // last bit, or something else
+        let described_by = self.what_describes(object);
+        let places = class.answers().places() as i64;
+        let places = self.builder.ins().iconst(types::I64, places);
+        let place = self
+            .builder
+            .ins()
+            .ushr_imm_u(described_by, i64::from(BITS_BELOW_A_PLACE));
+        let place = self
+            .builder
+            .ins()
+            .band_imm_u(place, PLACES_OF_ANSWERS as i64 - 1);
+        let place = self.builder.ins().ishl_imm_u(place, 3);
+        let place = self.builder.ins().iadd(places, place);
+        let there = self.builder.ins().load(types::I64, Self::flags(), place, 0);
+        let answered = self.builder.ins().bxor(there, described_by);
+        let is_another =
+            self.builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedGreaterThan, answered, IS_ONE);
+        let asks = self.builder.create_block();
+        self.builder.set_cold_block(asks);
+        self.builder
+            .ins()
+            .brif(is_another, asks, &[], done, &[BlockArg::Value(answered)]);
+
+        self.builder.switch_to_block(asks);
         let (signature, address) = self.of_casts;
         let function = self.builder.ins().iconst(types::I64, address as i64);
         let reference = self.builder.ins().uextend(types::I64, reference);
@@ -1097,7 +1175,12 @@ impl Code<'_, '_> {
             &[reference, class, null_is_one],
         );
         self.calls_a_function = true;
-        self.builder.inst_results(call)[0]
+        let told = self.builder.inst_results(call)[0];
+        self.builder.ins().jump(done, &[BlockArg::Value(told)]);
+
+        self.builder.switch_to_block(done);
+        self.known = known;
+        answer
     }
 
     /// Has the function of the VM for the call `call` make the call of the instruction at
