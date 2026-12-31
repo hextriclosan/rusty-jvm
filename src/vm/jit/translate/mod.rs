@@ -55,11 +55,13 @@ mod loads;
 mod math;
 mod objects;
 pub(super) mod plan;
+mod registers;
 mod stack;
 mod static_fields;
 mod stores;
 
 use self::frames::OfTheMethod;
+use self::registers::Known;
 use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
@@ -273,6 +275,9 @@ struct Code<'a, 'b> {
     /// is called, the code leaves, or it goes to another block. There it writes the slots to
     /// the frame ([`Code::write_back`]).
     held: Vec<Option<Held>>,
+    /// What the code has in registers beside that: copies of what is in the frame, and where
+    /// objects are.
+    known: Known,
     /// Whether the instruction that is written has put anything on the operand stack yet.
     /// An instruction that leaves does so before: the interpreter does it again from its
     /// start, with the operand stack as it was before the instruction.
@@ -367,11 +372,13 @@ impl Code<'_, '_> {
         MemFlagsData::new().with_notrap()
     }
 
-    /// What the code has of the slot `slot` in a register, if it is a slot of the operand
-    /// stack that is not in the frame.
+    /// What the code has of the slot `slot` in a register: of a slot of the operand stack that is
+    /// not in the frame, or a copy of what the frame has.
     fn held(&self, slot: usize) -> Option<Held> {
-        let above_the_bottom = self.slots.above_the_bottom(slot)?;
-        self.held.get(above_the_bottom).copied().flatten()
+        let above_the_bottom = self.slots.above_the_bottom(slot);
+        above_the_bottom
+            .and_then(|above_the_bottom| self.held.get(above_the_bottom).copied().flatten())
+            .or_else(|| self.known.copy(slot))
     }
 
     /// Keeps `held` as what the slot `slot` holds, in a register, if it is a slot of the
@@ -384,6 +391,7 @@ impl Code<'_, '_> {
             self.held.resize(above_the_bottom + 1, None);
         }
         self.held[above_the_bottom] = Some(held);
+        self.known.forget_the_slot(slot);
         self.has_put = true;
         true
     }
@@ -392,6 +400,7 @@ impl Code<'_, '_> {
     /// what the code had of a slot above them is nobody's.
     fn start_an_instruction(&mut self, depth: usize) {
         self.held.truncate(depth);
+        self.known.forget_from(self.slots.of_the_frame(depth));
         self.has_put = false;
     }
 
@@ -401,6 +410,12 @@ impl Code<'_, '_> {
     /// frame is called, and where the code goes to another block.
     fn write_back(&mut self, depth: usize) {
         self.write_what_is_held(depth);
+        for above_the_bottom in 0..depth.min(self.held.len()) {
+            if let Some(held) = self.held[above_the_bottom] {
+                let slot = self.slots.of_the_frame(above_the_bottom);
+                self.known.note_a_copy(slot, held);
+            }
+        }
         self.held.clear();
     }
 
@@ -450,12 +465,17 @@ impl Code<'_, '_> {
             Some(Held::Tagged { value, .. }) => value,
             Some(Held::Half { of, high }) => self.half_of(of, high),
             Some(Held::Whole(whole)) => {
+                if let Some(value) = self.known.value_of_the_whole(whole) {
+                    return value;
+                }
                 // the half of the slot that is its value, by the order of the bytes
                 let value = self
                     .builder
                     .ins()
                     .ushr_imm_u(whole, i64::from(frame::value_in_whole()));
-                self.builder.ins().ireduce(types::I32, value)
+                let value = self.builder.ins().ireduce(types::I32, value);
+                self.known.note_the_value(whole, value);
+                value
             }
             None => {
                 let at = frame::value_at(slot);
@@ -499,9 +519,7 @@ impl Code<'_, '_> {
     /// Puts `value`, 32 bits with the tag `tag`, in the slot `slot`: in a register for a slot
     /// of the operand stack, and in the frame for a local.
     fn put(&mut self, slot: usize, tag: u32, value: Value) {
-        if !self.hold(slot, Held::Tagged { tag, value }) {
-            self.write(slot, tag, value);
-        }
+        self.put_slot(slot, Held::Tagged { tag, value });
     }
 
     /// Writes `value`, 32 bits with the tag `tag`, to the slot `slot` of the frame.
@@ -534,11 +552,18 @@ impl Code<'_, '_> {
                 return of;
             }
         }
+        let is_in_the_frame = halves == (None, None);
         let (low, high) = (self.value_of(slot), self.value_of(slot + 1));
         let low = self.builder.ins().uextend(types::I64, low);
         let high = self.builder.ins().uextend(types::I64, high);
         let high = self.builder.ins().ishl_imm_u(high, 32);
-        self.builder.ins().bor(high, low)
+        let of = self.builder.ins().bor(high, low);
+        if is_in_the_frame {
+            for (slot, high) in [(slot, false), (slot + 1, true)] {
+                self.known.note_a_copy(slot, Held::Half { of, high });
+            }
+        }
+        of
     }
 
     /// Puts the `long` `value` in the slot `slot` and the one after it, the low half first:
@@ -546,10 +571,7 @@ impl Code<'_, '_> {
     /// frame for locals.
     fn put_long(&mut self, slot: usize, value: Value) {
         for (slot, high) in [(slot, false), (slot + 1, true)] {
-            let half = Held::Half { of: value, high };
-            if !self.hold(slot, half) {
-                self.write_slot(slot, half);
-            }
+            self.put_slot(slot, Held::Half { of: value, high });
         }
     }
 
@@ -610,12 +632,8 @@ impl Code<'_, '_> {
     }
 
     /// The object that `reference` refers to, 32 bits that the instruction at `pc` has from
-    /// its operand stack of `depth` slots, and what describes the object: where each is. The
-    /// code goes the way of the heap: the chunk of the reference, its slot, the object.
-    ///
-    /// The code leaves at the instruction by `leaving`, with nothing of the instruction
-    /// done, where the heap has no object for the reference: it is null, or a number that
-    /// is no reference, its chunk is not made, or its slot is empty.
+    /// its operand stack of `depth` slots, and what describes the object: where each is
+    /// ([`Self::object_at`]).
     fn object_of(
         &mut self,
         reference: Value,
@@ -623,20 +641,45 @@ impl Code<'_, '_> {
         pc: usize,
         depth: usize,
     ) -> (Value, Value) {
+        let object = self.object_at(reference, leaving, pc, depth);
+        (object, self.what_describes(object))
+    }
+
+    /// Where the object is that `reference` refers to, 32 bits that the instruction at `pc` has
+    /// from its operand stack of `depth` slots. The code goes the way of the heap, if it did not
+    /// go it for this reference before: the chunk of the reference, its slot, the object.
+    ///
+    /// The code leaves at the instruction by `leaving`, with nothing of the instruction
+    /// done, where the heap has no object for the reference: it is null, or a number that
+    /// is no reference, its chunk is not made, or its slot is empty. For a reference that is
+    /// known to be that of an instance nothing of it is asked.
+    fn object_at(
+        &mut self,
+        reference: Value,
+        leaving: &mut Option<Block>,
+        pc: usize,
+        depth: usize,
+    ) -> Value {
+        if let Some(object) = self.known.object(reference) {
+            return object;
+        }
+        let asks = self.known.words(reference).is_none();
         let way = self.to_an_object;
-        // null, and what is no reference: no chunk has a number of such bits
-        let none = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::SignedLessThanOrEqual, reference, 0);
-        self.leave_by(leaving, none, pc, depth);
+        if asks {
+            // null, and what is no reference: no chunk has a number of such bits
+            let none = self
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::SignedLessThanOrEqual, reference, 0);
+            self.leave_by(leaving, none, pc, depth);
+        }
 
         // the chunk, which is not made for a reference that was never given out
-        let reference = self.builder.ins().uextend(types::I64, reference);
+        let number = self.builder.ins().uextend(types::I64, reference);
         let chunk = self
             .builder
             .ins()
-            .ushr_imm_u(reference, i64::from(way.bits_of_a_slot));
+            .ushr_imm_u(number, i64::from(way.bits_of_a_slot));
         let chunk = self.builder.ins().ishl_imm_u(chunk, 3);
         let chunks = self.builder.ins().iconst(types::I64, way.chunks as i64);
         let chunk = self.builder.ins().iadd(chunks, chunk);
@@ -644,28 +687,28 @@ impl Code<'_, '_> {
             .builder
             .ins()
             .atomic_load(types::I64, MemFlagsData::new(), chunk);
-        let none = self.builder.ins().icmp_imm_s(IntCC::Equal, slots, 0);
-        self.leave_by(leaving, none, pc, depth);
+        if asks {
+            let none = self.builder.ins().icmp_imm_s(IntCC::Equal, slots, 0);
+            self.leave_by(leaving, none, pc, depth);
+        }
 
         // the slot, which is null for an object that was collected
         let slot = self
             .builder
             .ins()
-            .band_imm_u(reference, (1i64 << way.bits_of_a_slot) - 1);
+            .band_imm_u(number, (1i64 << way.bits_of_a_slot) - 1);
         let slot = self.builder.ins().ishl_imm_u(slot, 3);
         let slot = self.builder.ins().iadd(slots, slot);
         let object = self
             .builder
             .ins()
             .atomic_load(types::I64, MemFlagsData::new(), slot);
-        let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
-        self.leave_by(leaving, none, pc, depth);
-
-        let described_by = self
-            .builder
-            .ins()
-            .load(types::I64, Self::flags(), object, 0);
-        (object, described_by)
+        if asks {
+            let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
+            self.leave_by(leaving, none, pc, depth);
+        }
+        self.known.note_the_object(reference, object);
+        object
     }
 
     /// The id of the class of an instance, by what describes the instance, at
@@ -739,11 +782,16 @@ impl Code<'_, '_> {
         depth: usize,
     ) -> Value {
         let way = self.to_an_object;
+        let at = i64::from(way.words_at) + 8 * word as i64;
         let mut leaving = None;
-        let (object, described_by) = self.object_of(reference, &mut leaving, pc, depth);
+        let object = self.object_at(reference, &mut leaving, pc, depth);
+        let known = self.known.words(reference);
+        if known.is_some_and(|words| word < words) {
+            return self.builder.ins().iadd_imm_s(object, at);
+        }
 
         // what describes the object: an instance, with the word
-        let other = self.is_not_of_the_kind(described_by, way.kind_of_an_instance);
+        let described_by = self.what_describes(object);
         let words = self.builder.ins().load(
             types::I64,
             Self::flags(),
@@ -754,10 +802,15 @@ impl Code<'_, '_> {
             self.builder
                 .ins()
                 .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, words, word as i64);
-        let fails = self.builder.ins().bor(other, short);
+        let fails = match known {
+            Some(_) => short,
+            None => {
+                let other = self.is_not_of_the_kind(described_by, way.kind_of_an_instance);
+                self.builder.ins().bor(other, short)
+            }
+        };
         self.leave_by(&mut leaving, fails, pc, depth);
-
-        let at = i64::from(way.words_at) + 8 * word as i64;
+        self.known.note_an_instance(reference, word + 1);
         self.builder.ins().iadd_imm_s(object, at)
     }
 
@@ -1094,6 +1147,8 @@ impl Code<'_, '_> {
             &[self.context, at, deep, called],
         );
         self.calls_a_function = true;
+        // what the method returned is on the operand stack
+        self.forget_the_stack();
         let gone = self.builder.inst_results(call)[0];
         let is_on = self.builder.ins().icmp_imm_s(IntCC::Equal, gone, ON);
         let on = self.builder.create_block();
@@ -1114,7 +1169,9 @@ impl Code<'_, '_> {
                 .builder
                 .ins()
                 .load(types::I64, Self::flags(), self.first_slot, at);
-            Held::Whole(whole)
+            let held = Held::Whole(whole);
+            self.known.note_a_copy(slot, held);
+            held
         })
     }
 
@@ -1123,6 +1180,7 @@ impl Code<'_, '_> {
     fn put_slot(&mut self, slot: usize, held: Held) {
         if !self.hold(slot, held) {
             self.write_slot(slot, held);
+            self.known.note_a_copy(slot, held);
         }
     }
 
@@ -1299,18 +1357,6 @@ pub(in crate::vm::jit) fn translate_to_call(
         // Any number that is not that of a block leaves: `LEFT`, which `step` gives when the
         // frame is not the one on top, among them.
         builder.switch_to_block(dispatch);
-        let mut by_number = Switch::new();
-        for (number, of_block) in of_blocks.iter().enumerate() {
-            if let Some(of_block) = of_block {
-                by_number.set_entry(number as u128, *of_block);
-            }
-        }
-        by_number.emit(builder, gone_to, leave);
-
-        builder.switch_to_block(leave);
-        let left = builder.ins().iconst(types::I64, LEFT);
-        builder.ins().return_(&[left]);
-
         let mut code_of_the_method = Code {
             builder,
             first_slot,
@@ -1334,6 +1380,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             dispatch,
             to_an_object: way_to_an_object(),
             held: Vec::new(),
+            known: Known::default(),
             has_put: false,
             inside: None,
             meeting: Meeting::default(),
@@ -1342,6 +1389,31 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_the_method,
             of_the_code: step_signature,
         };
+        if let Some(words) = of_the_method.words_of_this {
+            if reads_fields_of_this(code) {
+                // where the code leaves, the frame can be gone, and what its slots hold
+                let builder = &mut *code_of_the_method.builder;
+                let enters = builder.create_block();
+                let leaves = builder.ins().icmp_imm_s(IntCC::SignedLessThan, gone_to, 0);
+                builder.ins().brif(leaves, leave, &[], enters, &[]);
+                builder.switch_to_block(enters);
+                code_of_the_method.find_this(words);
+            }
+        }
+        let known_where_entered = std::mem::take(&mut code_of_the_method.known);
+        let mut by_number = Switch::new();
+        for (number, of_block) in code_of_the_method.of_blocks.iter().enumerate() {
+            if let Some(of_block) = of_block {
+                by_number.set_entry(number as u128, *of_block);
+            }
+        }
+        let builder = &mut *code_of_the_method.builder;
+        by_number.emit(builder, gone_to, leave);
+
+        builder.switch_to_block(leave);
+        let left = builder.ins().iconst(types::I64, LEFT);
+        builder.ins().return_(&[left]);
+
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {
                 continue;
@@ -1355,6 +1427,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             code_of_the_method.builder.switch_to_block(of_block);
             // whichever way the code got here, the operand stack is in the frame
             code_of_the_method.held.clear();
+            code_of_the_method.known = known_where_entered.clone();
             // whether the code written last goes on to what is written next
             let mut goes_on_here = true;
             let mut pc = block.start;
@@ -1430,6 +1503,8 @@ pub(in crate::vm::jit) fn translate_to_call(
                 goes_on_here = next < block.end;
                 if goes_on_here {
                     builder.switch_to_block(on);
+                    // the handler wrote the frame
+                    code_of_the_method.forget_the_stack();
                 }
                 pc = next;
             }
@@ -1456,6 +1531,24 @@ pub(in crate::vm::jit) fn translate_to_call(
         made,
         waiting,
     })
+}
+
+/// Whether the method with the code `bytecode`, which is called on an object, reads or writes a
+/// field right after it had that object from its first local, and never writes that local.
+fn reads_fields_of_this(bytecode: &[u8]) -> bool {
+    let (mut pc, mut reads, mut has_this) = (0, false, false);
+    while let Some(length) = instruction_length(bytecode, pc).filter(|length| *length > 0) {
+        let op = bytecode[pc];
+        reads |= has_this && op == GETFIELD;
+        // the value that is written comes between the two
+        reads |= op == PUTFIELD;
+        has_this = op == ALOAD_0;
+        if plan::stores_to(bytecode, pc, 0) {
+            return false;
+        }
+        pc += length;
+    }
+    reads
 }
 
 /// Whether a method goes on from the instruction `op` to the one after it in the code, on one
@@ -1697,6 +1790,22 @@ mod tests {
             frame.set_local_slot(5, Slot::Ref(0));
         });
         assert_eq!(stack, [Slot::Value(40)]);
+    }
+
+    #[rstest::rstest]
+    #[case::reads_one(&[ALOAD_0, GETFIELD, 0, 1, IRETURN], true)]
+    #[case::writes_one(&[ALOAD_0, ILOAD_1, PUTFIELD, 0, 1, RETURN], true)]
+    #[case::of_another_object(&[ALOAD_1, GETFIELD, 0, 1, IRETURN], false)]
+    #[case::hands_itself_on(&[ALOAD_0, ARETURN], false)]
+    #[case::writes_its_first_local(
+        &[ALOAD_0, GETFIELD, 0, 1, ALOAD_1, ASTORE_0, IRETURN], false)]
+    #[case::writes_it_by_wide(
+        &[ALOAD_0, GETFIELD, 0, 1, ALOAD_1, WIDE, ASTORE, 0, 0, IRETURN], false)]
+    fn should_tell_whether_a_method_reads_fields_of_its_object(
+        #[case] bytecode: &[u8],
+        #[case] reads: bool,
+    ) {
+        assert_eq!(reads_fields_of_this(bytecode), reads);
     }
 
     #[test]

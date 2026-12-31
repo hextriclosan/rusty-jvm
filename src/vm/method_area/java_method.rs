@@ -201,7 +201,8 @@ impl JavaMethod {
                 Arc::clone(context.exception_table()),
             )
             .with_reference_locals(reference_locals)
-            .with_refs(refs);
+            .with_refs(refs)
+            .called_on_an_object(!self.is_static());
             if self.object_constructor {
                 method.of_the_object_constructor().kept()
             } else {

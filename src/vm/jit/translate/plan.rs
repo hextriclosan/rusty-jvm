@@ -628,6 +628,15 @@ fn named_local(bytecode: &[u8], pc: usize) -> Option<(u8, usize)> {
     }
 }
 
+/// Whether the instruction at `pc` writes the local `local`.
+pub(super) fn stores_to(bytecode: &[u8], pc: usize, local: usize) -> bool {
+    named_local(bytecode, pc).is_some_and(|(kind, first)| {
+        let slots = 1 + usize::from(matches!(kind, LSTORE | DSTORE));
+        let stores = matches!(kind, ISTORE..=ASTORE | IINC);
+        stores && (first..first + slots).contains(&local)
+    })
+}
+
 /// What a method returns, by its descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Returns {

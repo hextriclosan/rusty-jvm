@@ -2317,6 +2317,43 @@ fn should_write_every_field_of_the_object_of_a_method_inside() {
 }
 
 #[test]
+fn should_ask_an_object_that_was_found_for_no_more_than_it_has() {
+    let class = Calls::new();
+    let of_two_fields = layout(990_370, 32, &[("Test", &[("x", "I"), ("y", "I")])]);
+    let of_one_field = layout(990_371, 24, &[("Test", &[("x", "I")])]);
+    let [x, y] = ["x", "y"].map(|name| of_two_fields.field("Test", name).unwrap());
+    class.refs.fields().note(9, x);
+    class.refs.fields().note(10, y);
+    let [two, one, another] = [of_two_fields, of_one_field, of_two_fields]
+        .map(|layout| HEAP.create_instance(JavaInstance::new(layout)));
+    for (object, value) in [(two, 70), (one, 80), (another, 90)] {
+        HEAP.set_object_field_word(object, x.word, value).unwrap();
+    }
+    HEAP.set_object_field_word(two, y.word, 71).unwrap();
+
+    //  0 aload_0, 1 getfield #9, 4 aload_0, 5 getfield #10, 8 aload_1, 9 astore_0,
+    // 10 aload_0, 11 getfield #9, 14 return
+    let code = [
+        ALOAD_0, GETFIELD, 0, 9, ALOAD_0, GETFIELD, 0, 10, ALOAD_1, ASTORE_0, ALOAD_0, GETFIELD,
+        0, 9, RETURN,
+    ];
+    let both_ways = BothWays::of_a_class(&code, Some(class.refs));
+    let on = |object: i32| {
+        move |frame: &mut StackFrame| {
+            frame.set_local(0, Slot::Ref(object));
+            frame.set_local(1, Slot::Ref(another));
+        }
+    };
+    // the local is another object at the last read
+    let (_, _, stack) = both_ways.run(on(two));
+    assert_eq!(stack, [70, 71, 90].map(Slot::Value));
+    // An object that has the first field and not the second: that it was found for the first is
+    // not enough, and the code leaves at the second.
+    let (pc, _, stack) = both_ways.run_the_code(on(one));
+    assert_eq!((pc, stack), (5, vec![Slot::Value(80), Slot::Ref(one)]));
+}
+
+#[test]
 fn should_have_only_the_small_method_inside_where_the_other_class_has_a_large_one() {
     let class = Calls::new();
     let [small, large] = [51, 52].map(object_of_a_class);

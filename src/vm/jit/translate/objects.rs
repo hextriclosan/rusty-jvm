@@ -48,6 +48,7 @@ pub(super) fn translate(
         };
         let left = code.instance(layout, pc, depth);
         code.leave_if(left, pc, depth);
+        code.note_a_new_instance(code.of_the_stack(depth), layout.words());
         return true;
     }
     let kept = code.refs.and_then(|refs| class_of_a_cast(refs, index));
