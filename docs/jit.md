@@ -185,7 +185,7 @@ stateDiagram-v2
     Interpreted --> Compiling : the count gets to the threshold
     Compiling --> Compiled : its code is made
     Compiling --> Never : its code is not to be made out
-    Compiled --> Compiling : its code waited long for what was not found
+    Compiled --> Compiling : its code waited long for what was not found or not met
 ```
 
 - **Counting.** The `FrameMethod` of a method has a counter. A call of the method adds to
@@ -199,8 +199,12 @@ stateDiagram-v2
   method has waited 256 times for each byte of the method, and as often as makes a method
   hot at the least, the method is looked at again: the waits have then taken about what
   new code takes to make. If the interpreter has found any of what the code waits for,
-  the method is compiled again, and the new code is the code of the method from then on. If
-  not, the method is left as it is, and its waits are counted anew. The frame that counted
+  the method is compiled again, and the new code is the code of the method from then on. A
+  call that the VM makes for the code counts too (§4.4): that on an object of a class which
+  the call had not met when the code was made, and that of a method inside whose instructions
+  gave up. The method is compiled again if new code would have other methods inside, or call
+  others by itself (`translate::called_in`). If there is nothing new, the method is left as it
+  is, and its waits are counted anew. The frame that counted
   leaves the code, and is in the newest code from its next way in. Another frame that is in
   the old code goes on in it until it leaves. A method is compiled again two times at the
   most.
@@ -845,8 +849,8 @@ threshold is set by it (§10, step 1.9). The tables are written before the asser
 - **Maps of references.** With them a call would write nothing back, as the collector would
   find a reference in a register's place on the machine stack. Cranelift has them.
 - **Compiling by how the code ran.** A method is compiled again only for what the
-  interpreter found since (§3). Nothing tells the compiler which branches of a method are
-  taken, or which classes its objects are of.
+  interpreter found since, and for the classes that its calls met since (§3). Nothing tells
+  the compiler which branches of a method are taken, or which of the classes come often.
 - **A compiler thread.** The thread that finds a method hot compiles it, and waits for it.
 - **Freeing code.** It is kept for as long as the VM runs.
 - **Allocation in place.** `new` calls the VM.
@@ -1266,6 +1270,29 @@ Two things hold from 4.1 on, as a write-back is wrong without them:
 
 **Watch for:** a value that is not written back. The collector then frees an object the code
 still has, or a handler reads an old value. The runs with stress are what finds it.
+
+### The tick of a server
+
+Objective 1 of the project is the time of a tick of a Minecraft server. So from here on a step
+is chosen by the profile of a running server, and judged by the time of its tick: 256 chunks
+and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
+first compiler only, and 156 ms interpreted. The time
+of one build differs by some 3% from run to run, so the machine instructions of a tick are
+counted too: 1,080 million at the end of the table. A tick has to take less than 50 ms for a server to
+keep up: that is the first aim, and the first compiler of the reference JVM the second.
+
+| Step | A tick | Status |
+|---|---|---|
+| methods with branches, casts and calls inside their callers (§4.4) | 137 → 93 ms | merged ([#1254](https://github.com/hextriclosan/rusty-jvm/pull/1254)) |
+| constructors inside, also with finalizers in the program | 93 → 81 ms | merged ([#1255](https://github.com/hextriclosan/rusty-jvm/pull/1255)) |
+| calls on objects of many classes by the code | 81 → 71 ms | merged ([#1256](https://github.com/hextriclosan/rusty-jvm/pull/1256)) |
+| compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | in work |
+| calls that cost less, and more methods inside: those that make objects or call others | | next |
+| natives that many calls go to, as `Object.getClass`, in machine code | | next |
+| the pauses of the collector: a third of a second each, up to a tenth of the time | | next |
+
+Locals in registers (4.2) were tried, and changed nothing for the start of a server. They come
+back when the calls are cheaper, by the same measure.
 
 ### Phase 5: the default, and this document
 

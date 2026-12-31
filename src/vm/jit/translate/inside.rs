@@ -123,11 +123,7 @@ pub(super) fn translate(
     else {
         return false;
     };
-    let facts = vec![Fact::default(); chunks];
-    let within = match on_an_object {
-        false => plan_a_call(called, call == Call::Special, &facts, 1),
-        true => plan_on_an_object(called, &facts, false, 1),
-    };
+    let within = plan_from_the_outside(call, called);
     let bytes = |within: &Within| {
         within
             .plans
@@ -184,6 +180,17 @@ pub(super) fn translate(
     code.held.truncate(arguments_at);
     put(code, returns, top, returned);
     true
+}
+
+/// Plans the call `call` by `called` of the method that is compiled, which knows nothing of the
+/// arguments.
+pub(super) fn plan_from_the_outside(call: Call, called: &'static MethodRef) -> Option<Within> {
+    let chunks = called.argument_chunks() + usize::from(call != Call::Static);
+    let facts = vec![Fact::default(); chunks];
+    match call {
+        Call::Static | Call::Special => plan_a_call(called, call == Call::Special, &facts, 1),
+        Call::Virtual | Call::Interface => plan_on_an_object(called, &facts, false, 1),
+    }
 }
 
 /// Goes on at the block `after` with what is returned by a method that returns `returns`, which is

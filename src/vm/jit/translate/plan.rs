@@ -21,6 +21,7 @@ use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::stack_frame::FrameMethod;
 use cranelift_codegen::ir::{types, Type};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 /// How many bytes of code a method has at the most, its cold blocks not counted, for the code of
@@ -122,6 +123,19 @@ pub(super) struct Plan {
     returns: Slot,
 }
 
+impl Plan {
+    /// Hashes what the instructions of the method are written as.
+    fn hash(&self, into: &mut impl Hasher) {
+        std::ptr::from_ref(self.method).hash(into);
+        self.written.hash(into);
+        for pc in 0..self.method.code().len() {
+            if let Some(within) = self.calls.get(&pc) {
+                within.hash(into);
+            }
+        }
+    }
+}
+
 /// How a call of a method inside is written.
 pub(super) struct Within {
     pub(super) asks: Asks,
@@ -129,8 +143,20 @@ pub(super) struct Within {
     pub(super) plans: Vec<(u64, Plan)>,
 }
 
+impl Within {
+    /// Hashes what the call is written as: another plan of the same call, made when the
+    /// interpreter has met more, has another hash.
+    pub(super) fn hash(&self, into: &mut impl Hasher) {
+        self.asks.hash(into);
+        for (told, plan) in &self.plans {
+            told.hash(into);
+            plan.hash(into);
+        }
+    }
+}
+
 /// What the code asks of the object of a call before it goes on with a method inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Asks {
     /// Nothing: there is no object, or it is known what it is.
     Nothing,

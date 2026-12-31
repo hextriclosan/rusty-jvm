@@ -17,8 +17,8 @@ use super::{frame, Call, Code, Held};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::thread_stack::frame_bytes;
 use crate::vm::jit::runtime::{
-    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, LEFT, RETURNED,
-    WAY_TO_THE_FRAMES as WAY,
+    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, ToldBy, LEFT,
+    RETURNED, WAY_TO_THE_FRAMES as WAY,
 };
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
@@ -284,6 +284,19 @@ pub(super) fn call_on_an_object(
     code.builder.ins().jump(on, &[]);
     code.builder.switch_to_block(on);
     true
+}
+
+/// What tells the methods that the code makes a call on an object by `called` of by itself, as
+/// [`call_on_an_object`] writes them.
+pub(super) fn told_to_call(
+    called: &'static MethodRef,
+) -> impl Iterator<Item = (ToldBy, u64, usize)> {
+    let met = methods_of_objects(called);
+    let methods = met.methods.into_iter();
+    methods
+        .filter(move |(_, method)| can_be_called(method, met.chunks))
+        .take(MOST_METHODS)
+        .map(move |(its, method)| (met.told_by, its, std::ptr::from_ref(method) as usize))
 }
 
 /// Whether the code makes the frames of its calls: not with a collection at every poll, where the
