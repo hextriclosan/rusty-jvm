@@ -3,16 +3,16 @@ use crate::vm::exception::pending_helpers::{
     set_pending_null_pointer_exception_of_no_instruction,
     set_pending_null_pointer_exception_with_message, set_pending_wrong_method_type_exception,
 };
-use crate::vm::execution_engine::common::{last_frame_mut, push_typed};
+use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{ClassKey, HeapValue};
-use crate::vm::helper::{klass, vec_to_i64};
+use crate::vm::heap::layout::{Kind as FieldKind, WORD_BYTES};
+use crate::vm::helper::{i32toi64, klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
-use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::known_field::KnownField;
@@ -23,13 +23,9 @@ use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::member_name::MemberName;
 use crate::vm::system_native::method_handle_natives::method_type::MethodType;
-use crate::vm::system_native::method_handle_natives::offsets::{
-    get_field_offset, get_static_field_offset,
-};
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind::*;
 use crate::vm::system_native::method_handle_natives::var_handle::display_method_type;
-use jdescriptor::TypeDescriptor;
 use once_cell::sync::Lazy;
 use std::env;
 use std::sync::Arc;
@@ -46,6 +42,16 @@ static INSTANCE_CLASS: KnownField = KnownField::new(
     "instanceClass",
 );
 static MEMBER: KnownField = KnownField::new(DIRECT_METHOD_HANDLE, "member");
+static CLASS_OF_THE_MEMBER: KnownField = KnownField::new("java/lang/invoke/MemberName", "clazz");
+/// Where the field of a handle is: in an instance, or among the static fields of its class.
+static FIELD_OFFSET: KnownField = KnownField::new(
+    "java/lang/invoke/DirectMethodHandle$Accessor",
+    "fieldOffset",
+);
+static STATIC_OFFSET: KnownField = KnownField::new(
+    "java/lang/invoke/DirectMethodHandle$StaticAccessor",
+    "staticOffset",
+);
 static TYPE: KnownField = KnownField::new(METHOD_HANDLE, "type");
 static FORM: KnownField = KnownField::new(METHOD_HANDLE, "form");
 static VMENTRY: KnownField = KnownField::new("java/lang/invoke/LambdaForm", "vmentry");
@@ -260,23 +266,22 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
         }
     }
 
+    if matches!(reference_kind, REF_getStatic | REF_putStatic) {
+        let class = klass(CLASS_OF_THE_MEMBER.reference(member_name_ref)?)?;
+        StaticInit::initialize_java_class(&class)?;
+    }
+    if matches!(
+        reference_kind,
+        REF_getField | REF_putField | REF_getStatic | REF_putStatic
+    ) {
+        return access_a_field(reference_kind, handle_ref, method_args);
+    }
+
     let member_name = MemberName::new(member_name_ref)?;
-
-    match reference_kind {
-        REF_invokeStatic | REF_newInvokeSpecial | REF_getStatic | REF_putStatic => {
-            StaticInit::initialize(member_name.class_name())?
-        }
-        _ => {}
+    if matches!(reference_kind, REF_invokeStatic | REF_newInvokeSpecial) {
+        StaticInit::initialize(member_name.class_name())?;
     }
-
-    match reference_kind {
-        REF_invokeVirtual | REF_invokeInterface | REF_invokeStatic | REF_invokeSpecial
-        | REF_newInvokeSpecial => invoke_exact_method(&member_name, of_the_object, method_args),
-        REF_getField => invoke_exact_get_field(&member_name, method_args),
-        REF_putField => invoke_exact_put_field(&member_name, method_args),
-        REF_getStatic => invoke_exact_get_static_field(&member_name, method_args),
-        REF_putStatic => invoke_exact_put_static_field(&member_name, method_args),
-    }
+    invoke_exact_method(&member_name, of_the_object, method_args)
 }
 
 /// Leaves the `NullPointerException` of a handle that was called on no object for the caller
@@ -585,102 +590,120 @@ fn mimic_new(class_name: &str, method_args: &[i32]) -> Result<Vec<i32>> {
     Ok(method_args)
 }
 
-fn invoke_exact_get_field(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (instance_ref, class_name, field_name, _) = prepare_field(member_name, method_args)?;
-
-    let value = HEAP.get_object_field_value(instance_ref, &class_name, &field_name)?;
-
-    let type_descriptor = lookup::lookup_for_field_descriptor(&class_name, &field_name)
-        .ok_or_else(|| {
-            Error::new_execution(&format!(
-                "Error getting type descriptor for {class_name}.{field_name}"
-            ))
-        })?;
-
-    push_field_value(&type_descriptor, &value)
+/// Reads the field of the handle `handle_ref`, or writes it, by what the handle has of the field:
+/// where it is. The member is not read, with its names.
+///
+/// The arguments are the object, for a field of an instance, and then the value to write, as a
+/// call of a method has them. A value that is read goes onto the operand stack of the caller, as
+/// `getfield` and `getstatic` have it there.
+fn access_a_field(
+    reference_kind: ReferenceKind,
+    handle_ref: i32,
+    method_args: &[i32],
+) -> Result<()> {
+    match reference_kind {
+        REF_getField | REF_putField => {
+            let (instance_ref, value) = method_args
+                .split_first()
+                .ok_or_else(|| Error::new_execution("a field is accessed of no object"))?;
+            let word = i64::from(FIELD_OFFSET.int(handle_ref)?) / WORD_BYTES;
+            access_a_field_of(*instance_ref, word as usize, reference_kind, value)
+        }
+        _ => {
+            // the class of the field, which is initialized, and not a class below it
+            let holder = klass(CLASS_OF_THE_MEMBER.reference(MEMBER.reference(handle_ref)?)?)?;
+            let field = holder.get_static_field_by_offset(STATIC_OFFSET.long(handle_ref)?)?;
+            match reference_kind {
+                REF_getStatic => push_word(field.kind(), field.word()),
+                _ => {
+                    field.set_word(word_of_an_argument(field.kind(), method_args));
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
-/// Pushes a field's value onto the caller's operand stack, exactly as the `getfield`/`getstatic`
-/// opcodes do.
-///
-/// Sharing [`push_typed`] is what keeps the two spellings of the same operation in step. They were
-/// out of step before: this path pushed the heap's chunks in storage order while the opcodes
-/// reversed them, so a `long` or `double` field read through a `MethodHandle` came back with its
-/// two halves swapped.
-fn push_field_value(type_descriptor: &TypeDescriptor, raw: &[i32]) -> Result<()> {
+/// Reads the word `word` of the instance `instance_ref` for a handle of the kind `REF_getField`, and
+/// writes `value` to it for any other. The layout of the instance tells what the word holds.
+fn access_a_field_of(
+    instance_ref: i32,
+    word: usize,
+    reference_kind: ReferenceKind,
+    value: &[i32],
+) -> Result<()> {
+    let accessed = HEAP.inspect(instance_ref, |object| {
+        let HeapValue::Object(instance) = object else {
+            return None;
+        };
+        let kind = instance.kind_of_word(word)?;
+        let held = match reference_kind {
+            REF_getField => instance.load(word)?,
+            _ => {
+                let new = word_of_an_argument(kind, value);
+                instance.store(word, new)?;
+                new
+            }
+        };
+        Some((kind, held))
+    });
+    let (kind, held) = accessed.flatten().ok_or_else(|| {
+        Error::new_execution(&format!(
+            "a method handle is of the field in word {word}, which the object {instance_ref} has not"
+        ))
+    })?;
+    match reference_kind {
+        REF_getField => push_word(kind, held),
+        _ => Ok(()),
+    }
+}
+
+/// Pushes what the word of a field holds, which is of the kind `kind`, onto the operand stack of the
+/// caller, as `getfield` does: a reference with its tag, and the lower half of a `long` or a
+/// `double` first.
+fn push_word(kind: FieldKind, word: u64) -> Result<()> {
+    let (lower, upper) = (word as i32, (word >> 32) as i32);
     JavaThread::with_top_frames_mut(|stack_frames| {
-        push_typed(last_frame_mut(stack_frames)?, type_descriptor, raw)
+        let stack_frame = last_frame_mut(stack_frames)?;
+        match kind {
+            FieldKind::Reference => stack_frame.push(Slot::Ref(lower)),
+            FieldKind::Narrow => stack_frame.push(lower),
+            FieldKind::Wide => {
+                stack_frame.push(lower)?;
+                stack_frame.push(upper)
+            }
+        }
     })?
 }
 
-/// Reorders a value's chunks from the order the arguments arrived in to the order the heap stores.
-///
-/// The mirror of what [`push_typed`] does on the way out, and needed for the same reason. The
-/// `putfield`/`putstatic` opcodes never need it: popping the operand stack top-down yields storage
-/// order directly, whereas these paths receive the chunks already collected into argument order.
-/// A category-2 value is therefore reversed; anything narrower is a single chunk and unaffected.
-fn stored_order(args: &[i32]) -> Vec<i32> {
-    args.iter().rev().copied().collect()
-}
-
-/// The MethodHandle spelling of `putfield`.
-fn invoke_exact_put_field(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (instance_ref, class_name, field_name, args) = prepare_field(member_name, method_args)?;
-
-    HEAP.set_object_field_value(instance_ref, &class_name, &field_name, stored_order(&args))
-}
-
-/// The MethodHandle spelling of `getstatic`; a `findStaticGetter` on an object-typed field returns
-/// a live reference, so it is tagged exactly as [`invoke_exact_get_field`] tags an instance field.
-fn invoke_exact_get_static_field(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (field, type_descriptor, _args) = prepare_static_field(member_name, method_args)?;
-    let value = field.raw_value()?;
-
-    push_field_value(&type_descriptor, &value)
-}
-
-/// The MethodHandle spelling of `putstatic`.
-fn invoke_exact_put_static_field(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (field, _type_descriptor, args) = prepare_static_field(member_name, method_args)?;
-    field.set_raw_value(stored_order(&args))
-}
-
-fn prepare_field(
-    member_name: &MemberName,
-    method_args: &[i32],
-) -> Result<(i32, String, String, Vec<i32>)> {
-    let instance_ref = method_args[0];
-    let args = method_args[1..].to_vec();
-    let class_name = HEAP.get_instance_name(instance_ref)?;
-
-    let klass = CLASSES.get(class_name.as_str())?;
-    let member_name_ref = member_name.member_name_ref();
-    let offset = get_field_offset(member_name_ref)?;
-    let (class_name, field_name) = klass.get_field_name_by_offset(offset)?;
-    Ok((instance_ref, class_name, field_name, args))
-}
-
-/// Resolves the static field a `MemberName` points at, along with its declared type — the only
-/// thing that can say whether the raw chunks it holds are a reference.
-fn prepare_static_field(
-    member_name: &MemberName,
-    method_args: &[i32],
-) -> Result<(Arc<FieldValue>, TypeDescriptor, Vec<i32>)> {
-    let args = method_args.to_vec();
-    let class_name = member_name.class_name();
-
-    let klass = CLASSES.get(class_name.as_str())?;
-    let member_name_ref = member_name.member_name_ref();
-    let offset = get_static_field_offset(member_name_ref)?;
-    let field = klass.get_static_field_by_offset(offset)?;
-    let type_descriptor = klass.get_static_field_descriptor_by_offset(offset)?.clone();
-
-    Ok((field, type_descriptor, args))
+/// The word of a field of the kind `kind` that holds `value`, the chunks of an argument: the lower
+/// half of a `long` or a `double` comes first.
+fn word_of_an_argument(kind: FieldKind, value: &[i32]) -> u64 {
+    match (kind, value) {
+        (FieldKind::Wide, [lower, upper, ..]) => i32toi64(*upper, *lower) as u64,
+        (_, [value, ..]) => u64::from(*value as u32),
+        (_, []) => 0,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_have_an_argument_as_the_word_of_a_field() {
+        // the lower half of a wide value comes first
+        assert_eq!(
+            word_of_an_argument(FieldKind::Wide, &[0x89AB_CDEF_u32 as i32, 0x0123_4567]),
+            0x0123_4567_89AB_CDEF
+        );
+        assert_eq!(word_of_an_argument(FieldKind::Wide, &[-1, -1]), u64::MAX);
+        // any other takes the lower half of the word, and leaves nothing in the upper one
+        for kind in [FieldKind::Narrow, FieldKind::Reference] {
+            assert_eq!(word_of_an_argument(kind, &[7]), 7);
+            assert_eq!(word_of_an_argument(kind, &[-1]), 0xFFFF_FFFF);
+        }
+    }
 
     /// The kind of a handle of a class that has `classes` above it and itself, from
     /// `java.lang.Object` down.

@@ -125,21 +125,6 @@ pub(crate) fn lookup_for_static_field_by_descriptor(
     }
 }
 
-/// Returns the [`TypeDescriptor`] for an instance field by walking up the class hierarchy.
-pub(crate) fn lookup_for_field_descriptor(
-    class_name: &str,
-    field_name: &str,
-) -> Option<TypeDescriptor> {
-    let klass = CLASSES.get(class_name).ok()?;
-
-    if let Some(type_descriptor) = klass.instance_field_descriptor(field_name) {
-        Some(type_descriptor.clone())
-    } else {
-        let parent_class_name = klass.parent().clone()?;
-        lookup_for_field_descriptor(&parent_class_name, field_name)
-    }
-}
-
 pub(crate) fn lookup_for_instance_field(
     class_name: &str,
     field_name: &str,

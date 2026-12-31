@@ -864,7 +864,7 @@ class that a handle has two places below `Object` tells its kind with one look
   | a method called as `invokespecial` calls it | the method |
   | a virtual method, or a method of an interface | what the class of the receiver has for the method (§5.2): the class is at the place of its id (§2), with its table of methods. The method itself if it is private or final, which nothing overrides |
   | a constructor | the constructor, on a new instance of its class, which is initialized first |
-  | a field | the field is read or written, found by its offset |
+  | a field | none: the word of the field is read or written. The handle has its offset (`fieldOffset`, `staticOffset`), and the layout of the object tells whether the word holds a reference, a value of 32 bits or one of 64 ([object_layout.md](object_layout.md)) |
 
   A member of an object that is called on `null` throws a `NullPointerException`, as the
   Java code of the JDK does that the VM stands for. It has no message, but for a method of
@@ -882,9 +882,9 @@ through a handle reads a few words and takes the method by its number: no name i
 no string is made, and nothing is copied. Nothing is kept of a handle outside the handle, so
 nothing has to be forgotten when a handle is collected or its form is changed.
 
-Two calls read their member as a whole, with its names: a call of a field, and a virtual
-call of a method of a polymorphic signature, which looks for what the member names and not
-for what the method is declared as.
+One call reads its member as a whole, with its names: a virtual call of a method of a
+polymorphic signature, which looks for what the member names and not for what the method is
+declared as.
 
 **The types of the place that calls.** `invokeExact` and `invoke` have no types of their
 own: each place in the code is written with its own, in the descriptor of its constant. A
