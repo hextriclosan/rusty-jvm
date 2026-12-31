@@ -4,12 +4,14 @@
 //!
 //! By the handler, a call makes the code leave: the frame of the method is on top, the loop
 //! runs it, and enters the code of the caller again when the method has returned. Here the
-//! code calls a function of the VM instead (`runtime::call_static` and the three beside it),
-//! which makes the frame as the handler makes it and, if the method has code, calls that code
-//! on the machine stack. When the method has returned, the code goes on after the call. The
-//! machine stack is only a faster way through the frames: whenever the code of the method
-//! leaves for another reason than its return, the code that called it leaves as well, and the
-//! loop goes on from the frames, which are right (`docs/jit.md` §4.4).
+//! code makes the frame by itself and calls the code of the method on the machine stack
+//! (`frames.rs`). Where something is in the way, and for a class of object that the instruction
+//! had not met first, it calls a function of the VM (`runtime::call_static` and the three beside
+//! it), which makes the frame as the handler makes it and calls the code of the method, if it has
+//! any. When the method has returned, the code goes on after the call. The machine stack is only a
+//! faster way through the frames: whenever the code of the method leaves for another reason than
+//! its return, the code that called it leaves as well, and the loop goes on from the frames, which
+//! are right (`docs/jit.md` §4.4).
 //!
 //! - **`invokestatic` and `invokespecial`** call one method whatever they are run on: the one
 //!   that the interpreter keeps for the constant of the instruction when the method that
@@ -26,7 +28,7 @@
 //! A call by a constant that no instruction has read when the method is compiled goes by the
 //! handler.
 
-use super::{inside, Call, Code};
+use super::{frames, inside, Call, Code};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
 
@@ -68,8 +70,12 @@ pub(super) fn translate(
             inside::translate_on_an_object(code, call, called, pc, depth)
         }
     };
-    if !has_it_inside {
-        code.call(call, called, pc, depth);
+    if has_it_inside
+        || frames::call(code, call, called, pc, depth)
+        || frames::call_on_an_object(code, call, called, pc, depth)
+    {
+        return true;
     }
+    code.call(call, called, pc, depth);
     true
 }

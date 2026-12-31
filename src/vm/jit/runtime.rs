@@ -26,7 +26,7 @@ use crate::vm::method_area::method_refs::{Implementation, MethodRef};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::frame_stack::HEIGHT_OF_A_FRAME;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::{FrameMethod, StackFrame, StackFrames};
+use crate::vm::stack::stack_frame::{FrameMethod, PlacesOfFrames, StackFrame, StackFrames};
 use std::any::Any;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -35,7 +35,41 @@ use tracing::span::EnteredSpan;
 /// The machine code of a method. It gets what its calls of the VM are handed back, which only
 /// the VM reads, where the slots of the frame are, where the flag is that asks the thread to
 /// stop, and the number of the block to start at. It returns when it leaves.
-pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, *const u8, u64);
+///
+/// It returns [`RETURNED`] if the method returned by it: the frame is gone, and the caller has the
+/// value. It returns [`LEFT`] if it left in another way, or if the VM made the return: the frames
+/// tell which.
+pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, *const u8, u64) -> i64;
+
+/// What the code of a method returns when it has taken the frame of the method away and handed the
+/// value to the frame below.
+pub(super) const RETURNED: i64 = ON;
+
+/// Where compiled code finds the frames, and what it needs of them.
+pub(super) struct WayToTheFrames {
+    /// In the context: where the frames of the run are, and how far down the machine stack a call
+    /// may go.
+    pub(super) frames_at: i32,
+    pub(super) machine_stack_limit_at: i32,
+    /// In what tells of the code of a method: where the code starts.
+    pub(super) entry_at: i32,
+    of_frames: PlacesOfFrames,
+}
+
+impl std::ops::Deref for WayToTheFrames {
+    type Target = PlacesOfFrames;
+
+    fn deref(&self) -> &PlacesOfFrames {
+        &self.of_frames
+    }
+}
+
+pub(super) const WAY_TO_THE_FRAMES: WayToTheFrames = WayToTheFrames {
+    frames_at: std::mem::offset_of!(Context<'_, '_>, frames) as i32,
+    machine_stack_limit_at: std::mem::offset_of!(Context<'_, '_>, machine_stack_limit) as i32,
+    entry_at: std::mem::offset_of!(Compiled, entry) as i32,
+    of_frames: StackFrames::PLACES,
+};
 
 /// What [`poll`] gives the code when the code goes on after it.
 pub(super) const GOES_ON: i64 = 0;
@@ -97,8 +131,11 @@ impl Compiled {
 }
 
 /// What a run has for the code it enters, and what the code hands back to [`step`]. Generated
-/// code does not read it.
+/// code reads of it where the frames are, and the limit of the machine stack.
 struct Context<'r, 'a> {
+    /// How far down the machine stack a call of code by code may go, or zero where that is not
+    /// known. A call that would go further is made by the VM, which asks again.
+    machine_stack_limit: usize,
     run: &'r mut Run<'a>,
     /// The safepoint whose flag the code looks at where it polls.
     safepoint: &'r Safepoint,
@@ -372,7 +409,29 @@ pub(super) fn methods_of_the_classes_at_hand(
 ) -> Option<(Vec<(usize, &'static FrameMethod)>, usize)> {
     let chunks = called.argument_chunks() + 1;
     let at_hand = called.of_the_classes_at_hand()?;
-    let methods = at_hand.into_iter().flatten().filter_map(|(class, method)| {
+    let at_hand = at_hand.into_iter().flatten();
+    Some((methods_to_call(at_hand, chunks), chunks))
+}
+
+/// The methods that `called` keeps for the first classes of object that its instruction has met,
+/// each with the id of its class, and the chunks of the call, the object among them: for a call
+/// that the code makes by itself. Unlike [`methods_of_the_classes_at_hand`], it tells them also if
+/// the instruction has met more classes.
+pub(super) fn methods_of_the_first_classes(
+    called: &'static MethodRef,
+) -> (Vec<(usize, &'static FrameMethod)>, usize) {
+    let chunks = called.argument_chunks() + 1;
+    let first = called.of_the_first_classes().into_iter().flatten();
+    (methods_to_call(first, chunks), chunks)
+}
+
+/// Of `classes`, each with its method, those of instances whose method the code can call by itself
+/// with `chunks` chunks of arguments ([`runs_in_a_frame`]).
+fn methods_to_call(
+    classes: impl Iterator<Item = (ClassKey, &'static JavaMethod)>,
+    chunks: usize,
+) -> Vec<(usize, &'static FrameMethod)> {
+    let methods = classes.filter_map(|(class, method)| {
         let ClassKey::Instance(class) = class else {
             return None;
         };
@@ -381,7 +440,7 @@ pub(super) fn methods_of_the_classes_at_hand(
         }
         Some((class, method.frame_method_of_code().ok()?))
     });
-    Some((methods.collect(), chunks))
+    methods.collect()
 }
 
 /// Where the flag is that says whether a class with a finalizer has been loaded: a byte that
@@ -603,12 +662,33 @@ unsafe fn enter_for_a_call(context: *mut c_void, entered: Option<Entered>, next_
     // of that frame, as `enter` has them. The context is the one that the code which calls
     // was handed. No reference to it is held here while the code of the method runs: that
     // code hands it to `step`, as every code does.
-    unsafe {
-        (entered.entry)(context, entered.slots, entered.stop_flag, entered.block);
+    let gone =
+        unsafe { (entered.entry)(context, entered.slots, entered.stop_flag, entered.block) };
+    if gone == RETURNED {
+        return ON;
     }
     // SAFETY: as in `step`: the code that had the context has returned.
     let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
     context.back_from_a_call(entered.height_of_the_caller, next_pc)
+}
+
+/// Where the code goes on that called the code of a method by itself, if that code left in another
+/// way than by a return of its own: `height` is how high the frames went before the call, and
+/// `next_pc` where the instruction after the call is. Returns [`ON`] if the VM made the return, and
+/// [`LEFT`] if the code has to leave ([`Context::back_from_a_call`]).
+///
+/// # Safety
+///
+/// `context` is what [`enter`] gave the code.
+pub(super) unsafe extern "C" fn back_from_a_call(
+    context: *mut c_void,
+    height: u64,
+    next_pc: u64,
+    _: u64,
+) -> i64 {
+    // SAFETY: as in `step`: the code that had the context has returned.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    context.back_from_a_call(height as usize, next_pc)
 }
 
 /// The loop of a run with the compiler on: until `frames` has no frame left, it enters the
@@ -688,6 +768,7 @@ pub(super) fn enter(
     #[cfg(test)]
     ENTERED.with(|entered| entered.set(entered.get() + 1));
     let mut context = Context {
+        machine_stack_limit: JavaThread::native_stack_limit(),
         run,
         safepoint,
         frames,
@@ -705,7 +786,7 @@ pub(super) fn enter(
     // lives, and the code leaves as soon as another frame is on top. Between two calls of
     // `step` nothing but the code reads or writes them. The flag of the safepoint is a byte
     // that the code only reads, and `safepoint` is held for as long as the code runs.
-    unsafe {
+    let gone = unsafe {
         entry(
             (&raw mut context).cast(),
             slots,
@@ -713,6 +794,12 @@ pub(super) fn enter(
             block,
         )
     };
+    if gone == RETURNED {
+        // a call returned to the frame that is on top now: the loop can enter its code there
+        if let Some(caller) = context.frames.last_mut() {
+            caller.note_way_in();
+        }
+    }
     if let Some(panic) = context.panicked {
         // the panic goes on from here as if no generated code had been in its way
         std::panic::resume_unwind(panic);

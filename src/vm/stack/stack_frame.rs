@@ -398,7 +398,72 @@ pub struct StackFrames {
     stack_limit: usize,
 }
 
+/// Where compiled code finds what it needs of the frames of a run, and of a frame, in bytes from the
+/// start of each.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacesOfFrames {
+    /// In a [`StackFrames`]: where the next frame goes, the end of the memory for frames, the
+    /// oldest frame of the run, the end of the memory for slots, and the account of the Java stack.
+    pub(crate) next_at: i32,
+    pub(crate) end_at: i32,
+    pub(crate) oldest_at: i32,
+    pub(crate) room_end_at: i32,
+    pub(crate) stack_used_at: i32,
+    pub(crate) stack_limit_at: i32,
+    /// In a [`StackFrame`], its fields.
+    pub(crate) method_at: i32,
+    pub(crate) bytecode_at: i32,
+    pub(crate) bytecode_length_at: i32,
+    pub(crate) pc_at: i32,
+    pub(crate) bci_at: i32,
+    pub(crate) ex_pc_at: i32,
+    pub(crate) locals_at: i32,
+    pub(crate) top_at: i32,
+    pub(crate) slot_count_at: i32,
+    pub(crate) held_monitor_at: i32,
+    pub(crate) way_in_at: i32,
+    pub(crate) slots_at: i32,
+    pub(crate) own_slots_at: i32,
+    pub(crate) entered_monitors_at: i32,
+    pub(crate) bytes_of_a_frame: i32,
+    /// The `ex_pc` of a frame that makes no call.
+    pub(crate) no_pc: u32,
+}
+
 impl StackFrames {
+    /// The places, which `repr(C)` fixes. `None` in a field of a frame is all zeros: of a reference
+    /// to a box, and of a number that is never zero.
+    pub(crate) const PLACES: PlacesOfFrames = {
+        use std::mem::offset_of;
+        let frames = offset_of!(StackFrames, frames);
+        let room = offset_of!(StackFrames, room);
+        let bytecode = offset_of!(StackFrame, bytecode);
+        PlacesOfFrames {
+            next_at: (frames + Frames::NEXT_AT) as i32,
+            end_at: (frames + Frames::END_AT) as i32,
+            oldest_at: (frames + Frames::OLDEST_AT) as i32,
+            room_end_at: (room + Room::END_AT) as i32,
+            stack_used_at: offset_of!(StackFrames, stack_used) as i32,
+            stack_limit_at: offset_of!(StackFrames, stack_limit) as i32,
+            method_at: offset_of!(StackFrame, method) as i32,
+            bytecode_at: bytecode as i32,
+            bytecode_length_at: (bytecode + size_of::<usize>()) as i32,
+            pc_at: offset_of!(StackFrame, pc) as i32,
+            bci_at: offset_of!(StackFrame, bci) as i32,
+            ex_pc_at: offset_of!(StackFrame, ex_pc) as i32,
+            locals_at: offset_of!(StackFrame, locals) as i32,
+            top_at: offset_of!(StackFrame, top) as i32,
+            slot_count_at: offset_of!(StackFrame, slot_count) as i32,
+            held_monitor_at: offset_of!(StackFrame, held_monitor) as i32,
+            way_in_at: offset_of!(StackFrame, at_a_way_in) as i32,
+            slots_at: offset_of!(StackFrame, slots) as i32,
+            own_slots_at: offset_of!(StackFrame, own_slots) as i32,
+            entered_monitors_at: offset_of!(StackFrame, entered_monitors) as i32,
+            bytes_of_a_frame: size_of::<StackFrame>() as i32,
+            no_pc: NO_PC,
+        }
+    };
+
     /// An empty segment of the current thread's Java stack, for a run of the interpreter that
     /// starts. Its frames and their slots go right after those of the run that it is started
     /// from, and it takes no memory of its own.
@@ -1818,6 +1883,59 @@ mod frames_of_calls_tests {
                 .room_above()
                 .has(stack_frames.room_above().start(), 1));
         }
+    }
+
+    /// Compiled code writes a frame field by field, where the places say.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn should_have_the_fields_of_a_frame_where_compiled_code_writes_them() {
+        const PLACES: PlacesOfFrames = StackFrames::PLACES;
+        let method = FrameMethod::new(
+            Arc::new("called:()V".to_string()),
+            Arc::new("Test".to_string()),
+            3,
+            2,
+            Arc::new(vec![1, 2, 3, 4, 5]),
+            Arc::new(BTreeMap::new()),
+            Arc::new(ExceptionTable::new(Vec::new())),
+        )
+        .kept();
+        let mut frames = StackFrames::new_segment();
+        let frame = frames.new_frame_of(method, &[], &[]).unwrap();
+        (frame.pc, frame.bci, frame.ex_pc) = (11, 12, 13);
+        frame.push(5i32).unwrap();
+        frame.hold_monitor(17);
+        let at = std::ptr::from_ref(frame).cast::<u8>();
+        // SAFETY: each place is that of a field of this type in the frame.
+        let word = |place: i32| unsafe { at.add(place as usize).cast::<usize>().read() };
+        // SAFETY: as above.
+        let half = |place: i32| unsafe { at.add(place as usize).cast::<u32>().read() };
+        assert_eq!(word(PLACES.method_at), std::ptr::from_ref(method).addr());
+        assert_eq!(word(PLACES.bytecode_at), method.code().as_ptr().addr());
+        assert_eq!(word(PLACES.bytecode_length_at), 5);
+        assert_eq!(word(PLACES.slots_at), frame.slots.addr());
+        assert_eq!((word(PLACES.pc_at), half(PLACES.bci_at)), (11, 12));
+        assert_eq!((half(PLACES.ex_pc_at), PLACES.no_pc), (13, NO_PC));
+        assert_eq!((half(PLACES.locals_at), half(PLACES.top_at)), (3, 4));
+        assert_eq!(half(PLACES.slot_count_at), 5);
+        assert_eq!(half(PLACES.held_monitor_at), 17);
+        // what is not there is zero
+        assert_eq!(word(PLACES.own_slots_at), 0);
+        assert_eq!(word(PLACES.entered_monitors_at), 0);
+        // SAFETY: as above.
+        assert_eq!(unsafe { at.add(PLACES.way_in_at as usize).read() }, 1);
+        frame.held_monitor = None;
+        assert_eq!(half(PLACES.held_monitor_at), 0);
+
+        let at = std::ptr::from_ref(&frames).cast::<u8>();
+        // SAFETY: each place is that of a field of this type in the segment.
+        let word = |place: i32| unsafe { at.add(place as usize).cast::<usize>().read() };
+        let bytes = PLACES.bytes_of_a_frame as usize;
+        assert_eq!(word(PLACES.next_at), word(PLACES.oldest_at) + bytes);
+        assert_eq!(word(PLACES.stack_used_at), frames.stack_used);
+        assert_eq!(word(PLACES.stack_limit_at), frames.stack_limit);
+        assert!(word(PLACES.end_at) > word(PLACES.next_at));
+        assert!(word(PLACES.room_end_at) > frames.last().unwrap().slots.addr());
     }
 
     /// The frames of a run and their slots are where those of the run before it were, and nothing of

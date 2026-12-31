@@ -48,6 +48,7 @@ mod control;
 mod conversions;
 mod extended;
 mod fields;
+pub(in crate::vm::jit) mod frames;
 mod inside;
 mod loads;
 mod math;
@@ -56,6 +57,7 @@ mod stack;
 mod static_fields;
 mod stores;
 
+use self::frames::OfTheMethod;
 use super::blocks::Blocks;
 use super::code::Generator;
 use super::frame::{self, Slots};
@@ -234,6 +236,10 @@ struct Code<'a, 'b> {
     /// method that the code has in itself, where it calls the method (`inside.rs`). `None`
     /// for the instructions of the method of the code.
     inside: Option<Inside>,
+    /// What a return has to know of the method.
+    of_the_method: OfTheMethod,
+    /// The code of a method, as the code calls it: `runtime::Entry`.
+    of_the_code: SigRef,
 }
 
 /// A call whose method the code has the instructions of, in itself, while they are written.
@@ -1132,6 +1138,7 @@ pub(in crate::vm::jit) fn translate(
     blocks: &Blocks,
     slots: Slots,
     refs: Option<&'static Refs>,
+    of_the_method: OfTheMethod,
 ) -> Result<Translated, String> {
     translate_to_call(
         generator,
@@ -1139,6 +1146,7 @@ pub(in crate::vm::jit) fn translate(
         blocks,
         slots,
         refs,
+        of_the_method,
         [step, step_that_waits],
     )
 }
@@ -1152,6 +1160,7 @@ pub(in crate::vm::jit) fn translate_to_call(
     blocks: &Blocks,
     slots: Slots,
     refs: Option<&'static Refs>,
+    of_the_method: OfTheMethod,
     steps: [extern "C" fn(*mut c_void, u64, u64, u64) -> i64; 2],
 ) -> Result<Translated, String> {
     // the code calls the VM by its address: nothing is linked
@@ -1234,7 +1243,8 @@ pub(in crate::vm::jit) fn translate_to_call(
         by_number.emit(builder, gone_to, leave);
 
         builder.switch_to_block(leave);
-        builder.ins().return_(&[]);
+        let left = builder.ins().iconst(types::I64, LEFT);
+        builder.ins().return_(&[left]);
 
         let mut code_of_the_method = Code {
             builder,
@@ -1261,6 +1271,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             held: Vec::new(),
             has_put: false,
             inside: None,
+            of_the_method,
+            of_the_code: step_signature,
         };
         for (number, block) in blocks.blocks().iter().enumerate() {
             let Some(of_block) = code_of_the_method.of_blocks[number] else {
@@ -1305,6 +1317,9 @@ pub(in crate::vm::jit) fn translate_to_call(
                     continue;
                 }
 
+                if matches!(op, IRETURN..=RETURN) {
+                    frames::return_(&mut code_of_the_method, op, depth);
+                }
                 // by the handler, which reads the frame and writes it
                 code_of_the_method.write_back(depth);
                 let builder = &mut *code_of_the_method.builder;

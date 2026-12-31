@@ -343,10 +343,16 @@ impl MethodRef {
         if self.of_later_classes.get().is_some() {
             return None;
         }
-        Some(std::array::from_fn(|number| {
+        Some(self.of_the_first_classes())
+    }
+
+    /// The first classes of object that this constant was called on, each with the method of the
+    /// class, however many it has met since.
+    pub(crate) fn of_the_first_classes(&self) -> [Option<(ClassKey, &JavaMethod)>; FIRST_CLASSES] {
+        std::array::from_fn(|number| {
             let (class, method) = self.of_first_classes[number].get()?;
             Some((*class, &**method))
-        }))
+        })
     }
 
     /// Keeps `method` as what is called by this constant on an object of the class `class`.
