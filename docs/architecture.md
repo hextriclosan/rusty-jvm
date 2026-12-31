@@ -385,8 +385,8 @@ it was before the instruction, and the interpreter does the instruction and thro
 
 For `getfield` and `putfield` of a field that the interpreter has found, the code reads and
 writes the word of the field where it is, and calls nothing. It goes from the reference to
-the word as the heap goes ([object_layout.md](object_layout.md) §1): the chunk of the
-reference, its slot, the object, and what describes the object, which has to be an instance
+the word as the heap goes ([object_layout.md](object_layout.md) §1): the slot of the
+reference, the object, and what describes the object, which has to be an instance
 with that word. The word is read and written in one step that no other thread gets into,
 as the interpreter does it. For a null reference, and for any other that the heap would fail
 for, the code leaves, as for a check that fails. A field that is not found when the method

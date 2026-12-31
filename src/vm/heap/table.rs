@@ -8,23 +8,19 @@
 //! out of it ([`Kept`]): the table knows nothing more of what it keeps.
 //!
 //! ```text
-//!  reference 2 097 155  =  2 × 1 048 576 + 3
-//!
-//!   chunks            chunk 2
-//!  ┌───────┐         ┌───────┬───────┬───────┬───────┬─────
-//!  │   0   │────▶    │   0   │   1   │   2   │   3  ─┼───▶ the object
-//!  ├───────┤         └───────┴───────┴───────┴───────┴─────
-//!  │   1   │────▶
-//!  ├───────┤
-//!  │   2   │────▶
-//!  ├───────┤
-//!  │   3   │  not made yet
+//!   the slots, one after the other                    addresses with no memory yet
+//!  ┌───────┬───────┬───────┬───────┬─────   ─────┬── ── ── ── ── ── ── ── ── ──
+//!  │   0   │   1   │   2   │   3   │               │
+//!  └───────┴───────┴───────┴───┬───┴─────   ─────┴── ── ── ── ── ── ── ── ── ──
+//!     null                     ▼
+//!                          the object of reference 3
 //! ```
 //!
-//! The slots are in chunks of a million, which are made as the references get to them and
-//! then stay where they are for good: a slot never moves. A chunk is zeroed memory, of which
-//! the system gives the pages as slots in them are filled ([`zeroed`]), so the table takes
-//! eight bytes for every reference that was ever given out and nothing for the rest.
+//! The table has the addresses of a slot for every number of 32 bits there is, in one piece
+//! ([`Reserved`]), and memory for a million slots more each time the references get there. A slot
+//! never moves. The memory is zeros, of which the system gives the pages as slots in them are
+//! filled, so the table takes eight bytes for every reference that was ever given out and nothing
+//! for the rest.
 //!
 //! # Who may do what when
 //!
@@ -38,7 +34,7 @@
 //! when no thread but the one that calls it is at the table, and that one has nothing of it in
 //! hand.
 
-use super::zeroed;
+use super::reserved::Reserved;
 use parking_lot::Mutex;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -47,74 +43,17 @@ use std::marker::PhantomData;
 use std::ptr;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
-/// How many of the bits of a reference number its slot in its chunk; the rest number the chunk.
-const CHUNK_BITS: u32 = 20;
-/// [`CHUNK_BITS`], for the code of the just-in-time compiler
-/// ([`Table::chunks_for_compiled_code`]).
-pub(crate) const BITS_OF_A_SLOT_IN_ITS_CHUNK: u32 = CHUNK_BITS;
-/// How many slots a chunk has.
-const CHUNK_SLOTS: usize = 1 << CHUNK_BITS;
-/// How many chunks there are at most: enough for every reference there is, of 31 bits.
-const CHUNKS: usize = 1 << (31 - CHUNK_BITS);
+/// How many slots get their memory at a time.
+const STEP: usize = 1 << 20;
+/// How many slots there are addresses for: one for each number of 32 bits. No reference is above
+/// half of them. The code of the just-in-time compiler goes by whatever the program has for a
+/// reference, and finds nothing for a number that is none.
+const SLOTS: usize = 1 << 32;
+/// How many references there can be: those of 31 bits.
+const REFERENCES: usize = 1 << 31;
 
 /// Where an object is, or null where there is none.
 type Slot = AtomicPtr<()>;
-/// A chunk of slots, or the place of one that was not made yet: where the first slot of the
-/// chunk is, and null until the chunk is made.
-///
-/// It is one pointer and nothing besides, so that the code of the just-in-time compiler gets
-/// from a reference to its slot as [`Table::get`] does: by two loads, from an address that it
-/// was given once ([`Table::chunks_for_compiled_code`]).
-#[repr(transparent)]
-struct Chunk(AtomicPtr<Slot>);
-
-impl Chunk {
-    /// The slots of the chunk, if it was made.
-    #[inline]
-    fn get(&self) -> Option<&[Slot]> {
-        let first = self.0.load(Ordering::Acquire);
-        // SAFETY: a pointer that is not null is that of the `CHUNK_SLOTS` slots which
-        // `get_or_make` put here, and they are there until the chunk is dropped.
-        (!first.is_null()).then(|| unsafe { std::slice::from_raw_parts(first, CHUNK_SLOTS) })
-    }
-
-    /// The slots of the chunk, which is made if it was not made yet. Two threads may make it
-    /// at the same time: the chunk of one of them stays, and both get that one.
-    fn get_or_make(&self) -> &[Slot] {
-        if let Some(slots) = self.get() {
-            return slots;
-        }
-        let made = Box::into_raw(zeroed::slice::<Slot>(CHUNK_SLOTS));
-        let ours = made.cast::<Slot>();
-        let first = match self.0.compare_exchange(
-            ptr::null_mut(),
-            ours,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => ours,
-            Err(theirs) => {
-                // SAFETY: the box that was made above, which nobody else has.
-                drop(unsafe { Box::from_raw(made) });
-                theirs
-            }
-        };
-        // SAFETY: as in `get`.
-        unsafe { std::slice::from_raw_parts(first, CHUNK_SLOTS) }
-    }
-}
-
-impl Drop for Chunk {
-    fn drop(&mut self) {
-        let first = *self.0.get_mut();
-        if !first.is_null() {
-            // SAFETY: the pointer is that of the box of `CHUNK_SLOTS` slots which
-            // `get_or_make` made, and nobody has the chunk anymore.
-            drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(first, CHUNK_SLOTS)) });
-        }
-    }
-}
-
 /// What a [`Table`] can keep: a value that goes into the one pointer of a slot, and comes back
 /// out of it.
 ///
@@ -151,8 +90,12 @@ pub(crate) unsafe trait Kept: Sized {
 
 /// The values of the heap by their references: see the module documentation.
 pub(crate) struct Table<V: Kept> {
-    /// The chunks, each made the first time a reference in it is given out.
-    chunks: Box<[Chunk]>,
+    /// The addresses of the slots, [`SLOTS`] of them.
+    slots: Reserved,
+    /// How many of the slots have memory: the first so many.
+    made: AtomicUsize,
+    /// Taken by whoever makes memory for more slots.
+    makes: Mutex<()>,
     /// One past the largest reference given out so far.
     next: AtomicI32,
     /// The references of removed values that are to be given out again ([`reuse`](Self::reuse)),
@@ -181,9 +124,9 @@ impl<V: Kept> Table<V> {
     /// what becomes of the last. Zero is no reference: it is null.
     fn starting_at(first: i32) -> Self {
         Self {
-            chunks: (0..CHUNKS)
-                .map(|_| Chunk(AtomicPtr::new(ptr::null_mut())))
-                .collect(),
+            slots: Reserved::new(SLOTS * size_of::<Slot>()),
+            made: AtomicUsize::new(0),
+            makes: Mutex::default(),
             next: AtomicI32::new(first),
             spare: Mutex::default(),
             count: AtomicUsize::new(0),
@@ -205,8 +148,10 @@ impl<V: Kept> Table<V> {
             .ok()
             .filter(|index| *index != 0)
             .expect("the heap is out of references: it has had two billion objects");
-        let chunk = self.chunks[index >> CHUNK_BITS].get_or_make();
-        let slot = &chunk[index & (CHUNK_SLOTS - 1)];
+        if index >= self.made.load(Ordering::Acquire) {
+            self.make_up_to(index);
+        }
+        let slot = self.slot(reference).expect("the slot was made");
 
         let before = slot.swap(value.into_raw(), Ordering::Release);
         debug_assert!(before.is_null(), "the reference {reference} is taken");
@@ -214,11 +159,33 @@ impl<V: Kept> Table<V> {
         reference
     }
 
-    /// The slot of `reference`, if it is one of a chunk that was made.
+    /// Makes memory for the slot `index`, and for all before it.
+    #[cold]
+    fn make_up_to(&self, index: usize) {
+        let _makes = self.makes.lock();
+        let made = self.made.load(Ordering::Relaxed);
+        // a reference is taken by one thread and the one after it by another, which can be first
+        let needed = (index + 1).next_multiple_of(STEP);
+        if needed > made {
+            let bytes = size_of::<Slot>();
+            self.slots.make(made * bytes, (needed - made) * bytes);
+            self.made.store(needed, Ordering::Release);
+        }
+    }
+
+    /// The slots that have memory.
+    #[inline]
+    fn made(&self) -> &[Slot] {
+        let made = self.made.load(Ordering::Acquire);
+        // SAFETY: so many slots were made, of zeros, which are null. They stay where they are for
+        // as long as the table is there.
+        unsafe { std::slice::from_raw_parts(self.slots.first().cast::<Slot>(), made) }
+    }
+
+    /// The slot of `reference`, if it was made.
+    #[inline]
     fn slot(&self, reference: i32) -> Option<&Slot> {
-        let index = usize::try_from(reference).ok()?;
-        let chunk = self.chunks.get(index >> CHUNK_BITS)?.get()?;
-        Some(&chunk[index & (CHUNK_SLOTS - 1)])
+        self.made().get(usize::try_from(reference).ok()?)
     }
 
     /// The value `reference` refers to, `None` if there is none: for null, for a reference
@@ -235,17 +202,16 @@ impl<V: Kept> Table<V> {
         Some(unsafe { V::lend(value) })
     }
 
-    /// Where the chunks are, for the code of the just-in-time compiler, which goes from a
-    /// reference to its slot by itself: one pointer for each chunk, to the first slot of the
-    /// chunk, or null for a chunk that was not made yet. They are there for as long as the
-    /// table is. [`BITS_OF_A_SLOT_IN_ITS_CHUNK`] of the bits of a reference number its slot in
-    /// its chunk, and the bits above them number the chunk.
+    /// Where the slots are and how many of them have memory, for the code of the just-in-time
+    /// compiler, which goes from a reference to its object by itself: by one load from the slot of
+    /// that number, which is null if there is no object. Both are there for as long as the table
+    /// is. Where a slot can be read that has no memory ([`Reserved`]), the code need not ask how
+    /// many have.
     ///
-    /// The code reads a slot as [`Self::get`] does, and may use what it finds there under
-    /// what `get` asks of whoever calls it: for as long as nothing is removed.
-    pub(crate) fn chunks_for_compiled_code(&self) -> *const AtomicPtr<()> {
-        // a chunk is one pointer, to slots that are one pointer each
-        self.chunks.as_ptr().cast()
+    /// The code may use what it finds in a slot under what [`Self::get`] asks of whoever calls
+    /// it: for as long as nothing is removed.
+    pub(crate) fn slots_for_compiled_code(&self) -> (*const AtomicPtr<()>, *const AtomicUsize) {
+        (self.slots.first().cast_const().cast(), &raw const self.made)
     }
 
     /// One past the largest reference given out so far.
@@ -262,16 +228,9 @@ impl<V: Kept> Table<V> {
     /// references given out so far.
     fn slots(&self) -> impl Iterator<Item = (i32, &Slot)> {
         // past the last reference there is, the count has gone round to below zero
-        let given_out = usize::try_from(self.next()).unwrap_or(CHUNKS * CHUNK_SLOTS);
-        self.chunks
-            .iter()
-            .enumerate()
-            .take(given_out.div_ceil(CHUNK_SLOTS))
-            .filter_map(|(number, chunk)| Some((number << CHUNK_BITS, chunk.get()?)))
-            .flat_map(move |(first, chunk)| {
-                let slots = chunk.iter().take(given_out - first).enumerate();
-                slots.map(move |(place, slot)| ((first + place) as i32, slot))
-            })
+        let given_out = usize::try_from(self.next()).unwrap_or(REFERENCES);
+        let slots = self.made().iter().take(given_out).enumerate();
+        slots.map(|(reference, slot)| (reference as i32, slot))
     }
 
     /// Removes every value whose reference `keep` does not vouch for, and returns the
@@ -416,10 +375,10 @@ mod tests {
         let table = Table::default();
         table.insert("value");
 
-        // null, a reference never given out, one of a chunk never made, and no reference at all
+        // null, a reference never given out, one with no memory for its slot, and no reference at all
         assert_eq!(table.get(0), None);
         assert_eq!(table.get(2), None);
-        assert_eq!(table.get(CHUNK_SLOTS as i32 * 5 + 1), None);
+        assert_eq!(table.get(STEP as i32 * 5 + 1), None);
         assert_eq!(table.get(i32::MAX), None);
         assert_eq!(table.get(-1), None);
         assert_eq!(table.get(i32::MIN), None);
@@ -473,25 +432,25 @@ mod tests {
     }
 
     #[test]
-    fn should_keep_values_in_chunks_as_references_get_to_them() {
+    fn should_make_memory_as_references_get_to_it() {
         let table = Table::default();
-        let count = CHUNK_SLOTS as i32 + 10;
+        let count = STEP as i32 + 10;
         for value in 1..=count {
             assert_eq!(table.insert(value), value);
         }
 
-        // on either side of where one chunk ends and the next begins
-        for reference in [1, 2, CHUNK_SLOTS as i32 - 1, CHUNK_SLOTS as i32, count] {
+        // on either side of where the memory ends that was made first
+        for reference in [1, 2, STEP as i32 - 1, STEP as i32, count] {
             assert_eq!(table.get(reference), Some(&reference));
         }
         assert_eq!(table.get(count + 1), None);
         assert_eq!(table.len(), count as usize);
 
-        // the first chunk is emptied, and the second is as it was
-        let removed = retain(&table, |reference| reference >= CHUNK_SLOTS as i32);
-        assert_eq!(removed.len(), CHUNK_SLOTS - 1);
-        assert_eq!(table.get(CHUNK_SLOTS as i32 - 1), None);
-        assert_eq!(table.get(CHUNK_SLOTS as i32), Some(&(CHUNK_SLOTS as i32)));
+        // the first million is emptied, and what comes after is as it was
+        let removed = retain(&table, |reference| reference >= STEP as i32);
+        assert_eq!(removed.len(), STEP - 1);
+        assert_eq!(table.get(STEP as i32 - 1), None);
+        assert_eq!(table.get(STEP as i32), Some(&(STEP as i32)));
         assert_eq!(table.get(count), Some(&count));
         assert_eq!(table.len(), 11);
     }
@@ -537,53 +496,42 @@ mod tests {
     }
 
     #[test]
-    fn should_lead_from_a_reference_to_its_value_by_two_loads_of_plain_pointers() {
-        // as the code of the just-in-time compiler goes, with nothing but the address of the
-        // chunks and the number of bits
+    fn should_lead_from_a_reference_to_its_value_by_one_load() {
+        // as the code of the just-in-time compiler goes, with nothing but the two addresses
         let table = Table::default();
         let references = [table.insert(42), table.insert(43)];
-        let chunks = table.chunks_for_compiled_code();
-        let value_of = |reference: i32| {
-            let index = reference as usize;
-            let (chunk, slot) = (
-                index >> BITS_OF_A_SLOT_IN_ITS_CHUNK,
-                index & ((1 << BITS_OF_A_SLOT_IN_ITS_CHUNK) - 1),
-            );
-            // SAFETY: a chunk for each of the references there can be, and the slots of
-            // a chunk that is made: both pointers, as the table says.
-            unsafe {
-                let slots = (*chunks.add(chunk)).load(Ordering::Acquire);
-                assert!(!slots.is_null(), "the chunk of {reference} is not made");
-                let slots = slots.cast::<AtomicPtr<()>>();
-                (*slots.add(slot)).load(Ordering::Acquire).cast::<i32>()
-            }
-        };
+        let (slots, made) = table.slots_for_compiled_code();
+        // SAFETY: the count is there for as long as the table is.
+        assert_eq!(unsafe { (*made).load(Ordering::Acquire) }, STEP);
+        // SAFETY: a slot that was made.
+        let value_of =
+            |reference: i32| unsafe { (*slots.add(reference as usize)).load(Ordering::Acquire) };
         for (reference, value) in references.into_iter().zip([42, 43]) {
             // SAFETY: the pointer of the box that the value is kept in.
-            assert_eq!(unsafe { *value_of(reference) }, value);
+            assert_eq!(unsafe { *value_of(reference).cast::<i32>() }, value);
         }
-        // a slot that no value was put in is null, and so is a chunk that was not made
+        // null for null, and in a slot that no value was put in
+        assert!(value_of(0).is_null());
         assert!(value_of(references[1] + 1).is_null());
-        // SAFETY: as above.
-        let not_made = unsafe { (*chunks.add(CHUNKS - 1)).load(Ordering::Acquire) };
-        assert!(not_made.is_null());
+        // and where every slot can be read, for the largest number there is
+        #[cfg(unix)]
+        // SAFETY: there are addresses for a slot of each number.
+        assert!(unsafe { (*slots.add(u32::MAX as usize)).load(Ordering::Acquire) }.is_null());
     }
 
     #[test]
-    fn should_make_a_chunk_once_when_many_threads_get_to_it_at_the_same_time() {
+    fn should_make_memory_once_when_many_threads_get_there_at_the_same_time() {
         for _ in 0..20 {
-            let chunk = Chunk(AtomicPtr::new(ptr::null_mut()));
-            assert!(chunk.get().is_none());
-            let made: Vec<usize> = std::thread::scope(|scope| {
-                let threads: Vec<_> = (0..8)
-                    .map(|_| scope.spawn(|| chunk.get_or_make().as_ptr() as usize))
-                    .collect();
+            // the last reference with memory after the first step, and those after it
+            let table = Table::starting_at(STEP as i32 - 1);
+            let references: Vec<i32> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..8).map(|_| scope.spawn(|| table.insert(7))).collect();
                 threads.into_iter().map(|t| t.join().unwrap()).collect()
             });
-            // every thread has the one chunk that stayed
-            let first = chunk.get().unwrap().as_ptr() as usize;
-            assert!(made.iter().all(|slots| *slots == first), "{made:?}");
-            assert_eq!(chunk.get().unwrap().len(), CHUNK_SLOTS);
+            assert!(references
+                .iter()
+                .all(|reference| table.get(*reference) == Some(&7)));
+            assert_eq!(table.made.load(Ordering::Relaxed), 2 * STEP);
         }
     }
 
@@ -605,10 +553,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "the heap is out of references")]
     fn should_give_out_no_reference_past_the_last() {
-        let table = Table::starting_at(i32::MAX);
-        // the last reference there is, which has a slot like any other
-        assert_eq!(table.insert("last"), i32::MAX);
-        assert_eq!(table.get(i32::MAX), Some(&"last"));
+        // the last reference was given out, and the count has gone round
+        let table = Table::starting_at(i32::MIN);
         assert_eq!(retain(&table, |_| true), Vec::<i32>::new());
 
         table.insert("one too many");

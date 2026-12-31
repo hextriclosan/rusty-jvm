@@ -9,10 +9,10 @@
 //! no other thread gets into:
 //!
 //! ```text
-//!  the reference ─▶ its chunk ─▶ its slot ─▶ the object ─▶ what describes it: an instance,
-//!                                                │           with so many words
-//!                                                ▼
-//!                                              the word of the field
+//!  the reference ─▶ its slot ─▶ the object ─▶ what describes it: an instance,
+//!                                   │           with so many words
+//!                                   ▼
+//!                                 the word of the field
 //! ```
 //!
 //! Where the heap would fail, the code leaves with the frame as it was before the
@@ -277,7 +277,7 @@ mod tests {
     fn should_leave_at_the_instruction_for_what_is_no_instance() {
         let (_, refs) = of_the_tests();
         // An array, which has words of another kind; a reference that the heap has not
-        // given out, whose slot is empty, and one in a chunk that is not made; and numbers
+        // given out, whose slot is empty, and one whose slot has no memory; and numbers
         // that are no references. The heap fails for each, and the code leaves with nothing
         // read and nothing written.
         let array = HEAP.create_array("[I", 4);

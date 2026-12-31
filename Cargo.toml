@@ -86,7 +86,7 @@ jit = [
 ]
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3.9", features = ["winbase", "processenv", "minwindef", "fileapi", "winnt", "minwinbase", "securitybaseapi", "processthreadsapi", "sysinfoapi", "winerror", "handleapi", "errhandlingapi", "ntdef", "winnls", "consoleapi", "stringapiset", "netioapi", "ifdef", "ipifcons", "nldef", "ws2def", "ws2ipdef", "inaddr", "in6addr", "shlobj", "knownfolders", "combaseapi"] }
+winapi = { version = "0.3.9", features = ["winbase", "memoryapi", "processenv", "minwindef", "fileapi", "winnt", "minwinbase", "securitybaseapi", "processthreadsapi", "sysinfoapi", "winerror", "handleapi", "errhandlingapi", "ntdef", "winnls", "consoleapi", "stringapiset", "netioapi", "ifdef", "ipifcons", "nldef", "ws2def", "ws2ipdef", "inaddr", "in6addr", "shlobj", "knownfolders", "combaseapi"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32.0", features = ["fs", "hostname", "uio", "user"] }

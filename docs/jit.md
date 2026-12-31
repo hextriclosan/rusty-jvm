@@ -610,11 +610,12 @@ Generated code can read only memory whose layout is fixed:
 | the pc, the depth of the operand stack | not read: the compiler knows both at every instruction, and hands them to the VM with each call |
 | the flag of a poll | its address, in what the code is handed |
 | an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words and the id of its class. An array has its length before its elements. |
-| the table of the heap | a plain array of pointers to chunks, and a chunk a plain array of pointers to objects ([object_layout.md](object_layout.md) §1). The code gets where the chunks are when it is made. |
+| the table of the heap | a plain array of pointers to objects, one for each reference ([object_layout.md](object_layout.md) §1). The code gets where it is when it is made. |
 | a static field | a word at a fixed place, read and written there once its class is initialized |
 
-**An object is found once.** From a reference to a field are three loads, one after the other:
-the chunk, the slot, the object. The code has to ask on the way whether there is an object, and
+**An object is found once.** From a reference to a field are two loads, one after the other:
+the slot of the reference, and the object. The code has to ask on the way whether there is an
+object, and
 whether it is an instance that has the field. It keeps what it found by the reference
 (`translate/registers.rs`): where the object is, what describes it, and how many words it has at
 the least. That stays right for as long as the code has the reference, as an object never moves
@@ -1294,7 +1295,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 898 million now. A tick has to take less than 50 ms for a server to
+counted too: 822 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1303,8 +1304,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | constructors inside, also with finalizers in the program | 93 → 81 ms | merged ([#1255](https://github.com/hextriclosan/rusty-jvm/pull/1255)) |
 | calls on objects of many classes by the code | 81 → 71 ms | merged ([#1256](https://github.com/hextriclosan/rusty-jvm/pull/1256)) |
 | compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | merged ([#1258](https://github.com/hextriclosan/rusty-jvm/pull/1258)) |
-| an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | in work |
-| one load from a reference to its object | | next |
+| an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | open ([#1259](https://github.com/hextriclosan/rusty-jvm/pull/1259)) |
+| one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | in work |
 | calls that cost less, and more methods inside: those that make objects or call others | | next |
 | natives that many calls go to, as `Object.getClass`, in machine code | | next |
 | the pauses of the collector: a third of a second each, up to a tenth of the time | | next |

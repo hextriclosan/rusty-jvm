@@ -599,6 +599,26 @@ fn should_collect_with_room_on_the_heap_only_under_stress(
 }
 
 #[test]
+fn should_keep_more_objects_than_the_table_has_room_for_at_first() {
+    // The table of the objects gets memory for a million more each time their references get
+    // there. Four threads of the fixture make 400,000 objects each at the same time, which are
+    // all read again, and 400,000 more take the places of those that were collected. With a
+    // collection at every poll it would trace a million objects a million times.
+    if under_stress() {
+        return;
+    }
+    utils::assert_success(
+        "samples.gc.MillionsOfObjectsExample",
+        "a list: 8679913600000
+a list: 26039913600000
+a list: 43399913600000
+a list: 60759913600000
+after a collection: 8679913600000 8680217400000 43399913600000
+",
+    );
+}
+
+#[test]
 fn should_give_every_vm_the_options_the_suite_runs_with() {
     // The options in RUSTY_JVM_TEST_VM_OPTIONS go to every VM the tests start. With
     // -XX:+GCStressAtSafepoints among them the whole suite runs with a collection at every poll,
