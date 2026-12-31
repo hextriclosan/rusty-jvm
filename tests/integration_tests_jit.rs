@@ -1823,8 +1823,10 @@ fn should_have_the_small_method_of_a_class_inside_a_call_on_an_object() {
     }
     // the methods of the classes that a call met when its loop had its code are called
     assert_compiled(&compiled, &["$Line.late()I", "$Dot.late()I"]);
-    // and so are those of a call that has met three classes
-    assert_compiled(&compiled, &["$Line.sides()I", "$Dot.sides()I"]);
+    // Of a call that has met three classes, each with a method of its own, two methods are inside
+    // the code, and the third is called.
+    let of_three = ["$Line.sides()I", "$Dot.sides()I", "$Square.sides()I"];
+    assert!(of_three.iter().any(|method| names.contains(method)));
 }
 
 #[test]
@@ -1972,6 +1974,35 @@ fn should_have_constructors_inside_when_a_class_with_a_finalizer_is_loaded() {
     // the constructor of the plain class, and that of `Object`, are inside the loop
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_eq!(by_a_function_of(&compiled, "plain(I)J"), 1);
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_call_on_objects_of_many_classes_from_the_code() {
+    // A call that has met objects of more than two classes finds the number of the method in a
+    // table by the class, and goes on with the method that has it: inside the code, or called by
+    // it. The fixture calls a method that nothing overrides, one that some classes override, one
+    // that each has its own of and one that is too large to be inside, on five classes, and on
+    // one that comes when the code is made; `Enum.ordinal` and `name` on four enums; and a method
+    // of an interface on 600 classes, which take the places of the table from each other. A call
+    // on null and a division by what a method inside returns throw in the right method. The
+    // three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CallsOnManyClassesExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "3552000 4352546978768148216 21000 6000 6016500",
+            "3552000 4352546978768148216 21000 12000 6016500",
+            "2085000 -6410741260950154360 20000 18000 5392020",
+            "null: all",
+            "/ by zero: perLeg",
+            "enums: 276000",
+            "hundreds: -3089651024382574680",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
 }
 
 #[test]

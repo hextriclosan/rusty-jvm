@@ -520,7 +520,7 @@ frame in its stack trace, and those of the methods that it called.
 **A call on an object.** An `invokevirtual` or an `invokeinterface` runs the method of the
 class of its object. An instruction that has met objects of one class or of two mostly
 meets no other, and its constant keeps the method of each of those classes at hand
-(`MethodRef::of_the_classes_at_hand`). So the code asks the object for its class, which
+(`MethodRef::of_the_first_classes`). So the code asks the object for its class, which
 what describes an instance has as a number (`Layout::CLASS_AT`):
 
 ```mermaid
@@ -541,8 +541,8 @@ flowchart TD
   If no class at hand has such a method, the code only makes the call, with no question.
 - A class that the instruction meets after the code was made goes the way of any other
   class: the function of the VM calls its method. The code is right for every object.
-- An instruction that had met three classes or more when its method was compiled makes
-  the call.
+- An instruction that had met three classes or more when its method was compiled asks for the
+  number of the method, and not for the class (see below).
 - The ways come together after the call. The code has what was on the operand stack below
   the arguments in registers, as before the call, and what the method returned.
 
@@ -550,6 +550,20 @@ The constructor of `Object` is such a method. Where it returns, the interpreter 
 object of a class with a finalizer. No object has one until a class that declares a
 finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
 object (`Layout::HAS_FINALIZER_AT`), and makes the call for one with a finalizer.
+
+**A call on objects of many classes.** Many classes often have few methods: none of the classes
+of the mobs of a game overrides the method that gives the level of a mob. So a constant that was
+called by on objects of more than two classes numbers the methods that it runs, and has a table
+of 256 places, by the last bits of the id of a class (`MethodRef::of_many_classes`). A place has
+the id of a class and the number of its method in one word of 64 bits. The code reads the place
+of the class of the object, takes the id off it, and has the number, or a number of no method if
+another class has the place. It goes on with the method of that number:
+
+| The method | |
+|---|---|
+| one of the two that the most classes have, among those to have inside | its instructions |
+| one of the three that the most classes have | a call that the code makes by itself |
+| any other, and that of a class that has no place in the table | the call by the function of the VM, which writes the place of the class again |
 
 A method that is inside its callers is not called by them, so its calls are not counted
 there, and it gets no code of its own by them.

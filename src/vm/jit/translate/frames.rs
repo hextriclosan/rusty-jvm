@@ -17,8 +17,8 @@ use super::{frame, Call, Code, Held};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::thread_stack::frame_bytes;
 use crate::vm::jit::runtime::{
-    back_from_a_call, method_to_have_inside, methods_of_the_first_classes, overfull_flag, LEFT,
-    RETURNED, WAY_TO_THE_FRAMES as WAY,
+    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, LEFT, RETURNED,
+    WAY_TO_THE_FRAMES as WAY,
 };
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
@@ -29,6 +29,9 @@ use cranelift_codegen::ir::{types, Block, InstBuilder, Value};
 /// The most locals beside its arguments that a method has for its frame to be made here: each is
 /// cleared by an instruction of its own.
 const MOST_TO_CLEAR: usize = 16;
+
+/// How many methods of a call on an object the code calls by itself at the most.
+const MOST_METHODS: usize = 3;
 
 /// How many bytes an `invokestatic` is, and an `invokespecial`.
 const BYTES_OF_A_CALL: usize = 3;
@@ -205,8 +208,9 @@ pub(super) fn call(
 }
 
 /// [`call`] for `invokevirtual` and `invokeinterface`: the code asks the object for its class, and
-/// makes the call of the method of that class if it is one of the first that the instruction has
-/// met. The VM makes the call for every other object, and for null, which throws.
+/// makes the call of the method that this class has, if it is one of those that the instruction has
+/// run ([`methods_of_objects`]): the class tells it, or the number that a table has for the class
+/// where there are many. The VM makes the call for every other object, and for null, which throws.
 pub(super) fn call_on_an_object(
     code: &mut Code<'_, '_>,
     call: Call,
@@ -217,10 +221,12 @@ pub(super) fn call_on_an_object(
     if !can_make_calls(code) || !matches!(call, Call::Virtual | Call::Interface) {
         return false;
     }
-    let (methods, chunks) = methods_of_the_first_classes(called);
-    let methods = methods.into_iter();
+    let met = methods_of_objects(called);
+    let chunks = met.chunks;
+    let methods = met.methods.into_iter();
     let methods: Vec<_> = methods
         .filter(|(_, method)| can_be_called(method, chunks))
+        .take(MOST_METHODS)
         .collect();
     if methods.is_empty() {
         return false;
@@ -250,12 +256,12 @@ pub(super) fn call_on_an_object(
         .ins()
         .brif(is_no_instance, by_the_vm, &[], asks_its_class, &[]);
     code.builder.switch_to_block(asks_its_class);
-    let its_class = code.class_of_an_instance(described_by);
-    for (class, method) in methods {
+    let told = code.told_of_the_method(described_by, met.told_by);
+    for (its, method) in methods {
         let is_it = code
             .builder
             .ins()
-            .icmp_imm_s(IntCC::Equal, its_class, class as i64);
+            .icmp_imm_s(IntCC::Equal, told, its as i64);
         let calls = code.builder.create_block();
         let another = code.builder.create_block();
         code.builder.ins().brif(is_it, calls, &[], another, &[]);

@@ -49,15 +49,13 @@
 //! finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
 //! object, and gives up for one with a finalizer.
 
-use super::plan::{plan_a_call, plan_for_a_class, Fact, Plan, Returns, Within};
+use super::plan::{plan_a_call, plan_on_an_object, Asks, Fact, Plan, Returns, Within};
 use super::{
     frames, goes_on_to_the_next, in_machine_code, known, Call, Code, Flow, Held, TheBlocks,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::{
-    finalizer_declared_flag, methods_of_the_classes_at_hand, notes_a_finalizer,
-};
+use crate::vm::jit::runtime::{finalizer_declared_flag, notes_a_finalizer};
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -128,7 +126,7 @@ pub(super) fn translate(
     let facts = vec![Fact::default(); chunks];
     let within = match on_an_object {
         false => plan_a_call(called, call == Call::Special, &facts, 1),
-        true => by_class(called, &facts),
+        true => plan_on_an_object(called, &facts, false, 1),
     };
     let bytes = |within: &Within| {
         within
@@ -188,23 +186,6 @@ pub(super) fn translate(
     true
 }
 
-/// The methods to have inside of a call on an object: those of the classes that the call has met,
-/// if they are one or two, that are such methods. For an object of any other class the call is
-/// made.
-fn by_class(called: &'static MethodRef, facts: &[Fact]) -> Option<Within> {
-    let (at_hand, _) = methods_of_the_classes_at_hand(called)?;
-    let plans: Vec<_> = at_hand
-        .into_iter()
-        .filter_map(|(class, method)| {
-            Some((Some(class), plan_for_a_class(method, class, facts, 1)?))
-        })
-        .collect();
-    (!plans.is_empty()).then_some(Within {
-        asks_for_null: false,
-        plans,
-    })
-}
-
 /// Goes on at the block `after` with what is returned by a method that returns `returns`, which is
 /// in the slot `top`.
 fn go_on_with(code: &mut Code<'_, '_>, returns: Returns, top: usize, after: Block) {
@@ -246,29 +227,29 @@ fn write_a_call(
     let held_below = code.slots.above_the_bottom(code.of_the_stack(arguments_at));
     let held_below = held_below.expect("the arguments are on the operand stack");
 
-    if within.asks_for_null {
-        let object = code.value_of(code.of_the_stack(arguments_at));
-        let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
-        code.leave_if(is_null, pc, depth);
-    }
-    match &within.plans[..] {
-        [(None, plan)] => write(code, plan, arguments_at, done),
-        plans => {
+    match within.asks {
+        Asks::Nothing => write(code, &within.plans[0].1, arguments_at, done),
+        Asks::ForNull => {
+            let object = code.value_of(code.of_the_stack(arguments_at));
+            let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
+            code.leave_if(is_null, pc, depth);
+            write(code, &within.plans[0].1, arguments_at, done);
+        }
+        Asks::ForTheMethod(told_by) => {
             let before = code.held.clone();
             let reference = code.value_of(code.of_the_stack(arguments_at));
             let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
             let instance = code.to_an_object.kind_of_an_instance;
             let is_no_instance = code.is_not_of_the_kind(described_by, instance);
             code.leave_if(is_no_instance, pc, depth);
-            let its_class = code.class_of_an_instance(described_by);
-            for (class, plan) in plans {
-                let class = class.expect("a method of several is one of a class");
+            let told = code.told_of_the_method(described_by, told_by);
+            for (its, plan) in &within.plans {
                 let has_inside = code.builder.create_block();
                 let is_of_another = code.builder.create_block();
                 let is_it = code
                     .builder
                     .ins()
-                    .icmp_imm_s(IntCC::Equal, its_class, class as i64);
+                    .icmp_imm_s(IntCC::Equal, told, *its as i64);
                 code.builder
                     .ins()
                     .brif(is_it, has_inside, &[], is_of_another, &[]);

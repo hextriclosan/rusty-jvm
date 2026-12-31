@@ -312,7 +312,12 @@ impl Context<'_, '_> {
         if reference == 0 {
             return None;
         }
-        let method = called.of_class(HEAP.class_key(reference)?)?;
+        let class = HEAP.class_key(reference)?;
+        let method = called.of_class(class)?;
+        if let Implementation::Shared(method) = &method {
+            // the code looked for the class in the table of the constant, and found another there
+            called.number_the_method(class, method);
+        }
         runs_in_a_frame(&method, chunks).then_some(method)
     }
 }
@@ -444,33 +449,65 @@ pub(super) fn method_to_have_inside(
     Some((method.frame_method_of_code().ok()?, chunks))
 }
 
-/// The methods that `called` keeps for the classes of object that its instruction has met,
-/// each with the id of its class, and the chunks of the call, the object that it is made on
-/// among them: for a call on an object that the code may have the instructions of a method
-/// for, in itself (`translate/inside.rs`). The instruction has met one class or two, and no
-/// more: `None` if it has met more than the constant keeps at hand.
-///
-/// A class is left out if it is one of arrays, and if its method is one that the code
-/// cannot call by itself ([`runs_in_a_frame`]).
-pub(super) fn methods_of_the_classes_at_hand(
-    called: &'static MethodRef,
-) -> Option<(Vec<(usize, &'static FrameMethod)>, usize)> {
-    let chunks = called.argument_chunks() + 1;
-    let at_hand = called.of_the_classes_at_hand()?;
-    let at_hand = at_hand.into_iter().flatten();
-    Some((methods_to_call(at_hand, chunks), chunks))
+/// How compiled code tells which method a call on an object runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToldBy {
+    /// By the id of the class of the object: the call has met one class or two.
+    TheClass,
+    /// By the number of the method, which the table at this place has for the class of the object
+    /// (`MethodRef::of_many_classes`): the call has met more.
+    ANumber(usize),
 }
 
-/// The methods that `called` keeps for the first classes of object that its instruction has met,
-/// each with the id of its class, and the chunks of the call, the object among them: for a call
-/// that the code makes by itself. Unlike [`methods_of_the_classes_at_hand`], it tells them also if
-/// the instruction has met more classes.
-pub(super) fn methods_of_the_first_classes(
-    called: &'static MethodRef,
-) -> (Vec<(usize, &'static FrameMethod)>, usize) {
+/// The methods that a call on an object runs, as the interpreter has met them.
+pub(super) struct MethodsOfObjects {
+    pub(super) told_by: ToldBy,
+    /// Each method that the code can call by itself ([`runs_in_a_frame`]), with what tells it: the id
+    /// of a class, or the number of the method. Those that the most classes have come first.
+    pub(super) methods: Vec<(u64, &'static FrameMethod)>,
+    /// Whether these are all that the call has met.
+    pub(super) all: bool,
+    /// The chunks of the call, the object that it is made on among them.
+    pub(super) chunks: usize,
+}
+
+/// The methods that `called` keeps for the classes of object that its instruction has met: for a
+/// call on an object that the code may make by itself, or have the instructions of a method for
+/// (`translate/inside.rs`).
+pub(super) fn methods_of_objects(called: &'static MethodRef) -> MethodsOfObjects {
     let chunks = called.argument_chunks() + 1;
-    let first = called.of_the_first_classes().into_iter().flatten();
-    (methods_to_call(first, chunks), chunks)
+    let callable = |method: &JavaMethod| {
+        let can = runs_in_a_frame(method, chunks);
+        can.then(|| method.frame_method_of_code().ok()).flatten()
+    };
+    let Some((table, mut many)) = called.of_many_classes() else {
+        let first = called.of_the_first_classes();
+        let methods: Vec<_> = first
+            .iter()
+            .flatten()
+            .filter_map(|(class, method)| match class {
+                ClassKey::Instance(class) => Some((*class as u64, callable(method)?)),
+                ClassKey::Array(_) => None,
+            })
+            .collect();
+        return MethodsOfObjects {
+            told_by: ToldBy::TheClass,
+            all: methods.len() == first.iter().flatten().count(),
+            methods,
+            chunks,
+        };
+    };
+    many.sort_by_key(|(_, _, classes)| std::cmp::Reverse(*classes));
+    let methods: Vec<_> = many
+        .iter()
+        .filter_map(|(number, method, _)| Some((*number as u64 + 1, callable(method)?)))
+        .collect();
+    MethodsOfObjects {
+        told_by: ToldBy::ANumber(table),
+        all: methods.len() == many.len(),
+        methods,
+        chunks,
+    }
 }
 
 /// Whether an instruction has called by `called` on any object.
@@ -489,24 +526,6 @@ pub(super) fn method_of_the_class(
         return None;
     }
     method.frame_method_of_code().ok()
-}
-
-/// Of `classes`, each with its method, those of instances whose method the code can call by itself
-/// with `chunks` chunks of arguments ([`runs_in_a_frame`]).
-fn methods_to_call(
-    classes: impl Iterator<Item = (ClassKey, &'static JavaMethod)>,
-    chunks: usize,
-) -> Vec<(usize, &'static FrameMethod)> {
-    let methods = classes.filter_map(|(class, method)| {
-        let ClassKey::Instance(class) = class else {
-            return None;
-        };
-        if !runs_in_a_frame(method, chunks) {
-            return None;
-        }
-        Some((class, method.frame_method_of_code().ok()?))
-    });
-    methods.collect()
 }
 
 /// Where the flag is that says whether a class with a finalizer has been loaded: a byte that
