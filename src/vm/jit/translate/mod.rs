@@ -67,7 +67,7 @@ use super::log::Made;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
     layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
-    waits_for_a_constant, way_to_an_object, Entry, WayToAnObject, GOES_ON, LEFT, ON,
+    waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -75,7 +75,7 @@ use crate::vm::gc;
 use crate::vm::heap::layout::Layout;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::java_class::Refs;
-use crate::vm::method_area::method_refs::MethodRef;
+use crate::vm::method_area::method_refs::{MethodRef, BITS_OF_A_METHOD_NUMBER, METHOD_NUMBERS};
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -635,6 +635,39 @@ impl Code<'_, '_> {
         self.builder
             .ins()
             .load(types::I64, Self::flags(), described_by, at)
+    }
+
+    /// What tells the method of a call on an instance, by what describes the instance, at
+    /// `described_by`, and as `told_by` says: 64 bits that are what [`MethodsOfObjects`] has with
+    /// the method.
+    ///
+    /// A place of the table of numbers has the id of a class above the number of its method. The code
+    /// takes the id of the class of the instance off it: what is left is the number if the place is
+    /// that of this class, and a number of no method for any other.
+    ///
+    /// [`MethodsOfObjects`]: crate::vm::jit::runtime::MethodsOfObjects
+    fn told_of_the_method(&mut self, described_by: Value, told_by: ToldBy) -> Value {
+        let class = self.class_of_an_instance(described_by);
+        let ToldBy::ANumber(table) = told_by else {
+            return class;
+        };
+        let place = self
+            .builder
+            .ins()
+            .band_imm_u(class, METHOD_NUMBERS as i64 - 1);
+        let place = self.builder.ins().ishl_imm_u(place, 3);
+        let table = self.builder.ins().iconst(types::I64, table as i64);
+        let place = self.builder.ins().iadd(table, place);
+        // a word that another thread can write
+        let held = self
+            .builder
+            .ins()
+            .atomic_load(types::I64, MemFlagsData::new(), place);
+        let shifted = self
+            .builder
+            .ins()
+            .ishl_imm_u(class, i64::from(BITS_OF_A_METHOD_NUMBER));
+        self.builder.ins().isub(held, shifted)
     }
 
     /// Whether what describes an object, at `described_by`, is not of the kind `kind`: not

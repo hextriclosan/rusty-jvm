@@ -14,7 +14,7 @@ use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{moved, Blocks, Constants};
 use crate::vm::jit::runtime::{
     class_of_a_cast, has_met_a_class, loaded_constant, method_of_a_call, method_of_the_class,
-    method_to_have_inside, methods_of_the_classes_at_hand, notes_a_finalizer,
+    method_to_have_inside, methods_of_objects, notes_a_finalizer, ToldBy,
 };
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
@@ -124,11 +124,20 @@ pub(super) struct Plan {
 
 /// How a call of a method inside is written.
 pub(super) struct Within {
-    /// Whether the code asks first if the object of the call is null.
-    pub(super) asks_for_null: bool,
-    /// The instructions of the one method that it can run, or of the method of each class that
-    /// it has met, by the id of the class: the code gives up for an object of any other.
-    pub(super) plans: Vec<(Option<usize>, Plan)>,
+    pub(super) asks: Asks,
+    /// The methods that it can run: one, or several, each with what tells it.
+    pub(super) plans: Vec<(u64, Plan)>,
+}
+
+/// What the code asks of the object of a call before it goes on with a method inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// Nothing: there is no object, or it is known what it is.
+    Nothing,
+    /// Whether it is null.
+    ForNull,
+    /// Which method it has. The code gives up for an object that has none of those of the plan.
+    ForTheMethod(ToldBy),
 }
 
 #[cfg(test)]
@@ -267,29 +276,66 @@ pub(super) fn plan_a_call(
     if chunks != facts.len() {
         return None;
     }
-    let asks_for_null = special && !facts[0].checked;
+    let asks = match special && !facts[0].checked {
+        true => Asks::ForNull,
+        false => Asks::Nothing,
+    };
     let mut facts = facts.to_vec();
     if special {
         facts[0].checked = true;
     }
     let plan = plan(method, &facts, deep)?;
     Some(Within {
-        asks_for_null,
-        plans: vec![(None, plan)],
+        asks,
+        plans: vec![(0, plan)],
     })
 }
 
-/// Plans the call of `method` on an object of the class `class`, as [`plan_a_call`].
-pub(super) fn plan_for_a_class(
+/// How many methods of a call on an object the code has inside at the most.
+const MOST_METHODS: usize = 2;
+
+/// Plans the call by `called` on an object, as [`plan_a_call`]: with the instructions of the methods
+/// that it has run, those that the most classes have first. If `all` is set, only a call all of
+/// whose methods are to have inside is planned: otherwise the code gives up for the others.
+pub(super) fn plan_on_an_object(
+    called: &'static MethodRef,
+    facts: &[Fact],
+    all: bool,
+    deep: usize,
+) -> Option<Within> {
+    let met = methods_of_objects(called);
+    if met.chunks != facts.len() || (all && !(met.all && met.methods.len() <= MOST_METHODS)) {
+        return None;
+    }
+    let told_by = met.told_by;
+    let count = met.methods.len();
+    let plans: Vec<_> = (met.methods.into_iter())
+        .filter_map(|(told, method)| {
+            let class = (told_by == ToldBy::TheClass).then_some(told as usize);
+            Some((told, plan_for_an_object(method, class, facts, deep)?))
+        })
+        .take(MOST_METHODS)
+        .collect();
+    if plans.is_empty() || (all && plans.len() < count) {
+        return None;
+    }
+    Some(Within {
+        asks: Asks::ForTheMethod(told_by),
+        plans,
+    })
+}
+
+/// Plans `method` for a call on an object of the class `class`, if that is known.
+fn plan_for_an_object(
     method: &'static FrameMethod,
-    class: usize,
+    class: Option<usize>,
     facts: &[Fact],
     deep: usize,
 ) -> Option<Plan> {
     let mut facts = facts.to_vec();
     *facts.first_mut()? = Fact {
         checked: true,
-        class: Some(class),
+        class,
     };
     plan(method, &facts, deep)
 }
@@ -430,8 +476,7 @@ impl Run<'_> {
             true => self.on_an_object(called, &facts)?,
         };
         // the question that the call starts with, and what is asked inside
-        let asks = within.asks_for_null || within.plans[0].0.is_some();
-        if asks || within.plans.iter().any(|(_, plan)| plan.gives_up) {
+        if within.asks != Asks::Nothing || within.plans.iter().any(|(_, plan)| plan.gives_up) {
             self.can_give_up()?;
         }
         if within.plans.iter().any(|(_, plan)| plan.writes) {
@@ -440,11 +485,12 @@ impl Run<'_> {
         if op != INVOKESTATIC {
             self.state.is_checked(arguments[0]);
         }
-        if let ([(Some(class), _)], Some(argument)) = (&within.plans[..], arguments.first()) {
+        let of_one_class = within.asks == Asks::ForTheMethod(ToldBy::TheClass);
+        if let ([(class, _)], true, Some(Some(argument))) =
+            (&within.plans[..], of_one_class, arguments.first())
+        {
             // the code goes on for an object of this class only
-            if let Some(argument) = argument {
-                self.state.facts[*argument].class = Some(*class);
-            }
+            self.state.facts[*argument].class = Some(*class as usize);
         }
         self.plan.bytes += within
             .plans
@@ -464,30 +510,17 @@ impl Run<'_> {
     }
 
     /// Plans a call on an object by `called`. If the class of the object is known, it runs the one
-    /// method. Otherwise it runs that of each class that the call has met: one or two, and all of
-    /// them methods to have inside.
+    /// method, and otherwise those that the call has met, all of them methods to have inside.
     fn on_an_object(&self, called: &'static MethodRef, facts: &[Fact]) -> Option<Within> {
         let deep = self.deep + 1;
-        if let Some(class) = facts[0].class {
-            let method = method_of_the_class(called, class)?;
-            let plan = plan_for_a_class(method, class, facts, deep)?;
-            return Some(Within {
-                asks_for_null: false,
-                plans: vec![(None, plan)],
-            });
-        }
-        let (at_hand, _) = methods_of_the_classes_at_hand(called)?;
-        let met = called.of_the_classes_at_hand()?.iter().flatten().count();
-        let plans: Option<Vec<_>> = at_hand
-            .into_iter()
-            .map(|(class, method)| {
-                Some((Some(class), plan_for_a_class(method, class, facts, deep)?))
-            })
-            .collect();
-        let plans = plans.filter(|plans| !plans.is_empty() && plans.len() == met)?;
+        let Some(class) = facts[0].class else {
+            return plan_on_an_object(called, facts, true, deep);
+        };
+        let method = method_of_the_class(called, class)?;
+        let plan = plan_for_an_object(method, Some(class), facts, deep)?;
         Some(Within {
-            asks_for_null: false,
-            plans,
+            asks: Asks::Nothing,
+            plans: vec![(0, plan)],
         })
     }
 

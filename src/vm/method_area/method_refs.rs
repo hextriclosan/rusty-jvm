@@ -24,8 +24,9 @@ use crate::vm::method_area::java_method::JavaMethod;
 use jdescriptor::MethodDescriptor;
 use once_cell::race::OnceBox;
 use parking_lot::RwLock;
+use std::collections::hash_map::Entry;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// What the constants of one class were found to call. There is one of these for each class
@@ -129,7 +130,75 @@ pub(crate) struct MethodRef {
     of_first_classes: [OnceLock<(ClassKey, Arc<JavaMethod>)>; FIRST_CLASSES],
     /// The same for the classes that came after. Made for the first of them: few constants are
     /// called by on objects of so many classes, though the ones that are, are called by a lot.
-    of_later_classes: OnceBox<RwLock<HashMap<ClassKey, Arc<JavaMethod>>>>,
+    of_later_classes: OnceBox<LaterClasses>,
+}
+
+/// What a constant keeps that is called by on objects of more classes than it has at hand.
+#[derive(Debug)]
+struct LaterClasses {
+    by_class: RwLock<HashMap<ClassKey, Arc<JavaMethod>>>,
+    /// The methods that the constant calls on objects of all its classes, each once, with how many
+    /// of the classes have it. The number of a method is its place here, for good.
+    methods: RwLock<Vec<(Arc<JavaMethod>, usize)>>,
+    /// The number of the method of a class, for compiled code, by the last bits of the id of the
+    /// class ([`method_number`]). Two classes with the same last bits take the place from each
+    /// other: whoever finds another class there asks the VM.
+    numbers: Box<[AtomicU64]>,
+}
+
+/// How many places [`LaterClasses::numbers`] has. It is a power of two.
+pub(crate) const METHOD_NUMBERS: usize = 256;
+
+/// How many bits the id of a class is shifted by in a place of [`LaterClasses::numbers`]: the lower
+/// ones have the number of the method, and one.
+pub(crate) const BITS_OF_A_METHOD_NUMBER: u32 = 8;
+
+/// What a place of [`LaterClasses::numbers`] has for the class of the id `class` with the method
+/// `number`. No class has zero there, which is in a place that was not written yet. `None` for a
+/// number that is too large.
+fn method_number(class: usize, number: usize) -> Option<u64> {
+    let number = number as u64 + 1;
+    let fits = number < 1 << BITS_OF_A_METHOD_NUMBER;
+    fits.then_some((class as u64) << BITS_OF_A_METHOD_NUMBER | number)
+}
+
+impl LaterClasses {
+    fn new() -> Self {
+        Self {
+            by_class: RwLock::default(),
+            methods: RwLock::default(),
+            numbers: (0..METHOD_NUMBERS).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    /// Notes that objects of the class `class` have the method `method`, a class that was not
+    /// noted before.
+    fn note(&self, class: ClassKey, method: &Arc<JavaMethod>) {
+        {
+            let mut methods = self.methods.write();
+            let known = methods.iter_mut().find(|(of, _)| Arc::ptr_eq(of, method));
+            match known {
+                Some((_, classes)) => *classes += 1,
+                None => methods.push((Arc::clone(method), 1)),
+            }
+        }
+        self.number(class, method);
+    }
+
+    /// Has the place of the class `class` tell the number of `method`, which objects of that class
+    /// have.
+    fn number(&self, class: ClassKey, method: &JavaMethod) {
+        let ClassKey::Instance(class) = class else {
+            return;
+        };
+        let methods = self.methods.read();
+        let number = methods
+            .iter()
+            .position(|(of, _)| std::ptr::eq(&**of, method));
+        if let Some(number) = number.and_then(|number| method_number(class, number)) {
+            self.numbers[class % METHOD_NUMBERS].store(number, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The one method an instruction calls whatever it is run on.
@@ -328,22 +397,10 @@ impl MethodRef {
                 return Some(Implementation::AtHand(method));
             }
         }
-        let later = self.of_later_classes.get()?.read();
+        let later = self.of_later_classes.get()?.by_class.read();
         later
             .get(&class)
             .map(|method| Implementation::Shared(Arc::clone(method)))
-    }
-
-    /// The classes of object that this constant was called on, each with the method of the
-    /// class, if they are no more than the constant keeps at hand: an instruction that has
-    /// met one class or two mostly meets no other. `None` for a constant that has met more.
-    pub(crate) fn of_the_classes_at_hand(
-        &self,
-    ) -> Option<[Option<(ClassKey, &JavaMethod)>; FIRST_CLASSES]> {
-        if self.of_later_classes.get().is_some() {
-            return None;
-        }
-        Some(self.of_the_first_classes())
     }
 
     /// The first classes of object that this constant was called on, each with the method of the
@@ -363,11 +420,42 @@ impl MethodRef {
                 return;
             }
         }
-        self.of_later_classes
-            .get_or_init(Box::default)
-            .write()
-            .entry(class)
-            .or_insert_with(|| Arc::clone(method));
+        let later = self.of_later_classes.get_or_init(|| {
+            let later = LaterClasses::new();
+            for (class, method) in self.of_first_classes.iter().filter_map(OnceLock::get) {
+                later.note(*class, method);
+            }
+            Box::new(later)
+        });
+        let is_new = match later.by_class.write().entry(class) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(place) => {
+                place.insert(Arc::clone(method));
+                true
+            }
+        };
+        if is_new {
+            later.note(class, method);
+        }
+    }
+
+    /// For a constant that was called on objects of more classes than it has at hand: the methods
+    /// that it calls, each by its number with how many classes have it, and where the table is that
+    /// tells the number by the class ([`LaterClasses::numbers`]), which stays there for good.
+    pub(crate) fn of_many_classes(&self) -> Option<(usize, Vec<(usize, Arc<JavaMethod>, usize)>)> {
+        let later = self.of_later_classes.get()?;
+        let methods = later.methods.read();
+        let methods = methods.iter().enumerate();
+        let methods = methods.map(|(number, (method, of))| (number, Arc::clone(method), *of));
+        Some((later.numbers.as_ptr() as usize, methods.collect()))
+    }
+
+    /// Has the table for compiled code tell the number of `method` for the class `class`, where
+    /// another class has taken the place.
+    pub(crate) fn number_the_method(&self, class: ClassKey, method: &JavaMethod) {
+        if let Some(later) = self.of_later_classes.get() {
+            later.number(class, method);
+        }
     }
 }
 
@@ -401,6 +489,42 @@ mod tests {
     /// Whether `implementation` is the very method `method`.
     fn is(implementation: Option<Implementation>, method: &Arc<JavaMethod>) -> bool {
         implementation.is_some_and(|found| std::ptr::eq(&*found, &**method))
+    }
+
+    #[test]
+    fn should_number_the_methods_of_many_classes() {
+        let called = method_ref("()D");
+        let [one, other] = ["Circle", "Square"].map(|class| method(class, "area", "()D"));
+        let class = ClassKey::Instance;
+        called.keep_of_class(class(3), &one);
+        called.keep_of_class(class(4), &other);
+        // two classes are at hand
+        assert!(called.of_many_classes().is_none());
+
+        called.keep_of_class(class(5), &one);
+        called.keep_of_class(class(5), &one);
+        called.keep_of_class(class(6), &one);
+        let (table, methods) = called.of_many_classes().unwrap();
+        let methods: Vec<_> = methods
+            .iter()
+            .map(|(number, method, classes)| (*number, method.class_name(), *classes))
+            .collect();
+        assert_eq!(methods, [(0, "Circle", 3), (1, "Square", 1)]);
+
+        // SAFETY: the table is there for as long as the constant is.
+        let numbers =
+            unsafe { std::slice::from_raw_parts(table as *const AtomicU64, METHOD_NUMBERS) };
+        let told = |id: usize| numbers[id % METHOD_NUMBERS].load(Ordering::Relaxed);
+        for (id, number) in [(3, 0), (4, 1), (5, 0), (6, 0)] {
+            assert_eq!(Some(told(id)), method_number(id, number), "{id}");
+        }
+        assert_eq!(told(7), 0);
+
+        // a class with the same last bits takes the place, and gives it back when asked
+        called.keep_of_class(class(4 + METHOD_NUMBERS), &one);
+        assert_eq!(Some(told(4)), method_number(4 + METHOD_NUMBERS, 0));
+        called.number_the_method(class(4), &other);
+        assert_eq!(Some(told(4)), method_number(4, 1));
     }
 
     #[test]
@@ -594,7 +718,10 @@ mod tests {
     fn should_tell_the_classes_that_a_constant_keeps_at_hand() {
         let read = method_ref("(I)I");
         let classes = |read: &MethodRef| -> Option<Vec<ClassKey>> {
-            let at_hand = read.of_the_classes_at_hand()?;
+            if read.of_many_classes().is_some() {
+                return None;
+            }
+            let at_hand = read.of_the_first_classes();
             Some(at_hand.iter().flatten().map(|(class, _)| *class).collect())
         };
         assert_eq!(classes(&read), Some(vec![]));
@@ -602,7 +729,7 @@ mod tests {
         let first = method("Square", "area", "(I)I");
         read.keep_of_class(ClassKey::Instance(7), &first);
         assert_eq!(classes(&read), Some(vec![ClassKey::Instance(7)]));
-        let [Some((_, kept)), None] = read.of_the_classes_at_hand().unwrap() else {
+        let [Some((_, kept)), None] = read.of_the_first_classes() else {
             panic!("one class is at hand");
         };
         assert!(std::ptr::eq(kept, &*first));
@@ -615,14 +742,14 @@ mod tests {
         read.keep_of_class(ClassKey::Array(64), &second);
         let both = vec![ClassKey::Instance(7), ClassKey::Array(64)];
         assert_eq!(classes(&read), Some(both));
-        let [_, Some((_, kept))] = read.of_the_classes_at_hand().unwrap() else {
+        let [_, Some((_, kept))] = read.of_the_first_classes() else {
             panic!("two classes are at hand");
         };
         assert!(std::ptr::eq(kept, &*second));
 
         // with a third the constant has met more classes than it keeps at hand
         read.keep_of_class(ClassKey::Instance(9), &method("Line", "area", "(I)I"));
-        assert!(read.of_the_classes_at_hand().is_none());
+        assert!(read.of_many_classes().is_some());
     }
 
     #[test]
@@ -692,7 +819,10 @@ mod tests {
         read.keep_of_class(ClassKey::Array(7), &line);
         read.keep_of_class(ClassKey::Array(7), &method("Other", "area", "(I)I"));
         assert!(is(read.of_class(ClassKey::Array(7)), &line));
-        assert_eq!(read.of_later_classes.get().unwrap().read().len(), 1);
+        assert_eq!(
+            read.of_later_classes.get().unwrap().by_class.read().len(),
+            1
+        );
     }
 
     #[test]
