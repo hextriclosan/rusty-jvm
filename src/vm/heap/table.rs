@@ -35,6 +35,7 @@
 //! hand.
 
 use super::reserved::Reserved;
+use crate::vm::commons::together::together;
 use parking_lot::Mutex;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -49,6 +50,8 @@ const STEP: usize = 1 << 20;
 /// half of them. The code of the just-in-time compiler goes by whatever the program has for a
 /// reference, and finds nothing for a number that is none.
 const SLOTS: usize = 1 << 32;
+/// How many slots a thread goes over at a time where some remove values.
+const PIECE: usize = 1 << 14;
 /// How many references there can be: those of 31 bits.
 const REFERENCES: usize = 1 << 31;
 
@@ -234,16 +237,59 @@ impl<V: Kept> Table<V> {
     }
 
     /// Removes every value whose reference `keep` does not vouch for, and returns the
-    /// references of those removed. None of them is given out again unless it is handed to
-    /// [`reuse`](Self::reuse).
+    /// references of those removed, in their order. None of them is given out again unless it is
+    /// handed to [`reuse`](Self::reuse). `threads` threads do it, at the most: this one and others
+    /// that are started for it.
     ///
     /// # Safety
     ///
     /// No thread may have a reference [`get`](Self::get) returned to a value that is removed,
     /// and none may get or insert a value while this runs.
-    pub(crate) unsafe fn retain(&self, mut keep: impl FnMut(i32) -> bool) -> Vec<i32> {
+    pub(crate) unsafe fn retain(
+        &self,
+        threads: usize,
+        keep: impl Fn(i32) -> bool + Sync,
+    ) -> Vec<i32>
+    where
+        V: Send,
+    {
+        let given_out = usize::try_from(self.next()).unwrap_or(REFERENCES);
+        let slots = &self.made()[..given_out.min(self.made().len())];
+        // The slots are gone over in pieces, each by the thread that takes it: a piece with many
+        // values to drop takes longer than one with few.
+        let next = AtomicUsize::new(0);
+        let sweeps = || {
+            let mut swept = Vec::new();
+            loop {
+                let piece = next.fetch_add(1, Ordering::Relaxed);
+                let Some(slots) = slots.chunks(PIECE).nth(piece) else {
+                    return swept;
+                };
+                // SAFETY: by the contract of this function, and no other thread has this piece.
+                let removed = unsafe { Self::retain_of(piece * PIECE, slots, &keep) };
+                swept.push((piece, removed));
+            }
+        };
+        let threads = threads.min(slots.len().div_ceil(PIECE));
+        let mut swept = together(threads, sweeps).concat();
+        swept.sort_unstable_by_key(|(piece, _)| *piece);
+        let mut removed = Vec::with_capacity(swept.iter().map(|(_, of)| of.len()).sum());
+        for (_, mut of_the_piece) in swept {
+            removed.append(&mut of_the_piece);
+        }
+        self.count.fetch_sub(removed.len(), Ordering::Relaxed);
+        removed
+    }
+
+    /// [`retain`](Self::retain) for `slots`, the first of which is that of the reference `first`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`retain`](Self::retain), and no other thread goes over these slots.
+    unsafe fn retain_of(first: usize, slots: &[Slot], keep: impl Fn(i32) -> bool) -> Vec<i32> {
         let mut removed = Vec::new();
-        for (reference, slot) in self.slots() {
+        for (place, slot) in slots.iter().enumerate() {
+            let reference = (first + place) as i32;
             let value = slot.load(Ordering::Relaxed);
             if value.is_null() || keep(reference) {
                 continue;
@@ -254,7 +300,6 @@ impl<V: Kept> Table<V> {
             drop(unsafe { V::from_raw(value) });
             removed.push(reference);
         }
-        self.count.fetch_sub(removed.len(), Ordering::Relaxed);
         removed
     }
 
@@ -351,9 +396,29 @@ mod tests {
     }
 
     /// [`Table::retain`] on a table that is the test's own.
-    fn retain<V: Kept>(table: &Table<V>, keep: impl FnMut(i32) -> bool) -> Vec<i32> {
+    fn retain<V: Kept + Send>(table: &Table<V>, keep: impl Fn(i32) -> bool + Sync) -> Vec<i32> {
         // SAFETY: no other thread has the table, and this one has nothing of it in hand.
-        unsafe { table.retain(keep) }
+        unsafe { table.retain(1, keep) }
+    }
+
+    #[test]
+    fn should_remove_the_same_values_with_any_number_of_threads() {
+        for threads in [1, 2, 8] {
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let table = Table::default();
+            let count = 5 * PIECE as i32 + 3;
+            for _ in 0..count {
+                table.insert(Counted(Arc::clone(&dropped)));
+            }
+            let is_kept = |reference: i32| reference % 3 == 0;
+            // SAFETY: as in `retain`.
+            let removed = unsafe { table.retain(threads, is_kept) };
+            let expected: Vec<i32> = (1..=count).filter(|of| !is_kept(*of)).collect();
+            assert_eq!(removed, expected, "{threads}");
+            assert_eq!(dropped.load(Ordering::Relaxed), removed.len());
+            assert_eq!(table.len(), count as usize - removed.len());
+            assert!((1..=count).all(|of| table.get(of).is_some() == is_kept(of)));
+        }
     }
 
     #[test]

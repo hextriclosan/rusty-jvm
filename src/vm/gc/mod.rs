@@ -3,7 +3,10 @@
 //! It is a mark and sweep collector, and stops the world for all of its work. With every thread
 //! safe ([`safepoint`]), it starts from the *roots*, the objects something outside the heap refers
 //! to ([`roots`]), follows every reference from there and marks what it finds. Whatever it did not
-//! find is garbage, and is taken off the heap in one sweep.
+//! find is garbage, and is taken off the heap in one sweep. On a heap with many objects some
+//! threads of the VM's own share the work ([`marks`], [`together`]).
+//!
+//! [`together`]: crate::vm::commons::together
 //!
 //! Nothing ever moves: an object keeps its reference, the number of its slot in the heap's
 //! table, for as long as it lives. The reference of a dead object goes to one made later, so
@@ -57,39 +60,29 @@
 pub(crate) mod finalization;
 mod history;
 mod log;
+mod marks;
 pub(crate) mod references;
 mod room;
 mod roots;
 
 pub(crate) use history::{history, peak_used, reset_peak_used};
 pub(crate) use log::{is_logged, set_logged, since_the_start};
+pub(crate) use marks::Traced;
 pub(crate) use references::SoftReferences;
 pub(crate) use room::{make_room, make_room_for_array, make_room_for_arrays, out_of_memory_error};
 
-use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size::initial_heap_size;
-use crate::vm::heap::java_instance::{HeapValue, JavaInstance};
 use crate::vm::jni::handles;
 use crate::vm::safepoint::StoppedWorld;
 use crate::vm::{monitor, safepoint};
-use parking_lot::Mutex;
-use references::{Referent, ReferentField, Strength};
+use marks::{Marks, Origin};
 use std::fmt::{Display, Formatter};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::LazyLock;
 use std::time::Instant;
 use tracing::trace;
-
-/// Where a reference the collector follows comes from: for what to say of one that leads nowhere.
-#[derive(Clone, Copy)]
-enum Origin {
-    /// A root, of the kind named.
-    Root(&'static str),
-    /// A field or an element of the object referred to.
-    Object(i32),
-}
 
 /// Why a collection runs. `-Xlog:gc` names it as HotSpot does, where HotSpot has the like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,47 +125,64 @@ pub(crate) struct Collection {
     pub(crate) soft_kept: usize,
 }
 
-/// Whether `-XX:+GCStressAtSafepoints` is on.
-static STRESS: AtomicBool = AtomicBool::new(false);
+/// How many threads work in a pause at the most, unless `-XX:ParallelGCThreads` says. More than these
+/// wait for memory, and for each other.
+const MOST_THREADS: usize = 8;
 
-/// What the collector has to know of the instances of a class to follow their references. A
-/// class has its fields for good, so this is found out once.
-struct Layout {
-    /// The words that hold a reference ([`JavaInstance::reference_words`]), but for the referent
-    /// of a reference object.
-    fields: Box<[usize]>,
-    /// For a class of reference objects, how they hold their referents and where the field is
-    /// ([`references::referent_field`]).
-    referent: Option<ReferentField>,
-}
+/// How many objects a heap has for more threads than one to work in a pause: to start them takes
+/// some ten thousandths of a second, in which one thread goes over so many.
+const MANY_OBJECTS: usize = 50_000;
 
-impl Layout {
-    /// The layout of the instances of the class `instance` is one of.
-    fn of(instance: &JavaInstance) -> Result<Self> {
-        let mut fields = instance.reference_words().to_vec();
-        let referent = references::referent_field(instance);
-        if let Some(ReferentField { place, .. }) = referent {
-            fields.retain(|field| *field != place);
-        }
-        Ok(Self {
-            fields: fields.into(),
-            referent,
-        })
+/// How many threads work in a pause on a heap with many objects: what `-XX:ParallelGCThreads` says,
+/// or as many as the machine has processors, up to [`MOST_THREADS`].
+static THREADS: LazyLock<usize> = LazyLock::new(|| {
+    let asked = PARALLEL_GC_THREADS.load(Ordering::Relaxed);
+    if asked != 0 {
+        return asked;
+    }
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    processors.min(MOST_THREADS)
+});
+
+/// What `-XX:ParallelGCThreads` says, zero without it.
+static PARALLEL_GC_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many threads work in a pause on a heap with `objects` objects.
+fn threads_for(objects: usize) -> usize {
+    match objects < MANY_OBJECTS {
+        true => 1,
+        false => *THREADS,
     }
 }
 
-/// The layouts found out so far, by the id of the class. Only the thread that collects is ever
-/// here.
-type Layouts = HashMap<usize, Arc<Layout>>;
-static LAYOUTS: LazyLock<Mutex<Layouts>> = LazyLock::new(Mutex::default);
+/// Whether `-XX:+GCStressAtSafepoints` is on.
+static STRESS: AtomicBool = AtomicBool::new(false);
 
 /// Sets the collector up as the VM starts: gives the heap the capacity it starts with, and reads
 /// the options of the collector, `-Xlog:gc` among `jvm_options`, those after `-X`, and
-/// `-XX:±GCStressAtSafepoints` among `advanced_jvm_options`, those after `-XX:`.
-pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) {
+/// `-XX:±GCStressAtSafepoints` and `-XX:ParallelGCThreads` among `advanced_jvm_options`, those after `-XX:`.
+pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> Result<()> {
     HEAP.set_capacity(initial_heap_size());
     log::init(jvm_options);
     read_stress_option(advanced_jvm_options);
+    read_threads_option(advanced_jvm_options)
+}
+
+/// Takes how many threads work in a pause from the last `-XX:ParallelGCThreads=<n>` among
+/// `advanced_jvm_options`. Zero leaves it to the VM, as on HotSpot.
+fn read_threads_option(advanced_jvm_options: &[String]) -> Result<()> {
+    for option in advanced_jvm_options {
+        let Some(value) = option.strip_prefix("-XX:ParallelGCThreads=") else {
+            continue;
+        };
+        // what is wrong with it is told in HotSpot's words
+        let threads: u32 = value.parse().map_err(|_| {
+            let option = option.trim_start_matches("-XX:");
+            Error::new_execution(&format!("Improperly specified VM option '{option}'"))
+        })?;
+        PARALLEL_GC_THREADS.store(threads.min(256) as usize, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 /// Turns [`stress`] on or off as the last `-XX:±GCStressAtSafepoints` among
@@ -237,28 +247,28 @@ fn collect_stopped(
     let capacity_before = HEAP.capacity();
     let before = HEAP.object_count();
 
+    let threads = threads_for(before);
     let mut marks = Marks::new(HEAP.next_reference(), soft);
-    for (kind, references) in roots::all(world)? {
+    for (kind, references) in roots::all(world, threads)? {
         for reference in references {
             marks.reach(reference, Origin::Root(kind));
         }
     }
-    let layouts = &mut LAYOUTS.lock();
-    let mut used = marks.follow(layouts)?;
+    let mut used = marks.follow(threads)?;
     // Everything that can be reached without the help of a reference object is found. A referent
     // that is not among it is garbage, and its weak reference is cleared.
-    let mut cleared = marks.garbage_of(&marks.weak);
+    let mut cleared = marks.garbage_of_weak();
     // Garbage with a finalizer is not taken yet. It stays for its `finalize()` to be called, with
     // all it refers to, and only what is garbage even so loses its phantom references.
     let to_finalize = marks.keep_for_finalization();
-    used += marks.follow(layouts)?;
-    cleared.extend(marks.garbage_of(&marks.phantom));
+    used += marks.follow(threads)?;
+    cleared.extend(marks.garbage_of_phantom());
     references::clear(&cleared)?;
     references::hand_to_finalizer(&to_finalize)?;
 
     // Nothing was taken off up to here, and nothing from here on can fail.
     // SAFETY: the world is stopped, as `world` has it: no thread but this one is at the heap.
-    let dead = unsafe { HEAP.sweep(|reference| marks.has(reference)) };
+    let dead = unsafe { HEAP.sweep(threads, |reference| marks.has(reference)) };
     monitor::forget_monitors(|reference| marks.has(reference));
     handles::clear_weak_globals(|reference| marks.has(reference));
     // Nothing knows a dead object by its reference anymore, and the objects to come may have
@@ -277,7 +287,7 @@ fn collect_stopped(
         used,
         capacity,
         cleared: cleared.len(),
-        soft_kept: marks.soft_kept,
+        soft_kept: marks.soft_kept(),
     };
     let (number, pause) = history::record(started, capacity_before, collection);
     log::collection(number, cause, &collection, pause);
@@ -285,366 +295,26 @@ fn collect_stopped(
     Ok(collection)
 }
 
-/// The objects found so far, and the ones whose own references are yet to be followed.
-struct Marks {
-    /// A bit for every reference given out so far, set for the objects found.
-    found: Vec<u64>,
-    /// The objects found whose references are yet to be followed, each with where the reference
-    /// to it came from.
-    pending: Vec<(i32, Origin)>,
-    /// What this collection makes of soft references.
-    soft: SoftReferences,
-    /// Whether the referents of reference objects are set aside as they are found. They are not
-    /// once the collector goes on from the objects to be finalized: a reference object that
-    /// only such an object refers to holds its referent like any object holds a field.
-    setting_aside: bool,
-    /// The weak references found whose referents were set aside instead of followed, each with
-    /// its referent, and the soft ones if soft references do not keep their referents.
-    weak: Vec<(i32, i32)>,
-    /// The same for the references of objects with a finalizer that were not handed over yet.
-    to_finalize: Vec<(i32, i32)>,
-    /// The same for phantom references.
-    phantom: Vec<(i32, i32)>,
-    /// How many soft references were found whose referents were followed.
-    soft_kept: usize,
-}
-
-impl Marks {
-    /// For a heap whose references are all below `next_reference`, and a collection that makes
-    /// of soft references what `soft` says.
-    fn new(next_reference: i32, soft: SoftReferences) -> Self {
-        Self {
-            found: vec![0; next_reference.max(0) as usize / 64 + 1],
-            pending: Vec::new(),
-            soft,
-            setting_aside: true,
-            weak: Vec::new(),
-            to_finalize: Vec::new(),
-            phantom: Vec::new(),
-            soft_kept: 0,
-        }
-    }
-
-    /// The place of the bit of `reference`, if it is one that was ever given out.
-    fn bit(&self, reference: i32) -> Option<(usize, u64)> {
-        let index = usize::try_from(reference).ok()?;
-        (index / 64 < self.found.len()).then_some((index / 64, 1 << (index % 64)))
-    }
-
-    /// Whether the object `reference` refers to was found.
-    fn has(&self, reference: i32) -> bool {
-        self.bit(reference)
-            .is_some_and(|(word, bit)| self.found[word] & bit != 0)
-    }
-
-    /// Marks the object `reference` refers to as found, by way of `origin`. Null refers to none.
-    fn reach(&mut self, reference: i32, origin: Origin) {
-        if reference == 0 || self.has(reference) {
-            return;
-        }
-        if let Some((word, bit)) = self.bit(reference) {
-            self.found[word] |= bit;
-        }
-        // one that was never given out goes on the list too, to be reported with the rest
-        self.pending.push((reference, origin));
-    }
-
-    /// Follows the references of every object found, and of those found on the way, until there
-    /// is none left. Returns what all the objects found take of the heap together, in bytes.
-    ///
-    /// The referent of a reference object is not followed but set aside, unless the reference is
-    /// a soft one and soft references keep their referents.
-    fn follow(&mut self, layouts: &mut Layouts) -> Result<u64> {
-        let mut size = 0;
-        let mut references = Vec::new();
-        while let Some((reference, origin)) = self.pending.pop() {
-            references.clear();
-            let referent = HEAP
-                .inspect(reference, |object| {
-                    size += object.size();
-                    references_of(object, layouts, &mut references)
-                })
-                .ok_or_else(|| dangling(reference, origin))??;
-            for &found in &references {
-                self.reach(found, Origin::Object(reference));
-            }
-            let set_aside = match referent {
-                None => continue,
-                Some(referent) if referent.object == 0 => continue, // cleared, or made of nothing
-                Some(referent) if !self.setting_aside => {
-                    self.reach(referent.object, Origin::Object(reference));
-                    continue;
-                }
-                Some(Referent {
-                    strength: Strength::Soft,
-                    object,
-                }) if self.soft == SoftReferences::Kept => {
-                    self.soft_kept += 1;
-                    self.reach(object, Origin::Object(reference));
-                    continue;
-                }
-                Some(Referent {
-                    strength: Strength::Soft | Strength::Weak,
-                    ..
-                }) => &mut self.weak,
-                Some(Referent {
-                    strength: Strength::Final,
-                    ..
-                }) => &mut self.to_finalize,
-                Some(Referent {
-                    strength: Strength::Phantom,
-                    ..
-                }) => &mut self.phantom,
-            };
-            set_aside.push((reference, referent.map_or(0, |referent| referent.object)));
-        }
-        Ok(size)
-    }
-
-    /// Those of the reference objects `set_aside`, each with its referent, whose referents were
-    /// not found any other way: with everything followed, those referents are garbage.
-    fn garbage_of(&self, set_aside: &[(i32, i32)]) -> Vec<i32> {
-        set_aside
-            .iter()
-            .filter(|(_, referent)| !self.has(*referent))
-            .map(|(reference, _)| *reference)
-            .collect()
-    }
-
-    /// Finds the objects with a finalizer that nothing but their final references refer to, and
-    /// marks them as found after all, for [`follow`](Self::follow) to go on from: they stay on
-    /// the heap until they are finalized, with what they refer to. Returns their final
-    /// references.
-    ///
-    /// Which objects those are is settled before any of them is gone on from. Of two that refer
-    /// to each other, both are to be finalized.
-    fn keep_for_finalization(&mut self) -> Vec<i32> {
-        let to_finalize = std::mem::take(&mut self.to_finalize);
-        let garbage: Vec<(i32, i32)> = to_finalize
-            .into_iter()
-            .filter(|(_, referent)| !self.has(*referent))
-            .collect();
-        self.setting_aside = false;
-        for &(reference, referent) in &garbage {
-            self.reach(referent, Origin::Object(reference));
-        }
-        garbage
-            .into_iter()
-            .map(|(reference, _)| reference)
-            .collect()
-    }
-}
-
-/// Adds to `found` every reference `object` holds for the collector to follow, null ones included
-/// as zero. The referent of a reference object is not among them: it is returned.
-fn references_of(
-    object: HeapValue<'_>,
-    layouts: &mut Layouts,
-    found: &mut Vec<i32>,
-) -> Result<Option<Referent>> {
-    match object {
-        HeapValue::Arr(array) => {
-            found.extend(array.references());
-            Ok(None)
-        }
-        HeapValue::Object(instance) => {
-            let layout = match layouts.get(&instance.klass_id()) {
-                Some(layout) => Arc::clone(layout),
-                None => {
-                    let layout = Arc::new(Layout::of(instance)?);
-                    layouts.insert(instance.klass_id(), Arc::clone(&layout));
-                    layout
-                }
-            };
-            instance.references(&layout.fields, found)?;
-            let Some(field) = layout.referent else {
-                return Ok(None);
-            };
-            let object = instance.reference_at(field.place)?;
-            // A final reference that was handed over holds its object like any field does, until
-            // the object is finalized and the reference cleared.
-            if field.strength == Strength::Final && instance.reference_at(field.next)? != 0 {
-                found.push(object);
-                return Ok(None);
-            }
-            Ok(Some(Referent {
-                strength: field.strength,
-                object,
-            }))
-        }
-    }
-}
-
-/// The error of a reference that leads to no object.
-fn dangling(reference: i32, origin: Origin) -> Error {
-    let holder = match origin {
-        Origin::Root(kind) => format!("a root ({kind})"),
-        Origin::Object(holder) => match HEAP.get_instance_name(holder) {
-            Ok(class_name) => format!("the object {holder}, a {class_name},"),
-            Err(_) => format!("the object {holder}"),
-        },
-    };
-    Error::new_execution(&format!(
-        "garbage collection: {holder} refers to {reference}, which is no object on the heap"
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn should_mark_each_object_once() {
-        let mut marks = Marks::new(200, SoftReferences::Kept);
-        assert!(!marks.has(7));
-
-        marks.reach(7, Origin::Root("test"));
-        marks.reach(7, Origin::Object(1));
-        marks.reach(130, Origin::Object(7));
-
-        assert!(marks.has(7));
-        assert!(marks.has(130));
-        assert!(!marks.has(8));
-        assert_eq!(marks.pending.len(), 2);
+    fn should_have_one_thread_for_few_objects() {
+        assert_eq!(threads_for(0), 1);
+        assert_eq!(threads_for(MANY_OBJECTS - 1), 1);
+        assert!((1..=MOST_THREADS).contains(&threads_for(MANY_OBJECTS)));
     }
 
     #[test]
-    fn should_mark_no_object_for_null() {
-        let mut marks = Marks::new(200, SoftReferences::Kept);
-        marks.reach(0, Origin::Root("test"));
-        assert!(!marks.has(0));
-        assert!(marks.pending.is_empty());
-    }
-
-    #[test]
-    fn should_list_what_was_never_a_reference_without_marking_it() {
-        let mut marks = Marks::new(10, SoftReferences::Kept);
-        marks.reach(-1, Origin::Root("test"));
-        marks.reach(100_000, Origin::Root("test"));
-
-        assert!(!marks.has(-1));
-        assert!(!marks.has(100_000));
-        // both wait to be followed, which is where they are found to lead nowhere
-        assert_eq!(marks.pending.len(), 2);
-    }
-
-    #[test]
-    fn should_tell_the_references_whose_referents_were_not_found() {
-        let mut marks = Marks::new(200, SoftReferences::Kept);
-        marks.reach(7, Origin::Root("test"));
-        // three reference objects, of which the first refers to what was found some other way
-        marks.weak = vec![(20, 7), (21, 8), (22, 150)];
-
-        assert_eq!(marks.garbage_of(&marks.weak), vec![21, 22]);
-    }
-
-    #[test]
-    fn should_keep_what_is_to_be_finalized_and_all_it_takes_along() {
-        let mut marks = Marks::new(200, SoftReferences::Kept);
-        marks.reach(7, Origin::Root("test"));
-        marks.pending.clear();
-        // Three objects with a finalizer, by their final references: the first is found some
-        // other way. A weak and a phantom reference refer to the second.
-        marks.to_finalize = vec![(30, 7), (31, 8), (32, 9)];
-        marks.weak = vec![(40, 8)];
-        marks.phantom = vec![(41, 8), (42, 60)];
-
-        // the weak reference is cleared before the object is kept for its finalizer
-        assert_eq!(marks.garbage_of(&marks.weak), vec![40]);
-        assert_eq!(marks.keep_for_finalization(), vec![31, 32]);
-
-        // the two are found after all, to be gone on from by way of their references
-        assert!(marks.has(8) && marks.has(9));
-        let gone_on_from: Vec<i32> = marks.pending.iter().map(|(object, _)| *object).collect();
-        assert_eq!(gone_on_from, vec![8, 9]);
-        // and what is found from here on holds its referent like any object
-        assert!(!marks.setting_aside);
-        // the phantom reference to an object that is to be finalized stays as it is
-        assert_eq!(marks.garbage_of(&marks.phantom), vec![42]);
-        // nothing is handed over a second time by the same collection
-        assert!(marks.keep_for_finalization().is_empty());
-    }
-
-    /// What the collector reads off `reference`, a reference object of a class whose layout is
-    /// `field` and nothing besides: the references to follow, and the referent set aside.
-    fn read_off(reference: &JavaInstance, field: ReferentField) -> (Vec<i32>, Option<Referent>) {
-        let layout = Layout {
-            fields: Box::new([]),
-            referent: Some(field),
-        };
-        let mut layouts = Layouts::from_iter([(reference.klass_id(), Arc::new(layout))]);
-        let mut found = Vec::new();
-        let object = HeapValue::Object(reference);
-        let referent = references_of(object, &mut layouts, &mut found).unwrap();
-        (found, referent)
-    }
-
-    #[test]
-    fn should_set_the_referent_of_a_reference_object_aside() {
-        use references::testing::reference_object;
-        let weak = reference_object(&["java/lang/ref/WeakReference"], 7);
-        let field = references::referent_field(&weak).unwrap();
-        let set_aside = Referent {
-            strength: Strength::Weak,
-            object: 7,
-        };
-        assert_eq!(read_off(&weak, field), (vec![], Some(set_aside)));
-    }
-
-    #[test]
-    fn should_follow_the_referent_of_a_final_reference_once_it_was_handed_over() {
-        use references::testing::{reference_object, set_next, FINALIZER};
-        let finalizer = reference_object(&FINALIZER, 7);
-        let field = references::referent_field(&finalizer).unwrap();
-        assert_eq!(field.strength, Strength::Final);
-
-        // not handed over yet: the object is the reference's to keep or to give up
-        let set_aside = Referent {
-            strength: Strength::Final,
-            object: 7,
-        };
-        assert_eq!(read_off(&finalizer, field), (vec![], Some(set_aside)));
-
-        // handed over, which its `next` tells: it holds the object like any field would
-        set_next(&finalizer, 99);
-        assert_eq!(read_off(&finalizer, field), (vec![7], None));
-
-        // a weak reference on a queue is none the stronger for it
-        let weak = reference_object(&["java/lang/ref/WeakReference"], 7);
-        set_next(&weak, 99);
-        let field = references::referent_field(&weak).unwrap();
-        assert!(read_off(&weak, field).1.is_some());
-    }
-
-    #[test]
-    fn should_fail_on_a_root_that_leads_to_no_object() {
-        let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
-        marks.reach(i32::MAX, Origin::Root("test"));
-
-        let error = marks.follow(&mut Layouts::default()).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "Execution Error: garbage collection: a root (test) refers to 2147483647, which is no \
-             object on the heap"
-        );
-    }
-
-    #[test]
-    fn should_name_the_object_that_refers_to_no_object() {
-        let holder = HEAP.create_array_with_values("[Ljava/lang/Object;", &[0, i32::MAX]);
-        let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
-        marks.reach(holder, Origin::Root("test"));
-
-        let error = marks.follow(&mut Layouts::default()).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Execution Error: garbage collection: the object {holder}, a [Ljava/lang/Object;, \
-                 refers to 2147483647, which is no object on the heap"
-            )
-        );
+    fn should_refuse_a_number_of_threads_that_is_none() {
+        for value in ["abc", "", "-1", "1.5", "99999999999"] {
+            let option = format!("-XX:ParallelGCThreads={value}");
+            let error = read_threads_option(&[option]).unwrap_err().to_string();
+            let expected = format!("Improperly specified VM option 'ParallelGCThreads={value}'");
+            assert!(error.contains(&expected), "{error}");
+        }
+        assert!(read_threads_option(&["-XX:ParallelGCThreadsMost=x".to_string()]).is_ok());
     }
 
     #[test]

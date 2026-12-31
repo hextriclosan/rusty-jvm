@@ -7,6 +7,7 @@
 //! rest is the VM's.
 
 use super::references;
+use crate::vm::commons::together::together;
 use crate::vm::error::Result;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::handles;
@@ -15,14 +16,13 @@ use crate::vm::method_area::method_area;
 use crate::vm::safepoint::StoppedWorld;
 use crate::vm::system_native::management::memory;
 use crate::vm::{PLATFORM_CLASSLOADER_REF, SYSTEM_CLASSLOADER_REF, UNNAMED_MODULE_REF};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Every root there is with the world stopped as `world`, by kind. The kind is only for telling
 /// where a reference that leads nowhere came from.
-pub(super) fn all(world: &StoppedWorld) -> Result<Vec<(&'static str, Vec<i32>)>> {
-    let mut of_classes = Vec::new();
-    for class in CLASSES.all() {
-        of_classes.extend(class.roots()?);
-    }
+/// `threads` threads list those of the classes, at the most.
+pub(super) fn all(world: &StoppedWorld, threads: usize) -> Result<Vec<(&'static str, Vec<i32>)>> {
+    let of_classes = of_classes(threads)?;
     let of_the_vm = [
         PLATFORM_CLASSLOADER_REF.get(),
         SYSTEM_CLASSLOADER_REF.get(),
@@ -46,4 +46,27 @@ pub(super) fn all(world: &StoppedWorld) -> Result<Vec<(&'static str, Vec<i32>)>>
         ("an interned string", HEAP.interned_strings()),
         ("a bean of the heap", memory::roots()),
     ])
+}
+
+/// How many classes a thread takes at a time.
+const CLASSES_AT_A_TIME: usize = 64;
+
+/// The roots of all classes. To list them is to look at each field and each method there is, of
+/// ten thousand classes in a large program.
+fn of_classes(threads: usize) -> Result<Vec<i32>> {
+    let classes = CLASSES.all();
+    let next = AtomicUsize::new(0);
+    let listed = together(threads, || {
+        let mut roots = Vec::new();
+        loop {
+            let piece = next.fetch_add(1, Ordering::Relaxed);
+            let Some(classes) = classes.chunks(CLASSES_AT_A_TIME).nth(piece) else {
+                return Ok(roots);
+            };
+            for class in classes {
+                roots.extend(class.roots()?);
+            }
+        }
+    });
+    Ok(listed.into_iter().collect::<Result<Vec<_>>>()?.concat())
 }

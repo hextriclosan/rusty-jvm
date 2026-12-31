@@ -618,6 +618,38 @@ after a collection: 8679913600000 8680217400000 43399913600000
     );
 }
 
+#[rstest]
+#[case::as_many_as_the_vm_takes(&[])]
+#[case::one(&["-XX:ParallelGCThreads=1"])]
+#[case::three(&["-XX:ParallelGCThreads=3"])]
+#[case::more_than_the_machine_has_processors(&["-XX:ParallelGCThreads=20"])]
+fn should_collect_a_large_heap_with_any_number_of_threads(#[case] jvm_options: &[&str]) {
+    // Some threads mark and sweep a heap with many objects together. The fixture keeps 160,000
+    // nodes of trees, lists in a map and an array with 100,000 elements, drops some of it and makes
+    // it again before each of three collections, and reads all of it after each. Of its weak,
+    // soft and phantom references those are cleared that are to be, whatever thread finds them,
+    // and they get to their queue. With a collection at every poll it would never end.
+    if under_stress() {
+        return;
+    }
+    utils::assert_with_all_args(
+        jvm_options,
+        "samples.gc.LargeHeapCollectionsExample",
+        &[],
+        "as before: true
+as before: true
+as before: true
+weak references cleared: 1500, wrong: 0
+queued: 7500 of 7500
+kept: 3000 3000
+",
+        "",
+        Success,
+        0,
+        HashMap::new(),
+    );
+}
+
 #[test]
 fn should_give_every_vm_the_options_the_suite_runs_with() {
     // The options in RUSTY_JVM_TEST_VM_OPTIONS go to every VM the tests start. With

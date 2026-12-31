@@ -78,7 +78,7 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
     init_perf_file(arguments)?;
     thread_stack::init_stack_size(arguments.jvm_options())?;
     heap_size::init_heap_sizes(arguments.jvm_options())?;
-    gc::init(arguments.jvm_options(), arguments.advanced_jvm_options());
+    gc::init(arguments.jvm_options(), arguments.advanced_jvm_options())?;
     jit::init(arguments.jvm_options(), arguments.advanced_jvm_options())?;
     init_system_properties(arguments)?;
     management::runtime::init(arguments);

@@ -648,18 +648,23 @@ impl Heap {
 
     /// Takes every object off the heap that `is_live` does not vouch for, and returns their
     /// references. None of them is given to another object, so whoever still has one finds
-    /// nothing rather than a stranger, unless they are handed to [`reuse`](Self::reuse).
+    /// nothing rather than a stranger, unless they are handed to [`reuse`](Self::reuse). `threads`
+    /// threads do it, at the most.
     ///
     /// # Safety
     ///
     /// No other thread may be at the heap while this runs: the world is stopped. The objects
     /// that are taken off are freed, and nothing looks whether a thread is reading one.
-    pub(crate) unsafe fn sweep(&self, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
+    pub(crate) unsafe fn sweep(
+        &self,
+        threads: usize,
+        is_live: impl Fn(i32) -> bool + Sync,
+    ) -> Vec<i32> {
         // SAFETY: no thread but this one is at the table, by the contract of this function, and
         // this one has no object in hand here. Nor has a thread that is stopped: nothing here
         // hands out an object for longer than a function of the heap runs, and none of those
         // gets to where a thread stops.
-        unsafe { self.objects.retain(is_live) }
+        unsafe { self.objects.retain(threads, is_live) }
     }
 
     /// Gives `references`, those of objects a [`sweep`](Self::sweep) took off the heap, to the
@@ -721,9 +726,9 @@ mod tests {
     use super::*;
 
     /// [`Heap::sweep`] on a heap that is the test's own.
-    fn sweep(heap: &Heap, is_live: impl FnMut(i32) -> bool) -> Vec<i32> {
+    fn sweep(heap: &Heap, is_live: impl Fn(i32) -> bool + Sync) -> Vec<i32> {
         // SAFETY: no other thread has the heap.
-        unsafe { heap.sweep(is_live) }
+        unsafe { heap.sweep(1, is_live) }
     }
 
     /// Compiled code reads the flag of an overfull heap where it is: a byte that is zero for

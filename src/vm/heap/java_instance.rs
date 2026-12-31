@@ -8,6 +8,7 @@
 
 use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
+use crate::vm::gc::Traced;
 use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::layout::{chunks, to_word, Field, Kind, Layout};
 use crate::vm::heap::object_size;
@@ -21,7 +22,7 @@ use serde::{Serialize, Serializer};
 use std::alloc;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// An instance of a class: its fields, a word each, behind a header.
 ///
@@ -210,6 +211,11 @@ impl JavaInstance {
             .get(word)
             .map(|word| word.load(Ordering::Relaxed) as u32 as i32)
             .ok_or_else(|| Error::new_execution("an instance lacks a field of its class"))
+    }
+
+    /// What the collector keeps for the class of this instance.
+    pub(crate) fn traced(&self) -> &'static OnceLock<Traced> {
+        self.layout.traced()
     }
 
     /// Adds to `found` what the fields in the words `words` refer to, null ones included as
