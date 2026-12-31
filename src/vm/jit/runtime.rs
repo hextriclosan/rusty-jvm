@@ -24,6 +24,7 @@ use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef};
 use crate::vm::safepoint::Safepoint;
+use crate::vm::stack::frame_stack::HEIGHT_OF_A_FRAME;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{FrameMethod, StackFrame, StackFrames};
 use std::any::Any;
@@ -143,7 +144,7 @@ impl Context<'_, '_> {
         if !self.write_back(pc, depth) {
             return None;
         }
-        let frames_of_the_caller = self.frames.len();
+        let height_of_the_caller = self.frames.height();
         // What the call leaves half done when it panics is looked at by nobody: the code
         // leaves, and `enter` goes on with the panic.
         let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -163,7 +164,7 @@ impl Context<'_, '_> {
             }
         }
         // with no frame of the method on top, the call threw: the frames tell the rest
-        if self.frames.len() != frames_of_the_caller + 1 {
+        if self.frames.height() != height_of_the_caller + HEIGHT_OF_A_FRAME {
             return None;
         }
         let frame = self.frames.last_mut()?;
@@ -182,20 +183,20 @@ impl Context<'_, '_> {
             slots: frame.slots_for_compiled_code(),
             stop_flag: self.safepoint.requested_flag(),
             block,
-            frames_of_the_caller,
+            height_of_the_caller,
         })
     }
 
     /// Whether the code that made a call goes on after it, for [`call_static`]: the code of
     /// the method has left, and the frame of the caller, with which the run had
-    /// `frames_of_the_caller` frames, is on top again at `next_pc`. Returns [`ON`] then, and
+    /// `height_of_the_caller` as the height of its frames, is on top again at `next_pc`. Returns [`ON`] then, and
     /// [`LEFT`] otherwise.
     #[cfg_attr(optimized, inline(always))]
-    fn back_from_a_call(&mut self, frames_of_the_caller: usize, next_pc: u64) -> i64 {
+    fn back_from_a_call(&mut self, height_of_the_caller: usize, next_pc: u64) -> i64 {
         if self.failed.is_some() || self.panicked.is_some() {
             return LEFT;
         }
-        if self.frames.len() != frames_of_the_caller {
+        if self.frames.height() != height_of_the_caller {
             return LEFT;
         }
         match self.frames.last_mut() {
@@ -211,7 +212,7 @@ impl Context<'_, '_> {
 
     /// Where the code goes on after an instruction that the VM did for it, and that could
     /// leave the frame anywhere: `done` is how the instruction ended, the run had
-    /// `frames_before` frames before it, and the instruction after it is at `next_pc`.
+    /// `height_before` frames before it, and the instruction after it is at `next_pc`.
     ///
     /// Returns [`ON`] if the frame is still the one on top and at `next_pc`, the number of
     /// the block that starts where the frame is if it is elsewhere in its method, and
@@ -220,7 +221,7 @@ impl Context<'_, '_> {
     fn gone_after(
         &mut self,
         done: std::thread::Result<Result<()>>,
-        frames_before: usize,
+        height_before: usize,
         next_pc: u64,
     ) -> i64 {
         match done {
@@ -234,7 +235,7 @@ impl Context<'_, '_> {
                 return LEFT;
             }
         }
-        if self.frames.len() != frames_before {
+        if self.frames.height() != height_before {
             return LEFT;
         }
         let Some(frame) = self.frames.last() else {
@@ -287,7 +288,7 @@ struct Entered {
     stop_flag: *const u8,
     block: u64,
     /// How many frames the run had before the frame of the method was made.
-    frames_of_the_caller: usize,
+    height_of_the_caller: usize,
 }
 
 /// Whether compiled code can call `method` by itself, with `chunks` chunks of arguments, the
@@ -607,7 +608,7 @@ unsafe fn enter_for_a_call(context: *mut c_void, entered: Option<Entered>, next_
     }
     // SAFETY: as in `step`: the code that had the context has returned.
     let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
-    context.back_from_a_call(entered.frames_of_the_caller, next_pc)
+    context.back_from_a_call(entered.height_of_the_caller, next_pc)
 }
 
 /// The loop of a run with the compiler on: until `frames` has no frame left, it enters the
@@ -742,7 +743,7 @@ pub(super) extern "C" fn step(context: *mut c_void, pc: u64, depth: u64, next_pc
     if !context.write_back(pc, depth) {
         return LEFT;
     }
-    let frames_before = context.frames.len();
+    let height_before = context.frames.height();
     // What the step leaves half done when it panics is looked at by nobody: the code leaves,
     // and `enter` goes on with the panic.
     let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -750,7 +751,7 @@ pub(super) extern "C" fn step(context: *mut c_void, pc: u64, depth: u64, next_pc
             .run
             .step_out_of_line(context.frames, context.last_value, context.span)
     }));
-    context.gone_after(done, frames_before, next_pc)
+    context.gone_after(done, height_before, next_pc)
 }
 
 /// [`step`] for an instruction that the code does by the handler only for want of what the
@@ -816,7 +817,7 @@ pub(super) extern "C" fn return_(context: *mut c_void, pc: u64, depth: u64, opco
     if !context.write_back(pc, depth) {
         return LEFT;
     }
-    let frames_before = context.frames.len();
+    let height_before = context.frames.height();
     let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
         context.run.return_of_compiled_code(
             context.frames,
@@ -825,7 +826,7 @@ pub(super) extern "C" fn return_(context: *mut c_void, pc: u64, depth: u64, opco
             opcode as u8,
         )
     }));
-    context.gone_after(done, frames_before, NO_NEXT_PC)
+    context.gone_after(done, height_before, NO_NEXT_PC)
 }
 
 /// What [`step`] is told for the place of the next instruction where there is none: no

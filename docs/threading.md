@@ -27,13 +27,13 @@ Two kinds of state have to be kept straight:
 - **Per-thread state** — held in a `thread_local!` `JavaThread`
   (`src/vm/jni/java_thread.rs`): the `JNIEnv` function-table pointer, the pending
   exception, the current `java.lang.Thread` reference, the chain of live
-  `StackFrames` segments, and up to four segments of runs that have ended, for
-  the runs to come ([architecture.md](architecture.md) §5.3). Because every OS
+  `StackFrames` segments, and the memory for the frames of all of them
+  ([architecture.md](architecture.md) §5.3). Because every OS
   thread gets its own `JavaThread`, a freshly spawned thread can run the
   interpreter with no extra plumbing.
 
 The interpreter loop (`Engine::execute`) has a `StackFrames` of its own for each
-invocation, which it takes from its thread and gives back to it, and is entirely
+invocation, in the memory for frames of its thread, and is entirely
 per-thread; nothing about it is shared. That is the property the whole milestone
 rests on.
 

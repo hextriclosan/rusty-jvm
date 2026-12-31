@@ -1,3 +1,4 @@
+pub(crate) mod frame_stack;
 pub(crate) mod slot;
 pub(crate) mod slot_stack;
 pub(crate) mod stack_frame;

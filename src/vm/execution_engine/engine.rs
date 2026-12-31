@@ -63,7 +63,8 @@ impl Engine {
             Err(_) => Err(thread_stack::stack_overflow_error()),
         }
         .and_then(|()| Self::run_segment(java_method, &mut stack_frames));
-        stack_frames.give_back();
+        // frames that an error left are popped, with their monitors released
+        stack_frames.release_held_monitors();
         result
     }
 
