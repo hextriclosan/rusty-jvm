@@ -223,7 +223,7 @@ and `HEAP`. The state of a thread is a `thread_local!` `JavaThread`.
 | Frames | `stack/` | A frame has its locals and its operand stack in one piece of memory, with a tag that tells which slots hold a reference. |
 | Heap | `heap/` | A table of slots. Each slot points at one block: an instance with the `Layout` of its class, or an array with its `ArrayType`. Fields and elements are atomics, with no lock. |
 | Collector | `gc/`, `safepoint.rs` | A precise mark and sweep that does not move objects. Threads stop at safepoint polls, and each thread gives its own roots. |
-| Natives | `system_native/`, `jni/` | Built-in natives and library natives go through one `libffi` path. `jni/` is the function table of `JNIEnv`. A small C file reads `va_list`. |
+| Natives | `system_native/`, `jni/` | A built-in native is a Rust function that the VM calls directly. A library native goes through `libffi`. `jni/` is the function table of `JNIEnv`. A small C file reads `va_list`. |
 | Threads | `threads.rs`, `monitor.rs` | One OS thread for each Java thread. Monitors are in a table by reference. |
 | Compiler | `jit/` | The just-in-time compiler, which is in work and which `-Xjit` turns on: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` and `jit/translate/` name Cranelift. |
 

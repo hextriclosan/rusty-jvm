@@ -1072,9 +1072,16 @@ and a call of other types than its own to a handle with exact behavior, throw a
 
 ## 6. JNI Bridge
 
-Native methods declared in Java class files are all dispatched through **one**
-`libffi`-based path: they look like JNI functions (`extern "system" fn(env,
-class_or_this, args…)`) and differ only in how the function *address* is found.
+A native method declared in a Java class file is one of two kinds:
+
+- **a built-in**, which is a Rust function of the VM. The call hands it the 32-bit
+  chunks of the arguments as they are, and a small function made with it
+  (`BuiltinNative`, `vm/system_native/dispatcher/builtin_call.rs`) reads each argument
+  by its Rust type;
+- **a function of a loaded library**, or one that `RegisterNatives` bound. It is a JNI
+  function (`extern "system" fn(env, class_or_this, args…)`), called through `libffi`
+  by the descriptor of the method, with a JNI reference for each object.
+
 Polymorphic-signature intrinsics (`MethodHandle.invoke*`, `VarHandle.*`) have no
 fixed descriptor and are handled by a separate dispatcher instead.
 
@@ -1085,8 +1092,8 @@ method, in its `NativeCall` (`vm/system_native/dispatcher/native_call.rs`):
 |---|---|
 | the function of the VM's own for it, if there is one | when the method is first called, in the table of built-ins, by the class that declares the method, its name and its descriptor |
 | the function a loaded library has for it | when a call first needs it, by the name the JNI gives the method; looked for again until it is found, as the library may be loaded meanwhile. Where no library has one, the call throws `UnsatisfiedLinkError` with the method in its message: `'void java.lang.ProcessImpl.init()'` |
-| how a function of its descriptor is called (the `libffi` CIF) | at the first call |
-| the `java.lang.Class` a static method is handed | at the first call |
+| how a function of its descriptor is called (the `libffi` CIF) | at the first call of a function of a library |
+| the `java.lang.Class` that such a function of a static method is handed | at the first call of it |
 | what `RegisterNatives` bound to it | whenever native code binds it, and takes it back |
 
 A call looks at the binding of `RegisterNatives` first, which takes precedence as on
@@ -1099,7 +1106,7 @@ below it.
 sequenceDiagram
     participant EE as ExecutionEngine
     participant POLY as polymorphic dispatcher
-    participant DISP as libffi Dispatcher
+    participant DISP as invoke (dispatcher)
     participant NC as NativeCall of the method
     participant NLIB as Native .so / .dll
     participant JNI as JNI ABI layer
@@ -1107,19 +1114,22 @@ sequenceDiagram
     alt @PolymorphicSignature (MethodHandle/VarHandle)
         EE->>POLY: invoke_polymorphic(class, method, args)
         POLY-->>EE: Vec<i32>
-    else JNI-shaped native
+    else any other native
         EE->>DISP: invoke(method, args)
         DISP->>NC: bound by RegisterNatives?
         alt bound
             NC-->>DISP: the function it was bound to
         else a built-in
-            NC-->>DISP: Rust wrapper address, kept
+            NC-->>DISP: a Rust function, kept
+            DISP->>DISP: calls it with the chunks of the arguments
         else third-party
             NC-->>DISP: address, kept once found
             Note over DISP,NLIB: the first time: resolve the symbol<br/>(dlsym / GetProcAddress)
         end
-        DISP->>DISP: arguments on the stack + the kept CIF: one libffi call
-        NLIB->>JNI: JNIEnv* callbacks (FindClass, GetMethodID, …)
+        opt bound or third-party
+            DISP->>NLIB: arguments on the stack + the kept CIF: one libffi call
+            NLIB->>JNI: JNIEnv* callbacks (FindClass, GetMethodID, …)
+        end
         DISP-->>EE: the value returned, or none
     end
 ```
@@ -1127,7 +1137,7 @@ sequenceDiagram
 A built-in is listed in `BUILTIN_NATIVE_TABLE` under the class that declares its
 method. A build with debug assertions checks every entry against the JDK's own
 classes as the VM starts: that the method is there, is native, has that descriptor,
-and is declared by that class.
+is static or not as the entry says, and is declared by that class.
 
 The `JNIEnv` callbacks are Rust functions, except for the variadic ones (`NewObject`,
 `Call<Type>Method`, … and their `va_list` forms ending in `V`). Those enter through a

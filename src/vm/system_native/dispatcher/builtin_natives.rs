@@ -1,281 +1,158 @@
 use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
-use crate::vm::jni::set_pending_internal_error;
 use crate::vm::method_area::lookup::lookup_method;
 use crate::vm::system_native as sn;
-#[allow(unused_imports)]
-use jni_sys::{
-    jarray, jboolean, jbyte, jbyteArray, jchar, jcharArray, jclass, jdouble, jfloat, jint,
-    jintArray, jlong, jobject, jobjectArray, jshort, jstring, JNIEnv,
-};
-use std::ffi::c_void;
+use crate::vm::system_native::dispatcher::builtin_call::{finish, Arguments, BuiltinNative};
+use crate::vm::system_native::dispatcher::invoke::Returned;
 use std::sync::LazyLock;
+
 // ---------------------------------------------------------------------------
-// JNI type-token mapping
+// Type tokens
 //
 // Every built-in native parameter/return type is described by a single token
 // (e.g. `int`, `object`, `string`). All knowledge about a token lives in ONE
-// place: the `jni_types!` table below. From that table we generate the five
-// mapping macros used by `builtin_wrapper!`:
+// place: the `native_types!` table below, which gives its VM-side Rust type and
+// its descriptor fragment. From that table we generate two mapping macros:
 //
-//   * jni_ffi_ty!(tok)          -> the `extern "system"` FFI param/return type
-//   * jni_desc_frag!(tok)       -> the JVM descriptor fragment (CIF source)
-//   * jni_arg_cast!(tok, e)     -> cast an incoming JNI arg to the impl's type
-//   * jni_ret_conv!(tok, e)     -> convert the impl's result to the FFI return
-//   * jni_ret_default!(tok)     -> the zero/null FFI value used after an error
+//   * rust_ty!(tok)   -> the type the impl takes or returns: a reference is an `i32`
+//   * desc_frag!(tok) -> the JVM descriptor fragment
 //
-// Each token belongs to a `kind` (bool/int/float/ref/void) that fully
-// determines the arg-cast / ret-conv / ret-default shapes; the only per-token
-// data is the VM-side Rust type, the FFI type, and the descriptor fragment.
-// This makes adding a type a single line and keeps the five mappings from ever
-// drifting apart.
+// How a value of a Rust type is read out of the arguments of a call, and how it
+// is returned, is in `builtin_call.rs`.
 // ---------------------------------------------------------------------------
 
-/// Per-kind argument cast: reference types are carried as the VM's `i32`
-/// object ref; scalars are cast to their VM-side value type.
-macro_rules! jni_arg_cast_impl {
-    (bool, $rust:ty, $e:expr) => {
-        $e as i32 != 0
-    };
-    (int, $rust:ty, $e:expr) => {
-        $e as $rust
-    };
-    (float, $rust:ty, $e:expr) => {
-        $e as $rust
-    };
-    (ref, $rust:ty, $e:expr) => {
-        $e as i32
-    };
-    (void, $rust:ty, $e:expr) => {
-        compile_error!("`void` cannot be used as an argument")
-    };
-}
-
-/// Per-kind return conversion: reference types are the VM's `i32` object ref
-/// and must be widened back into the JNI pointer handle; scalars map directly.
-macro_rules! jni_ret_conv_impl {
-    (void, $ffi:ty, $e:expr) => {
-        $e
-    };
-    (bool, $ffi:ty, $e:expr) => {
-        $e as $ffi
-    };
-    (int, $ffi:ty, $e:expr) => {
-        $e as $ffi
-    };
-    (float, $ffi:ty, $e:expr) => {
-        $e as $ffi
-    };
-    (ref, $ffi:ty, $e:expr) => {
-        $e as usize as $ffi
-    };
-}
-
-/// Per-kind zero/null value returned after an error is recorded as a pending
-/// exception (never panics across the FFI boundary).
-macro_rules! jni_ret_default_impl {
-    (void, $ffi:ty) => {
-        ()
-    };
-    (bool, $ffi:ty) => {
-        false
-    };
-    (int, $ffi:ty) => {
-        0
-    };
-    (float, $ffi:ty) => {
-        0.0
-    };
-    (ref, $ffi:ty) => {
-        std::ptr::null_mut()
-    };
-}
-
-/// Generates the five `jni_*` mapping macros from a single type table.
-///
-/// `$dol` is the literal `$` token, threaded in so the *generated* macros can
-/// declare their own `$e:expr` metavariable (the classic nested-`macro_rules!`
-/// workaround on stable Rust).
-macro_rules! jni_types {
-    (
-        $dol:tt
-        $(
-            $token:ident : $kind:ident | $rust:ty | $ffi:ty | $desc:literal
-        );* $(;)?
-    ) => {
-        /// Maps a JNI type token to its `extern "system"` FFI param/return type.
-        macro_rules! jni_ffi_ty {
-            $( ($token) => { $ffi }; )*
+/// Generates the mapping macros from a single type table.
+macro_rules! native_types {
+    ($($token:ident : $rust:ty | $desc:literal);* $(;)?) => {
+        /// Maps a type token to the type that the impl of a native has for it.
+        macro_rules! rust_ty {
+            $( ($token) => { $rust }; )*
         }
-        /// Maps a JNI type token to its JVM descriptor fragment (CIF source of truth).
-        macro_rules! jni_desc_frag {
+        /// Maps a type token to its JVM descriptor fragment.
+        macro_rules! desc_frag {
             $( ($token) => { $desc }; )*
         }
-        /// Casts an incoming JNI argument to the value type expected by the pure impl.
-        macro_rules! jni_arg_cast {
-            $( ($token, $dol e:expr) => { jni_arg_cast_impl!($kind, $rust, $dol e) }; )*
-        }
-        /// Converts the pure impl's success value into the wrapper's JNI return type.
-        macro_rules! jni_ret_conv {
-            $( ($token, $dol e:expr) => { jni_ret_conv_impl!($kind, $ffi, $dol e) }; )*
-        }
-        /// The zero/null value of the wrapper's JNI return type, used after an error.
-        macro_rules! jni_ret_default {
-            $( ($token) => { jni_ret_default_impl!($kind, $ffi) }; )*
-        }
     };
 }
 
-// Single source of truth: `token : kind | vm-rust-type | ffi-type | descriptor`.
-jni_types! {
-    $
+// Single source of truth: `token : vm-rust-type | descriptor`.
+native_types! {
     // primitives
-    boolean                   : bool  | bool | jboolean     | "Z";
-    byte                      : int   | i8   | jbyte        | "B";
-    char                      : int   | u16  | jchar        | "C";
-    double                    : float | f64  | jdouble      | "D";
-    float                     : float | f32  | jfloat       | "F";
-    int                       : int   | i32  | jint         | "I";
-    long                      : int   | i64  | jlong        | "J";
-    short                     : int   | i16  | jshort       | "S";
-    void                      : void  | ()   | ()           | "V";
+    boolean                   : bool | "Z";
+    byte                      : i8   | "B";
+    char                      : u16  | "C";
+    double                    : f64  | "D";
+    float                     : f32  | "F";
+    int                       : i32  | "I";
+    long                      : i64  | "J";
+    short                     : i16  | "S";
+    void                      : ()   | "V";
 
     // objects
-    assertion_directives      : ref   | i32  | jobject      | "Ljava/lang/AssertionStatusDirectives;";
-    class                     : ref   | i32  | jclass       | "Ljava/lang/Class;";
-    class_loader              : ref   | i32  | jobject      | "Ljava/lang/ClassLoader;";
-    module                    : ref   | i32  | jobject      | "Ljava/lang/Module;";
-    object                    : ref   | i32  | jobject      | "Ljava/lang/Object;";
-    string                    : ref   | i32  | jstring      | "Ljava/lang/String;";
-    stack_frame_info          : ref   | i32  | jobject      | "Ljava/lang/StackFrameInfo;";
-    stack_trace_element       : ref   | i32  | jobject      | "Ljava/lang/StackTraceElement;";
-    thread                    : ref   | i32  | jobject      | "Ljava/lang/Thread;";
-    continuation              : ref   | i32  | jobject      | "Ljdk/internal/vm/Continuation;";
-    continuation_scope        : ref   | i32  | jobject      | "Ljdk/internal/vm/ContinuationScope;";
-    reference                 : ref   | i32  | jobject      | "Ljava/lang/ref/Reference;";
-    throwable                 : ref   | i32  | jobject      | "Ljava/lang/Throwable;";
-    method_handle             : ref   | i32  | jobject      | "Ljava/lang/invoke/MethodHandle;";
-    call_site                 : ref   | i32  | jobject      | "Ljava/lang/invoke/CallSite;";
-    member_name               : ref   | i32  | jobject      | "Ljava/lang/invoke/MemberName;";
-    constructor               : ref   | i32  | jobject      | "Ljava/lang/reflect/Constructor;";
-    field                     : ref   | i32  | jobject      | "Ljava/lang/reflect/Field;";
-    method                    : ref   | i32  | jobject      | "Ljava/lang/reflect/Method;";
-    input_stream              : ref   | i32  | jobject      | "Ljava/io/InputStream;";
-    file                      : ref   | i32  | jobject      | "Ljava/io/File;";
-    file_descriptor           : ref   | i32  | jobject      | "Ljava/io/FileDescriptor;";
-    inet_address              : ref   | i32  | jobject      | "Ljava/net/InetAddress;";
-    inet_address_array        : ref   | i32  | jobjectArray | "[Ljava/net/InetAddress;";
-    inet_socket_address_array : ref   | i32  | jobjectArray | "[Ljava/net/InetSocketAddress;";
-    network_interface         : ref   | i32  | jobject      | "Ljava/net/NetworkInterface;";
-    print_stream              : ref   | i32  | jobject      | "Ljava/io/PrintStream;";
-    byte_buffer               : ref   | i32  | jobject      | "Ljava/nio/ByteBuffer;";
-    protection_domain         : ref   | i32  | jobject      | "Ljava/security/ProtectionDomain;";
-    native_library_impl       : ref   | i32  | jobject      | "Ljdk/internal/loader/NativeLibraries$NativeLibraryImpl;";
-    constant_pool             : ref   | i32  | jobject      | "Ljdk/internal/reflect/ConstantPool;";
-    unix_file_attrs           : ref   | i32  | jobject      | "Lsun/nio/fs/UnixFileAttributes;";
-    unix_file_store_attrs     : ref   | i32  | jobject      | "Lsun/nio/fs/UnixFileStoreAttributes;";
-    unix_mount_entry          : ref   | i32  | jobject      | "Lsun/nio/fs/UnixMountEntry;";
-    first_file                : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$FirstFile;";
-    volume_info               : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$VolumeInformation;";
-    disk_free_space           : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;";
-    properties                : ref   | i32  | jobject      | "Ljava/util/Properties;";
-    memory_usage              : ref   | i32  | jobject      | "Ljava/lang/management/MemoryUsage;";
-    garbage_collector         : ref   | i32  | jobject      | "Ljava/lang/management/GarbageCollectorMXBean;";
-    garbage_collector_ext     : ref   | i32  | jobject      | "Lcom/sun/management/GarbageCollectorMXBean;";
-    gc_info                   : ref   | i32  | jobject      | "Lcom/sun/management/GcInfo;";
+    assertion_directives      : i32  | "Ljava/lang/AssertionStatusDirectives;";
+    class                     : i32  | "Ljava/lang/Class;";
+    class_loader              : i32  | "Ljava/lang/ClassLoader;";
+    module                    : i32  | "Ljava/lang/Module;";
+    object                    : i32  | "Ljava/lang/Object;";
+    string                    : i32  | "Ljava/lang/String;";
+    stack_frame_info          : i32  | "Ljava/lang/StackFrameInfo;";
+    stack_trace_element       : i32  | "Ljava/lang/StackTraceElement;";
+    thread                    : i32  | "Ljava/lang/Thread;";
+    continuation              : i32  | "Ljdk/internal/vm/Continuation;";
+    continuation_scope        : i32  | "Ljdk/internal/vm/ContinuationScope;";
+    reference                 : i32  | "Ljava/lang/ref/Reference;";
+    throwable                 : i32  | "Ljava/lang/Throwable;";
+    method_handle             : i32  | "Ljava/lang/invoke/MethodHandle;";
+    call_site                 : i32  | "Ljava/lang/invoke/CallSite;";
+    member_name               : i32  | "Ljava/lang/invoke/MemberName;";
+    constructor               : i32  | "Ljava/lang/reflect/Constructor;";
+    field                     : i32  | "Ljava/lang/reflect/Field;";
+    method                    : i32  | "Ljava/lang/reflect/Method;";
+    input_stream              : i32  | "Ljava/io/InputStream;";
+    file                      : i32  | "Ljava/io/File;";
+    file_descriptor           : i32  | "Ljava/io/FileDescriptor;";
+    inet_address              : i32  | "Ljava/net/InetAddress;";
+    inet_address_array        : i32  | "[Ljava/net/InetAddress;";
+    inet_socket_address_array : i32  | "[Ljava/net/InetSocketAddress;";
+    network_interface         : i32  | "Ljava/net/NetworkInterface;";
+    print_stream              : i32  | "Ljava/io/PrintStream;";
+    byte_buffer               : i32  | "Ljava/nio/ByteBuffer;";
+    protection_domain         : i32  | "Ljava/security/ProtectionDomain;";
+    native_library_impl       : i32  | "Ljdk/internal/loader/NativeLibraries$NativeLibraryImpl;";
+    constant_pool             : i32  | "Ljdk/internal/reflect/ConstantPool;";
+    unix_file_attrs           : i32  | "Lsun/nio/fs/UnixFileAttributes;";
+    unix_file_store_attrs     : i32  | "Lsun/nio/fs/UnixFileStoreAttributes;";
+    unix_mount_entry          : i32  | "Lsun/nio/fs/UnixMountEntry;";
+    first_file                : i32  | "Lsun/nio/fs/WindowsNativeDispatcher$FirstFile;";
+    volume_info               : i32  | "Lsun/nio/fs/WindowsNativeDispatcher$VolumeInformation;";
+    disk_free_space           : i32  | "Lsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;";
+    properties                : i32  | "Ljava/util/Properties;";
+    memory_usage              : i32  | "Ljava/lang/management/MemoryUsage;";
+    garbage_collector         : i32  | "Ljava/lang/management/GarbageCollectorMXBean;";
+    garbage_collector_ext     : i32  | "Lcom/sun/management/GarbageCollectorMXBean;";
+    gc_info                   : i32  | "Lcom/sun/management/GcInfo;";
 
     // arrays
-    byte_array                : ref   | i32  | jbyteArray   | "[B";
-    char_array                : ref   | i32  | jcharArray   | "[C";
-    double_array              : ref   | i32  | jarray       | "[D";
-    byte_array_array          : ref   | i32  | jobjectArray | "[[B";
-    int_array                 : ref   | i32  | jintArray    | "[I";
-    long_array                : ref   | i32  | jarray       | "[J";
-    class_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/Class;";
-    object_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Object;";
-    stack_trace_element_array : ref   | i32  | jobjectArray | "[Ljava/lang/StackTraceElement;";
-    string_array              : ref   | i32  | jobjectArray | "[Ljava/lang/String;";
-    constructor_object_array  : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Constructor;";
-    field_object_array        : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Field;";
-    method_object_array       : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Method;";
-    parameter_object_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/Parameter;";
-    record_component_array    : ref   | i32  | jobjectArray | "[Ljava/lang/reflect/RecordComponent;";
-    memory_manager_array      : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryManagerMXBean;";
-    memory_pool_array         : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryPoolMXBean;";
-    thread_array              : ref   | i32  | jobjectArray | "[Ljava/lang/Thread;";
-    thread_info_array         : ref   | i32  | jobjectArray | "[Ljava/lang/management/ThreadInfo;";
-    flag_array                : ref   | i32  | jobjectArray | "[Lcom/sun/management/internal/Flag;";
-    memory_usage_array        : ref   | i32  | jobjectArray | "[Ljava/lang/management/MemoryUsage;";
-    network_interface_array   : ref   | i32  | jobjectArray | "[Ljava/net/NetworkInterface;";
+    byte_array                : i32  | "[B";
+    char_array                : i32  | "[C";
+    double_array              : i32  | "[D";
+    byte_array_array          : i32  | "[[B";
+    int_array                 : i32  | "[I";
+    long_array                : i32  | "[J";
+    class_object_array        : i32  | "[Ljava/lang/Class;";
+    object_array              : i32  | "[Ljava/lang/Object;";
+    stack_trace_element_array : i32  | "[Ljava/lang/StackTraceElement;";
+    string_array              : i32  | "[Ljava/lang/String;";
+    constructor_object_array  : i32  | "[Ljava/lang/reflect/Constructor;";
+    field_object_array        : i32  | "[Ljava/lang/reflect/Field;";
+    method_object_array       : i32  | "[Ljava/lang/reflect/Method;";
+    parameter_object_array    : i32  | "[Ljava/lang/reflect/Parameter;";
+    record_component_array    : i32  | "[Ljava/lang/reflect/RecordComponent;";
+    memory_manager_array      : i32  | "[Ljava/lang/management/MemoryManagerMXBean;";
+    memory_pool_array         : i32  | "[Ljava/lang/management/MemoryPoolMXBean;";
+    thread_array              : i32  | "[Ljava/lang/Thread;";
+    thread_info_array         : i32  | "[Ljava/lang/management/ThreadInfo;";
+    flag_array                : i32  | "[Lcom/sun/management/internal/Flag;";
+    memory_usage_array        : i32  | "[Ljava/lang/management/MemoryUsage;";
+    network_interface_array   : i32  | "[Ljava/net/NetworkInterface;";
 }
 
-/// Generates a single `extern "system"` wrapper that adapts a pure impl to JNI.
+/// Whether an entry of the table is of a static method.
+macro_rules! is_static {
+    (static) => {
+        true
+    };
+    (instance) => {
+        false
+    };
+}
+
+/// Generates the [`BuiltinNative`] of a single impl.
 ///
-/// The wrapper's signature is derived entirely from the same type tokens used to
-/// build the JVM descriptor, so the descriptor and the Rust signature can never
-/// drift apart, and the call to `$inner` is type-checked against those tokens.
-/// Reports a failed built-in native to Java. A Java exception that came back uncaught from code
-/// the native called is left pending as it is, for the call site to throw, like an exception the
-/// native raised itself. An allocation of the native's that the heap had no room for is raised
-/// as its `OutOfMemoryError` first. Anything else is the VM's own failure, reported as an
-/// `InternalError`.
-fn set_pending_from_error(error: crate::vm::error::Error) {
-    let error = match error.out_of_memory_message() {
-        Some(message) => crate::vm::gc::out_of_memory_error(message),
-        None => error,
-    };
-    match error.throwable_ref() {
-        Some(throwable_ref) => {
-            if let Err(e) =
-                crate::vm::jni::java_thread::JavaThread::try_set_pending_exception(throwable_ref)
-            {
-                tracing::warn!("Dropping an exception out of a built-in native: {e}");
-            }
-        }
-        None => set_pending_internal_error(&error.to_string()),
-    }
-}
-
+/// The types of its arguments and of its result are derived entirely from the same type tokens
+/// used to build the JVM descriptor, so the descriptor and the Rust signature can never drift
+/// apart, and the call to `$inner` is type-checked against those tokens.
 macro_rules! builtin_wrapper {
-    // Static native: 2nd JNI arg is the `jclass` and is ignored.
     (static $name:ident ( $($pname:ident : $pty:ident),* ) -> $ret:ident => $inner:path) => {
-        #[allow(non_snake_case)]
-        extern "system" fn $name(
-            _env: *mut JNIEnv,
-            _class: jclass,
-            $($pname: jni_ffi_ty!($pty),)*
-        ) -> jni_ffi_ty!($ret) {
-            match $inner($(jni_arg_cast!($pty, $pname)),*) {
-                Ok(__value) => jni_ret_conv!($ret, __value),
-                Err(__error) => {
-                    set_pending_from_error(__error);
-                    jni_ret_default!($ret)
-                }
-            }
-        }
+        builtin_wrapper!(@of $name ( $($pname : $pty),* ) -> $ret => $inner);
     };
-    // Instance native: 2nd JNI arg is the receiver, passed as the first impl arg.
+    // Instance native: the receiver is the first argument of the impl.
     (instance $name:ident ( $($pname:ident : $pty:ident),* ) -> $ret:ident => $inner:path) => {
-        #[allow(non_snake_case)]
-        extern "system" fn $name(
-            _env: *mut JNIEnv,
-            this: jobject,
-            $($pname: jni_ffi_ty!($pty),)*
-        ) -> jni_ffi_ty!($ret) {
-            match $inner(this as i32 $(, jni_arg_cast!($pty, $pname))*) {
-                Ok(__value) => jni_ret_conv!($ret, __value),
-                Err(__error) => {
-                    set_pending_from_error(__error);
-                    jni_ret_default!($ret)
-                }
-            }
+        builtin_wrapper!(@of $name ( this : object $(, $pname : $pty)* ) -> $ret => $inner);
+    };
+    (@of $name:ident ( $($pname:ident : $pty:ident),* ) -> $ret:ident => $inner:path) => {
+        #[allow(non_snake_case, unused_mut, unused_variables)]
+        fn $name(arguments: &[i32]) -> Returned {
+            let mut arguments = Arguments::of(arguments);
+            $(let $pname: rust_ty!($pty) = arguments.next();)*
+            finish::<rust_ty!($ret)>($inner($($pname),*))
         }
     };
 }
 
 /// Declaratively defines the built-in native registry from a single source of
-/// truth. For every entry it generates a type-safe `extern "system"` wrapper and
-/// registers its address under the full method signature (see [`add_to_table`]).
+/// truth. For every entry it generates a type-safe [`BuiltinNative`] and
+/// registers it under the full method signature (see [`add_to_table`]).
 ///
 /// The entries are organized into one or more **braced groups**. A group may
 /// carry outer attributes (e.g. `#[cfg(windows)]`) that apply to *every* entry
@@ -310,7 +187,7 @@ macro_rules! builtin_natives {
             }
         )*
     ) => {
-        static BUILTIN_NATIVE_TABLE: LazyLock<HashMap<String, i64>> = LazyLock::new(|| {
+        static BUILTIN_NATIVE_TABLE: LazyLock<HashMap<String, BuiltinNative>> = LazyLock::new(|| {
             let mut table = HashMap::default();
             $(
                 // Group-level attributes (e.g. `#[cfg(windows)]`) gate the whole block.
@@ -329,8 +206,8 @@ macro_rules! builtin_natives {
                                 &mut table,
                                 $class,
                                 stringify!($method),
-                                &build_descriptor(&[$(jni_desc_frag!($pty)),*], jni_desc_frag!($ret)),
-                                $method as *const c_void as usize as i64,
+                                &build_descriptor(&[$(desc_frag!($pty)),*], desc_frag!($ret)),
+                                $method,
                             );
                         }
                     )*
@@ -339,15 +216,15 @@ macro_rules! builtin_natives {
             table
         });
 
-        /// The declared `(class, method, descriptor)` of every built-in native, used
+        /// The declared `(class, method, descriptor, is static)` of every built-in native, used
         /// by [`validate_builtin_natives`] to check each declaration against the real
         /// JDK method contract. This is the only thing that can catch a self-consistent
         /// but wrong descriptor (e.g. co-editing the tokens and the impl together),
         /// which no Rust compile-time check can detect since the contract lives in
         /// JDK bytecode.
-        static BUILTIN_SPECS: LazyLock<Vec<(&'static str, &'static str, String)>> =
+        static BUILTIN_SPECS: LazyLock<Vec<(&'static str, &'static str, String, bool)>> =
             LazyLock::new(|| {
-                let mut specs: Vec<(&'static str, &'static str, String)> = Vec::new();
+                let mut specs: Vec<(&'static str, &'static str, String, bool)> = Vec::new();
                 $(
                     // Apply the same cfg gating as the native table so that
                     // platform-specific specs (e.g. `WinNTFileSystem` vs
@@ -359,7 +236,8 @@ macro_rules! builtin_natives {
                             specs.push((
                                 $class,
                                 stringify!($method),
-                                build_descriptor(&[$(jni_desc_frag!($pty)),*], jni_desc_frag!($ret)),
+                                build_descriptor(&[$(desc_frag!($pty)),*], desc_frag!($ret)),
+                                is_static!($recv),
                             ));
                         )*
                     }
@@ -370,7 +248,7 @@ macro_rules! builtin_natives {
 }
 
 // Registry of built-in native methods implemented in Rust, keyed by their full
-// method signature and resolving to the function address invoked via libffi.
+// method signature.
 builtin_natives! {
     {
     "java/lang/Class": instance fn getSuperclass() -> class => sn::class::get_superclass;
@@ -597,7 +475,7 @@ builtin_natives! {
     "java/util/zip/Inflater": static fn end(addr: long) -> void => sn::zip::inflater::end;
     "java/util/zip/Inflater": static fn reset(addr: long) -> void => sn::zip::inflater::reset;
 
-    "jdk/internal/jimage/NativeImageBuffer": instance fn getNativeMap(name: string) -> byte_buffer => sn::native_image_buffer::get_native_map;
+    "jdk/internal/jimage/NativeImageBuffer": static fn getNativeMap(name: string) -> byte_buffer => sn::native_image_buffer::get_native_map;
 
     "jdk/internal/loader/BootLoader": static fn setBootLoaderUnnamedModule0(m: module) -> void => sn::bootloader::set_bootloader_unnamed_module0;
 
@@ -1101,14 +979,14 @@ fn build_descriptor(params: &[&str], ret: &str) -> String {
 /// type, so it can't tell apart overloads that differ only in it (e.g. `fstatat0` returning `void`
 /// in JDK 25 but `int` in JDK 26).
 fn add_to_table(
-    table: &mut HashMap<String, i64>,
+    table: &mut HashMap<String, BuiltinNative>,
     class_name: &str,
     method_name: &str,
     descriptor: &str,
-    address: i64,
+    native: BuiltinNative,
 ) {
     let key = format!("{class_name}:{method_name}:{descriptor}");
-    let previous = table.insert(key, address);
+    let previous = table.insert(key, native);
     assert!(
         previous.is_none(),
         "built-in native {class_name}.{method_name}:{descriptor} is registered twice"
@@ -1116,7 +994,7 @@ fn add_to_table(
 }
 
 /// Looks up a built-in native by its `class:method:descriptor` signature.
-pub(super) fn find_builtin_native(method_signature: &str) -> Option<i64> {
+pub(super) fn find_builtin_native(method_signature: &str) -> Option<BuiltinNative> {
     BUILTIN_NATIVE_TABLE.get(method_signature).copied()
 }
 
@@ -1170,8 +1048,8 @@ pub(crate) fn is_intrinsic(class_name: &str, name_signature: &str) -> bool {
 }
 
 /// Verifies that every built-in native declared in [`builtin_natives!`] matches a
-/// real, `native` method of its JDK class, with the exact declared descriptor, and that the
-/// class is the one that declares the method, by which a call finds it.
+/// real, `native` method of its JDK class, with the exact declared descriptor, static or not as
+/// it is declared, and that the class is the one that declares the method, by which a call finds it.
 ///
 /// The `builtin_natives!` macro only guarantees the *descriptor tokens* and the
 /// Rust *impl* signature agree with each other; it cannot know the real Java
@@ -1184,7 +1062,7 @@ pub(crate) fn is_intrinsic(class_name: &str, name_signature: &str) -> bool {
 ///
 /// Natives listed in [`RELEASE_SPECIFIC_NATIVES`] may be absent, or not native, in the running JDK.
 pub(crate) fn validate_builtin_natives() -> Result<()> {
-    for (class_name, method_name, descriptor) in BUILTIN_SPECS.iter() {
+    for (class_name, method_name, descriptor, is_static) in BUILTIN_SPECS.iter() {
         let signature = format!("{method_name}:{descriptor}");
         let release_specific = RELEASE_SPECIFIC_NATIVES.contains(&(*class_name, *method_name));
         let method = match lookup_method(class_name, &signature) {
@@ -1200,6 +1078,15 @@ pub(crate) fn validate_builtin_natives() -> Result<()> {
                     "Built-in native '{class_name}.{signature}' is a method of the JDK class \
                      '{}', and is to be listed under that",
                     method.class_name()
+                )));
+            }
+            // The receiver of an instance method is the first of the arguments, and a static
+            // method has none: a wrong word here would shift them all.
+            Some(method) if method.is_native() && method.is_static() != *is_static => {
+                let kind = if *is_static { "static" } else { "instance" };
+                return Err(Error::new_native(&format!(
+                    "Built-in native '{class_name}.{signature}' is no {kind} method of its JDK \
+                     class, as it is declared to be"
                 )));
             }
             Some(method) if method.is_native() => {}

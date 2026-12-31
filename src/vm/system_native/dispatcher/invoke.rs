@@ -76,26 +76,34 @@ impl<T: Clone, const FEW: usize> Room<T, FEW> {
 
 /// Calls the native method `java_method` with `args`, the receiver first for an instance method.
 ///
+/// A native of the VM's own is a Rust function, which takes `args` as they are
+/// ([`BuiltinNative`]). A function of a library, or one that native code registered, is called
+/// through libffi by the descriptor of the method.
+///
 /// What the calls of a method have in common is kept with the method ([`NativeCall`]): the
 /// function, how it is called, and the class a static method is handed. A call looks at what
 /// `RegisterNatives` bound to the method, which may change between two calls, and goes by what
 /// is kept for the rest.
 ///
+/// [`BuiltinNative`]: crate::vm::system_native::dispatcher::builtin_call::BuiltinNative
 /// [`NativeCall`]: crate::vm::system_native::dispatcher::native_call::NativeCall
 pub(crate) fn invoke(java_method: &JavaMethod, args: &[i32]) -> Result<Returned> {
     let native = java_method.native_call();
     let is_static = java_method.is_static();
     // like HotSpot, a binding of RegisterNatives takes precedence
-    let (symbol_address, is_builtin) = match native.registered() {
-        Some(RegisteredNative::Function(address)) => (address, false),
+    let symbol_address = match native.registered() {
+        Some(RegisteredNative::Function(address)) => address,
         Some(RegisteredNative::Unlinked) => {
             set_pending_unsatisfied_link_error_without_message()?;
             return Ok(Returned::Nothing);
         }
         None => match native.builtin() {
-            Some(address) => (address, true),
+            // A native of the VM's own is VM code, and runs as such. It is written against the
+            // heap, and takes its references as they are there: the frame of the call holds them
+            // for as long as it runs.
+            Some(builtin) => return Ok(builtin(args)),
             None => match library_function(java_method)? {
-                Some(address) => (address, false),
+                Some(address) => address,
                 // no library has a function for the method: the call throws, as it does on
                 // the reference JVM, and the program can catch that
                 None => {
@@ -112,17 +120,9 @@ pub(crate) fn invoke(java_method: &JavaMethod, args: &[i32]) -> Result<Returned>
     let fun_ptr: *mut c_void =
         std::ptr::with_exposed_provenance_mut::<c_void>(symbol_address as usize);
 
-    // A native of the VM's own is written against the heap, and takes its references as they are
-    // there: the frame of the call holds them for as long as it runs. Any other is native code
-    // proper, which gets local references, in a frame that lasts until it returns.
-    let _native_frame = (!is_builtin).then(NativeFrame::enter);
-    let to_reference = |reference: i32| -> *mut c_void {
-        if is_builtin {
-            reference as usize as *mut c_void
-        } else {
-            handles::new_local(reference).cast()
-        }
-    };
+    // Native code gets local references, in a frame that lasts until it returns.
+    let _native_frame = NativeFrame::enter();
+    let to_reference = |reference: i32| -> *mut c_void { handles::new_local(reference).cast() };
 
     let env = get_jni_env();
     let clazz_handle = match is_static {
@@ -164,7 +164,6 @@ pub(crate) fn invoke(java_method: &JavaMethod, args: &[i32]) -> Result<Returned>
         code_ptr,
         ffi_args,
         method_descriptor.return_type(),
-        is_builtin,
     )
 }
 
@@ -232,69 +231,58 @@ fn resolve_library_symbol(
     }
 }
 
-/// Calls the native at `code_ptr` and returns its result as the VM holds it. One that is not
-/// `is_builtin` returns an object as a reference to it, of any kind, which is resolved here,
-/// while the frame the reference may be local to is still there.
+/// Calls the native at `code_ptr` and returns its result as the VM holds it. An object comes
+/// back as a reference to it, of any kind, which is resolved here, while the frame the reference
+/// may be local to is still there.
 fn call_native(
     cif: &Cif,
     code_ptr: CodePtr,
     args: &[Arg],
     ret: &TypeDescriptor,
-    is_builtin: bool,
 ) -> Result<Returned> {
-    // A native of the VM's own is VM code, and runs as such. Any other is none of the VM's
-    // business for as long as it runs: it may block, or take its time, and the thread is safe
-    // meanwhile, with what the call was given on file. It is running again by the time the
-    // result is read.
-    let in_native = !is_builtin;
     unsafe {
         match ret {
-            TypeDescriptor::Array(_, _) | TypeDescriptor::Object(_) if !is_builtin => {
-                let result: jobject = call(cif, code_ptr, args, in_native);
+            TypeDescriptor::Array(_, _) | TypeDescriptor::Object(_) => {
+                let result: jobject = call(cif, code_ptr, args);
                 Ok(Returned::Narrow(handles::resolve(result)))
             }
             TypeDescriptor::Byte
             | TypeDescriptor::Char
             | TypeDescriptor::Integer
             | TypeDescriptor::Short
-            | TypeDescriptor::Boolean
-            | TypeDescriptor::Array(_, _)
-            | TypeDescriptor::Object(_) => {
-                let result: i32 = call(cif, code_ptr, args, in_native); // look like cif correctly truncates result to the corresponding return type, so no need to cast
+            | TypeDescriptor::Boolean => {
+                let result: i32 = call(cif, code_ptr, args); // look like cif correctly truncates result to the corresponding return type, so no need to cast
                 Ok(Returned::Narrow(result))
             }
             TypeDescriptor::Float => {
-                let result: f32 = call(cif, code_ptr, args, in_native);
+                let result: f32 = call(cif, code_ptr, args);
                 Ok(Returned::Narrow(result.to_bits() as i32))
             }
             TypeDescriptor::Long => {
-                let result: i64 = call(cif, code_ptr, args, in_native);
+                let result: i64 = call(cif, code_ptr, args);
                 Ok(Returned::Wide(result))
             }
             TypeDescriptor::Double => {
-                let result: f64 = call(cif, code_ptr, args, in_native);
+                let result: f64 = call(cif, code_ptr, args);
                 Ok(Returned::Wide(result.to_bits() as i64))
             }
             TypeDescriptor::Void => {
-                call::<()>(cif, code_ptr, args, in_native);
+                call::<()>(cif, code_ptr, args);
                 Ok(Returned::Nothing)
             }
         }
     }
 }
 
-/// Calls the function at `code_ptr` with `args`, with the thread safe for as long as the call
-/// takes if `in_native` says that the function is native code that is none of the VM's own.
+/// Calls the function at `code_ptr` with `args`. Native code is none of the VM's business for as
+/// long as it runs: it may block, or take its time, and the thread is safe meanwhile, with what
+/// the call was given on file. It is running again by the time the result is read.
 ///
 /// # Safety
 ///
 /// As for [`Cif::call`]: the function is of the signature `cif` describes, and returns an `R`.
-unsafe fn call<R>(cif: &Cif, code_ptr: CodePtr, args: &[Arg], in_native: bool) -> R {
-    if in_native {
-        safepoint::in_native(|| unsafe { cif.call(code_ptr, args) })
-    } else {
-        unsafe { cif.call(code_ptr, args) }
-    }
+unsafe fn call<R>(cif: &Cif, code_ptr: CodePtr, args: &[Arg]) -> R {
+    safepoint::in_native(|| unsafe { cif.call(code_ptr, args) })
 }
 
 #[cfg(test)]
