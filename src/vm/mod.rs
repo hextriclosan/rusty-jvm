@@ -107,6 +107,11 @@ fn run_main(arguments: &Arguments) -> Result<()> {
     let main_thread = JavaThread::current_thread()
         .ok_or_else(|| Error::new_execution("the main thread has no java.lang.Thread"))?;
 
+    if let Err(e) = management::runtime::start_the_agent(arguments) {
+        dispatch_if_uncaught(&e);
+        return Err(e);
+    }
+
     let launch_mode = if *arguments.jar_mode() {
         LmJar
     } else {

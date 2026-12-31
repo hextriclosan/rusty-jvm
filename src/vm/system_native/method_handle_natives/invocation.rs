@@ -41,6 +41,10 @@ const CALL_SITE: &str = "java/lang/invoke/CallSite";
 const MUTABLE_CALL_SITE: &str = "java/lang/invoke/MutableCallSite";
 
 /// What a call through a method handle reads of the handle each time: found once, each of them.
+static INSTANCE_CLASS: KnownField = KnownField::new(
+    "java/lang/invoke/DirectMethodHandle$Constructor",
+    "instanceClass",
+);
 static MEMBER: KnownField = KnownField::new(DIRECT_METHOD_HANDLE, "member");
 static TYPE: KnownField = KnownField::new(METHOD_HANDLE, "type");
 static FORM: KnownField = KnownField::new(METHOD_HANDLE, "form");
@@ -219,6 +223,17 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
     if on_an_object && method_args.first() == Some(&0) {
         return no_receiver(reference_kind, member_name_ref);
     }
+    // Deserialization makes an object of a class by a constructor of a superclass of it: the handle
+    // has the class, and its member the constructor.
+    let of_the_object = match reference_kind {
+        REF_newInvokeSpecial => {
+            let class = klass(INSTANCE_CLASS.reference(handle_ref)?)?;
+            StaticInit::initialize_java_class(&class)?;
+            Some(class)
+        }
+        _ => None,
+    };
+    let of_the_object = of_the_object.as_deref();
     if matches!(
         reference_kind,
         REF_invokeVirtual
@@ -234,7 +249,13 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
                 if matches!(reference_kind, REF_invokeStatic | REF_newInvokeSpecial) {
                     StaticInit::initialize_java_class(class)?;
                 }
-                return invoke_resolved_method(reference_kind, class, method, None, method_args);
+                return invoke_resolved_method(
+                    reference_kind,
+                    of_the_object,
+                    method,
+                    None,
+                    method_args,
+                );
             }
         }
     }
@@ -250,7 +271,7 @@ fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resu
 
     match reference_kind {
         REF_invokeVirtual | REF_invokeInterface | REF_invokeStatic | REF_invokeSpecial
-        | REF_newInvokeSpecial => invoke_exact_method(&member_name, method_args),
+        | REF_newInvokeSpecial => invoke_exact_method(&member_name, of_the_object, method_args),
         REF_getField => invoke_exact_get_field(&member_name, method_args),
         REF_putField => invoke_exact_put_field(&member_name, method_args),
         REF_getStatic => invoke_exact_get_static_field(&member_name, method_args),
@@ -405,8 +426,12 @@ fn mutable_call_site_invocation(mutable_call_site_ref: i32, method_args: &[i32])
 
 /// Calls the method of `member_name`, read as a whole, with its names: what a virtual call
 /// looks for is the name and the type the member has.
-fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<()> {
-    let (resolved_class, resolved_method_to_invoke) = extract_resolved(member_name)?;
+fn invoke_exact_method(
+    member_name: &MemberName,
+    of_the_object: Option<&JavaClass>,
+    method_args: &[i32],
+) -> Result<()> {
+    let (_, resolved_method_to_invoke) = extract_resolved(member_name)?;
 
     let reference_kind = member_name.reference_kind();
     let named = if matches!(reference_kind, REF_invokeVirtual | REF_invokeInterface) {
@@ -421,21 +446,21 @@ fn invoke_exact_method(member_name: &MemberName, method_args: &[i32]) -> Result<
     };
     invoke_resolved_method(
         reference_kind,
-        &resolved_class,
+        of_the_object,
         &resolved_method_to_invoke,
         named.as_deref(),
         method_args,
     )
 }
 
-/// Calls `resolved`, the method a member of the kind `reference_kind` was resolved to in
-/// `resolved_class`, with `method_args`: the method itself, or for a call of a virtual method
+/// Calls `resolved`, the method a member of the kind `reference_kind` was resolved to, with
+/// `method_args`, on a new object of the class `of_the_object` if it is a constructor: the method itself, or for a call of a virtual method
 /// or of a method of an interface what the class of the receiver has for it. Such a call
 /// looks for `named`, the name and the type the member has, or else for what the method is
 /// declared as.
 fn invoke_resolved_method(
     reference_kind: ReferenceKind,
-    resolved_class: &JavaClass,
+    of_the_object: Option<&JavaClass>,
     resolved: &Arc<JavaMethod>,
     named: Option<&str>,
     method_args: &[i32],
@@ -462,7 +487,9 @@ fn invoke_resolved_method(
         }
         REF_invokeSpecial | REF_invokeStatic => (resolved, method_args),
         REF_newInvokeSpecial => {
-            with_the_instance = mimic_new(resolved_class.this_class_name(), method_args)?;
+            let class = of_the_object
+                .ok_or_else(|| Error::new_execution("a constructor is called for no class"))?;
+            with_the_instance = mimic_new(class.this_class_name(), method_args)?;
             (resolved, &with_the_instance)
         }
         REF_getField | REF_putField | REF_getStatic | REF_putStatic => {

@@ -14,7 +14,7 @@
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::SYSTEM_CLASSLOADER_REF;
+use crate::vm::{PLATFORM_CLASSLOADER_REF, SYSTEM_CLASSLOADER_REF};
 use std::cell::RefCell;
 
 static LOADER_OF_A_CLASS: KnownField = KnownField::new("java/lang/Class", "classLoader");
@@ -80,6 +80,17 @@ pub(crate) fn asking_loader() -> i32 {
     });
     let of_the_frames = of_the_frames.ok().flatten();
     of_the_frames.unwrap_or_else(|| SYSTEM_CLASSLOADER_REF.get().copied().unwrap_or(0))
+}
+
+/// The class loader of the newest frame of a method that is not of the JDK, null if there is none:
+/// neither the bootstrap loader nor the platform one counts.
+pub(crate) fn latest_loader_of_the_program() -> i32 {
+    let platform = PLATFORM_CLASSLOADER_REF.get().copied().unwrap_or(0);
+    let latest = JavaThread::with_frames(|frames| {
+        let mut loaders = frames.map(|frame| loader_of(frame.method().class_name()));
+        loaders.find(|loader_ref| *loader_ref != 0 && *loader_ref != platform)
+    });
+    latest.ok().flatten().unwrap_or(0)
 }
 
 #[cfg(test)]

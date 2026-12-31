@@ -47,6 +47,7 @@ pub(crate) mod reflect_array;
 pub(crate) mod reflecton;
 pub(crate) mod runtime;
 mod scoped_memory_access;
+mod serialization;
 pub(crate) mod shutdown;
 mod signal;
 pub(crate) mod stack_trace_element;

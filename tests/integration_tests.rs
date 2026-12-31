@@ -8338,3 +8338,25 @@ fn should_load_a_program_with_a_class_loader_of_its_own() {
         ExecutionResult::Success,
     );
 }
+
+#[test]
+fn should_write_objects_to_bytes_and_read_them_again() {
+    // Java serialization: classes with a constructor of a superclass that is not serializable,
+    // with methods of their own for it, records, enums, arrays, collections and classes
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.io.serialization.SerializationExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn should_answer_a_tool_that_asks_the_beans_by_remote_calls() {
+    // JMX over RMI, as JConsole asks a VM: the server and the client are in the one program
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.RemoteManagementExample",
+        ExecutionResult::Success,
+    );
+}

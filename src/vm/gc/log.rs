@@ -27,6 +27,11 @@ pub(super) fn init(jvm_options: &[String]) {
     ENABLED.store(asked_for(jvm_options), Ordering::Relaxed);
 }
 
+/// For how long the VM runs, as far as the collector can tell.
+pub(crate) fn since_the_start() -> Duration {
+    STARTED.get().map(Instant::elapsed).unwrap_or_default()
+}
+
 /// Whether the collections are logged.
 pub(crate) fn is_logged() -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -52,7 +57,7 @@ pub(super) fn collection(number: u64, cause: Cause, collection: &Collection, pau
     if !is_logged() {
         return;
     }
-    let uptime = STARTED.get().map(Instant::elapsed).unwrap_or_default();
+    let uptime = since_the_start();
     // a standard output that is gone is no reason to end the program
     let _ = writeln!(
         std::io::stdout(),

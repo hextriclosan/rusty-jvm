@@ -178,6 +178,7 @@ jni_types! {
     first_file                : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$FirstFile;";
     volume_info               : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$VolumeInformation;";
     disk_free_space           : ref   | i32  | jobject      | "Lsun/nio/fs/WindowsNativeDispatcher$DiskFreeSpace;";
+    properties                : ref   | i32  | jobject      | "Ljava/util/Properties;";
     memory_usage              : ref   | i32  | jobject      | "Ljava/lang/management/MemoryUsage;";
     garbage_collector         : ref   | i32  | jobject      | "Ljava/lang/management/GarbageCollectorMXBean;";
     garbage_collector_ext     : ref   | i32  | jobject      | "Lcom/sun/management/GarbageCollectorMXBean;";
@@ -431,6 +432,11 @@ builtin_natives! {
     "java/lang/ProcessHandleImpl": static fn initNative() -> void => sn::process_handle::init;
     "java/lang/ProcessHandleImpl": static fn getCurrentPid0() -> long => sn::process_handle::get_current_pid0;
     "java/lang/ProcessHandleImpl": static fn isAlive0(id: long) -> long => sn::process_handle::is_alive0;
+    "jdk/internal/vm/VMSupport": static fn initAgentProperties(properties: properties) -> properties => sn::management::runtime::init_agent_properties;
+    "java/io/ObjectStreamClass": static fn initNative() -> void => sn::serialization::init_native;
+    "java/io/ObjectStreamClass": static fn hasStaticInitializer(of: class) -> boolean => sn::serialization::has_static_initializer;
+    "jdk/internal/misc/VM": static fn latestUserDefinedLoader0() -> class_loader => sn::serialization::latest_user_defined_loader0;
+    "sun/rmi/transport/GC": static fn maxObjectInspectionAge() -> long => sn::serialization::max_object_inspection_age;
     "java/lang/Runtime": instance fn gc() -> void => sn::runtime::gc;
     "java/lang/Runtime": instance fn maxMemory() -> long => sn::runtime::max_memory;
     "java/lang/Runtime": instance fn availableProcessors() -> int => sn::runtime::available_processors;
@@ -732,6 +738,7 @@ builtin_natives! {
     "java/io/UnixFileSystem": instance fn getSpace0(file: file, space_type: int) -> long => sn::file_system::unix::get_space0;
 
     "java/lang/ProcessEnvironment": static fn environ() -> byte_array_array => sn::process_environment::environ;
+    "jdk/internal/agent/FileSystemImpl": static fn isAccessUserOnly0(path: string) -> boolean => sn::management::runtime::is_access_user_only0;
     "java/lang/ProcessImpl": static fn init() -> void => sn::process_environment::init_process_impl;
     "java/lang/ProcessImpl": instance fn forkAndExec(mode: int, helper: byte_array, program: byte_array, arguments: byte_array, argument_count: int, environment: byte_array, variable_count: int, directory: byte_array, files: int_array, errors_to_output: boolean) -> int => sn::process_impl::fork_and_exec;
     "java/lang/ProcessHandleImpl": static fn waitForProcessExit0(id: long, reap: boolean) -> int => sn::process_handle::unix::wait_for_process_exit0;
