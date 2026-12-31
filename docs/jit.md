@@ -314,7 +314,7 @@ nothing that tells how to unwind it.
 
 | Kind | Instructions | What the compiler emits |
 |---|---|---|
-| **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded | machine instructions, and nothing else |
+| **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded; the methods of the JDK that the compiler knows (§4.4) | machine instructions, and nothing else |
 | **by a small function of the VM** | `new`, the frame of a call, a cast | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
 | **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, `aastore`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
 | **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
@@ -451,6 +451,11 @@ With a collection at every poll, every call goes by the VM, which counts it.
 - **The machine stack.** The check for room that `Engine::execute` makes is made at a call
   of compiled code too. A call with no room leaves: the loop then runs the callee with no
   machine frame, up to the limit of the Java stack.
+- **A method of the JDK that the compiler knows.** Some static methods are what the processor
+  does by itself (`translate/known.rs`). `Double.doubleToRawLongBits` and the three beside it
+  are no code at all, as a slot has a number by its bits. `sqrt`, `floor`, `ceil` and `rint`
+  of `Math` and of `StrictMath` are one instruction each, whose result IEEE 754 tells to the
+  last bit. No call is made and no frame.
 - **A small method inside its caller.** A call makes a frame and takes it away, which is
   some 150 machine instructions. Where the method of a
   call is small and has no place where the VM can look at its frame (§2), the code of the
@@ -637,7 +642,7 @@ Green is the rest of the VM, red is the folder, yellow is the code generator (§
 | `mod.rs` | the door: the only functions the rest of the VM calls. Count a call, count a loop round, is there code to enter, enter it. | no |
 | `policy.rs` | the counters, the threshold and the options: when a method is compiled, and when again | no |
 | `blocks.rs` | the bytecode of a method as blocks, its ways in, the depth of its operand stack at every instruction | no |
-| `translate/` | a block to Cranelift's intermediate code. One file for each processor of the interpreter: `constants.rs`, `loads.rs`, `stores.rs`, `stack.rs`, `math.rs`, `conversions.rs`, `comparisons.rs`, `control.rs`, `references.rs`, `extended.rs`. | yes |
+| `translate/` | a block to Cranelift's intermediate code. One file for each processor of the interpreter: `constants.rs`, `loads.rs`, `stores.rs`, `stack.rs`, `math.rs`, `conversions.rs`, `comparisons.rs`, `control.rs`, `references.rs`, `extended.rs`. `known.rs` has the methods of the JDK that the compiler knows (§4.4). | yes |
 | `code.rs` | the Cranelift module and the memory of the code | yes |
 | `runtime.rs` | the functions of the VM that compiled code calls: one instruction by its handler, a poll, a field, an element, `new`, the frame of a call. The code of a method as the method keeps it, and the loop of a run that enters it. | no |
 | `frame.rs` | what compiled code knows of a frame: the layout of a slot | no |

@@ -39,7 +39,7 @@
 //! object of a class with a finalizer. No object has one until a class that declares a
 //! finalizer is loaded, which a flag tells: the code leaves at the call if the flag is set.
 
-use super::{frames, in_machine_code, Call, Code, Flow, Inside};
+use super::{frames, in_machine_code, known, Call, Code, Flow, Inside};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
@@ -372,7 +372,8 @@ struct Fit {
 ///
 /// The method has no handler and no local but its arguments. Its instructions are few, in
 /// one run that ends in a return. Each of them is a read ([`reads`]), or a call of a method
-/// that fits itself, by `invokestatic` or by `invokespecial`, but for one that writes: an
+/// that fits itself, by `invokestatic` or by `invokespecial`, or of one that the compiler
+/// knows (`known.rs`), but for one that writes: an
 /// instruction that does ([`writes`]), or a call of a method that does. It is the last
 /// before the return.
 fn fits_inside(method: &'static FrameMethod, chunks: usize, deep: usize) -> Option<Fit> {
@@ -402,6 +403,10 @@ fn fits_inside(method: &'static FrameMethod, chunks: usize, deep: usize) -> Opti
         match op {
             INVOKESTATIC | INVOKESPECIAL => {
                 let index = u16::from_be_bytes([*bytecode.get(pc + 1)?, *bytecode.get(pc + 2)?]);
+                if op == INVOKESTATIC && known::known(method.refs(), index).is_some() {
+                    pc = next;
+                    continue;
+                }
                 let (called, chunks) = called_inside(method.refs(), index, op == INVOKESPECIAL)?;
                 let of_the_called = fits_inside(called, chunks, deep + 1)?;
                 fit.bytes += of_the_called.bytes;
@@ -539,7 +544,11 @@ fn write(
         match op {
             INVOKESTATIC | INVOKESPECIAL => {
                 let index = u16::from_be_bytes([*operands.first()?, *operands.get(1)?]);
-                write_a_call(code, op == INVOKESPECIAL, index, (stack_at, depth), deep)?;
+                let special = op == INVOKESPECIAL;
+                match known::known(code.refs, index).filter(|_| !special) {
+                    Some(known) => known::translate(code, known, depth),
+                    None => write_a_call(code, special, index, (stack_at, depth), deep)?,
+                }
             }
             _ => {
                 if in_machine_code(code, op, operands, pc, depth, None) != Some(Flow::On) {

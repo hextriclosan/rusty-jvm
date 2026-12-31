@@ -25,10 +25,12 @@
 //!   function has the handler make the call: the handler throws, or finds the method and
 //!   keeps it.
 //!
+//! - **A static method of the JDK that the compiler knows** is no call (`known.rs`).
+//!
 //! A call by a constant that no instruction has read when the method is compiled goes by the
 //! handler.
 
-use super::{frames, inside, Call, Code};
+use super::{frames, inside, known, Call, Code};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
 
@@ -51,6 +53,12 @@ pub(super) fn translate(
         _ => return false,
     };
     let index = u16::from_be_bytes([operands[0], operands[1]]);
+    if call == Call::Static {
+        if let Some(known) = known::known(code.refs, index) {
+            known::translate(code, known, depth);
+            return true;
+        }
+    }
     let called = code.refs.and_then(|refs| match call {
         Call::Static => method_of_a_call(refs, index, false),
         Call::Special => method_of_a_call(refs, index, true),
