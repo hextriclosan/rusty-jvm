@@ -22,8 +22,7 @@ pub(crate) fn invoke_polymorphic(
         ("java/lang/invoke/MethodHandle", "invoke") => method_handle_invoke_wrp(call_site, args),
         // Every polymorphic method of `VarHandle` is one of its access modes.
         ("java/lang/invoke/VarHandle", access_mode) => {
-            let types_of_the_call = call_site.map(MethodRef::types_of_the_call).transpose()?;
-            var_handle_access(access_mode, types_of_the_call, args)
+            var_handle_access(access_mode, call_site, args)
         }
         _ => Err(Error::new_native(&format!(
             "Unknown polymorphic-signature native method: {class_name}:{method_name}"

@@ -1042,8 +1042,10 @@ flowchart TD
     C --> H["the handle"]
     H --> F["its form, and in the table of the form<br/>the member of the access mode"]
     F --> M["the static method of the JDK that does<br/>this access for this kind of variable"]
-    T --> A["each argument as the method takes it"]
-    M --> A
+    T --> Q{"the types of the handle<br/>for this access?"}
+    M --> Q
+    Q -- yes --> D["a frame of the method above that of the caller:<br/>it returns the result to the caller"]
+    Q -- no --> A["each argument as the method takes it"]
     A --> R["a run of the method"]
     R --> B["the result as the call takes it"]
 ```
@@ -1051,9 +1053,15 @@ flowchart TD
 | What an access needs | Where it comes from |
 |---|---|
 | the types of the call | the constant of the call: its descriptor is read into types the first time, and kept with the constant (`MethodRef::types_of_the_call`) |
+| the types of the handle for the access | the table of the handle (`methodTypeTable`), by the type of access; the JDK makes them the first time (`VarHandle.accessModeType`) |
 | the method that does the access | the form of the handle (`vform`) has a table of members, by the number of the access mode; the JDK resolves a member the first time (`VarForm.getMemberName`) |
 | the handle of a static field | the direct handle that a `LazyInitializingVarHandle` wraps: getting it initializes the class of the field |
 | the conversions | those of `MethodHandle.asType`: a narrower number goes for a wider one, a primitive value is boxed and a box is opened (§5.5, "Boxes"), a reference is cast |
+
+Most calls are written with the types of the handle. The JDK has one `MethodType` object for a
+type, so a look at two references tells it (`type_of_the_call`, `type_of_an_access`). Such a call
+has nothing to convert: the method gets a frame above that of the caller, as the target of a
+method handle does, and the loop of the interpreter goes on in it.
 
 The fields of the handle and of its form are read by where they are (`KnownField`), and the
 types of the call are read once for each place in the code. A call that cannot be converted,
