@@ -422,7 +422,7 @@ fn should_enter_a_method_at_the_head_of_its_loop() {
     let mut one = StackFrames::new(vec![frame]);
     interpreted(&mut one, 2 + 3 * 8).unwrap();
     assert_eq!(one.last().unwrap().pc(), 2);
-    let mut other = StackFrames::new(vec![one.last().unwrap().clone()]);
+    let mut other = StackFrames::new(vec![one.last().unwrap().copy_for_a_test()]);
     assert_eq!(state(&other), state(&one));
 
     // from there on, one by the interpreter and the other by the code
