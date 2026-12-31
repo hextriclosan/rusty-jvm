@@ -8360,3 +8360,14 @@ fn should_answer_a_tool_that_asks_the_beans_by_remote_calls() {
         ExecutionResult::Success,
     );
 }
+
+#[test]
+fn should_give_an_object_an_identity_hash_code_above_zero() {
+    // The hash code of `Object.hashCode` and `System.identityHashCode`: zero for null, above zero
+    // for every object, and spread over a table that takes its remainder
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.lang.identityhashcode.IdentityHashCodeExample",
+        ExecutionResult::Success,
+    );
+}
