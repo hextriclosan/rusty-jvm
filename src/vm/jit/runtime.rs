@@ -22,6 +22,7 @@ use crate::vm::method_area::constant_refs::Loaded;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::java_method::JavaMethod;
+use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef};
 use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::frame_stack::HEIGHT_OF_A_FRAME;
@@ -568,6 +569,17 @@ pub(super) fn method_of_the_class(
 /// is zero until one is, there for as long as the VM runs.
 pub(super) fn finalizer_declared_flag() -> *const u8 {
     crate::vm::gc::finalization::declared_flag()
+}
+
+/// How many words the object has at the least that `method` is called on, which is in its first
+/// local: those of an instance of the class of the method. `None` for a method that is called on
+/// none, or where that is not known. The methods of `Object` are called on arrays too.
+pub(super) fn words_of_this(method: &FrameMethod) -> Option<usize> {
+    if !method.is_on_an_object() || method.class_name() == "java/lang/Object" {
+        return None;
+    }
+    let class = CLASSES.get(method.class_name()).ok()?;
+    Some(class.layout().ok()?.words())
 }
 
 /// Whether `method` is the constructor of `Object`, at whose return the interpreter notes an

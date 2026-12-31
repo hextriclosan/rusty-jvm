@@ -143,7 +143,8 @@ slots is one value of 64 bits there. The code writes the slots to the frame, eac
 tag, at the four places, and where the block ends: a block is entered from more places than
 one, so it starts with the operand stack in the frame. A check that fails leaves by a piece
 of code of its own, beside the way that goes on, and only that piece writes. A local is
-still read from the frame and written to it by each instruction that names it (§10, 4.2).
+written to the frame by each instruction that writes it, and stays in its register until the
+block ends: only the first read of it in a block reads the frame (`translate/registers.rs`).
 
 What the rule buys:
 
@@ -611,6 +612,21 @@ Generated code can read only memory whose layout is fixed:
 | an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words and the id of its class. An array has its length before its elements. |
 | the table of the heap | a plain array of pointers to chunks, and a chunk a plain array of pointers to objects ([object_layout.md](object_layout.md) §1). The code gets where the chunks are when it is made. |
 | a static field | a word at a fixed place, read and written there once its class is initialized |
+
+**An object is found once.** From a reference to a field are three loads, one after the other:
+the chunk, the slot, the object. The code has to ask on the way whether there is an object, and
+whether it is an instance that has the field. It keeps what it found by the reference
+(`translate/registers.rs`): where the object is, what describes it, and how many words it has at
+the least. That stays right for as long as the code has the reference, as an object never moves
+and lives while a frame refers to it. The next field of the object is one load.
+
+| What the code knows | From | How long |
+|---|---|---|
+| where the object is, and its words | the first read or write of a field, a call on it, its `new` | until the block ends |
+| the same of `this` | the entry of the code, for a method that never writes its first local. It is not null, and has the words of the class of the method, so nothing is asked. | in all of the method |
+| the same of the object of a method inside | the call, which asked for its class | in all of the method inside |
+
+Where two ways meet, the code goes on with what it knew before they parted.
 
 The rules for all generated code:
 
@@ -1278,7 +1294,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 1,080 million at the end of the table. A tick has to take less than 50 ms for a server to
+counted too: 898 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1286,7 +1302,9 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | methods with branches, casts and calls inside their callers (§4.4) | 137 → 93 ms | merged ([#1254](https://github.com/hextriclosan/rusty-jvm/pull/1254)) |
 | constructors inside, also with finalizers in the program | 93 → 81 ms | merged ([#1255](https://github.com/hextriclosan/rusty-jvm/pull/1255)) |
 | calls on objects of many classes by the code | 81 → 71 ms | merged ([#1256](https://github.com/hextriclosan/rusty-jvm/pull/1256)) |
-| compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | in work |
+| compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | merged ([#1258](https://github.com/hextriclosan/rusty-jvm/pull/1258)) |
+| an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | in work |
+| one load from a reference to its object | | next |
 | calls that cost less, and more methods inside: those that make objects or call others | | next |
 | natives that many calls go to, as `Object.getClass`, in machine code | | next |
 | the pauses of the collector: a third of a second each, up to a tenth of the time | | next |

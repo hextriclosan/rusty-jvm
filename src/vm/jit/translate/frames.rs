@@ -17,8 +17,8 @@ use super::{frame, Call, Code, Held};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::thread_stack::frame_bytes;
 use crate::vm::jit::runtime::{
-    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, ToldBy, LEFT,
-    RETURNED, WAY_TO_THE_FRAMES as WAY,
+    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, words_of_this,
+    ToldBy, LEFT, RETURNED, WAY_TO_THE_FRAMES as WAY,
 };
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
@@ -47,6 +47,9 @@ pub(in crate::vm::jit) struct OfTheMethod {
     /// Whether its frames are left to the VM: a test stops the code at a return, and the
     /// constructor of `Object` notes an object with a finalizer.
     pub(in crate::vm::jit) by_the_vm: bool,
+    /// How many words the object has at the least that the method is called on
+    /// (`runtime::words_of_this`).
+    pub(in crate::vm::jit) words_of_this: Option<usize>,
 }
 
 impl OfTheMethod {
@@ -54,6 +57,7 @@ impl OfTheMethod {
         Self {
             stack_bytes: frame_bytes(method.locals(), method.operand_stack_slots()),
             by_the_vm: method.is_the_object_constructor(),
+            words_of_this: words_of_this(method),
         }
     }
 
@@ -62,6 +66,7 @@ impl OfTheMethod {
     pub(in crate::vm::jit) const BY_THE_VM: OfTheMethod = OfTheMethod {
         stack_bytes: 0,
         by_the_vm: true,
+        words_of_this: None,
     };
 }
 
@@ -187,6 +192,7 @@ pub(super) fn call(
     };
     let asks_for_null = special && !is_a_constructor();
     code.write_back(depth);
+    let before = code.known.clone();
     let by_the_vm = code.builder.create_block();
     let on = code.builder.create_block();
     call_of(
@@ -201,9 +207,11 @@ pub(super) fn call(
 
     // something was in the way
     code.builder.switch_to_block(by_the_vm);
+    code.known.clone_from(&before);
     code.call(call, called, pc, depth);
     code.builder.ins().jump(on, &[]);
     code.builder.switch_to_block(on);
+    code.goes_on_after_a_call(before);
     true
 }
 
@@ -240,22 +248,28 @@ pub(super) fn call_on_an_object(
     let on = code.builder.create_block();
 
     let reference = code.value_of(code.of_the_stack(depth - chunks));
-    let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, reference, 0);
-    let is_an_object = code.builder.create_block();
-    code.builder
-        .ins()
-        .brif(is_null, by_the_vm, &[], is_an_object, &[]);
-    code.builder.switch_to_block(is_an_object);
+    let before = code.known.clone();
     // the operand stack is in the frame, as it was before the call: the code can leave
     code.has_put = false;
+    let is_known = code.known.words(reference).is_some();
+    if !is_known {
+        let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, reference, 0);
+        let is_an_object = code.builder.create_block();
+        code.builder
+            .ins()
+            .brif(is_null, by_the_vm, &[], is_an_object, &[]);
+        code.builder.switch_to_block(is_an_object);
+    }
     let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
-    let instance = code.to_an_object.kind_of_an_instance;
-    let is_no_instance = code.is_not_of_the_kind(described_by, instance);
-    let asks_its_class = code.builder.create_block();
-    code.builder
-        .ins()
-        .brif(is_no_instance, by_the_vm, &[], asks_its_class, &[]);
-    code.builder.switch_to_block(asks_its_class);
+    if !is_known {
+        let instance = code.to_an_object.kind_of_an_instance;
+        let is_no_instance = code.is_not_of_the_kind(described_by, instance);
+        let asks_its_class = code.builder.create_block();
+        code.builder
+            .ins()
+            .brif(is_no_instance, by_the_vm, &[], asks_its_class, &[]);
+        code.builder.switch_to_block(asks_its_class);
+    }
     let told = code.told_of_the_method(described_by, met.told_by);
     for (its, method) in methods {
         let is_it = code
@@ -280,9 +294,11 @@ pub(super) fn call_on_an_object(
     code.builder.ins().jump(by_the_vm, &[]);
 
     code.builder.switch_to_block(by_the_vm);
+    code.known.clone_from(&before);
     code.call(call, called, pc, depth);
     code.builder.ins().jump(on, &[]);
     code.builder.switch_to_block(on);
+    code.goes_on_after_a_call(before);
     true
 }
 

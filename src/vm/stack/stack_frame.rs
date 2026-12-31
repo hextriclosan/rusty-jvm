@@ -47,6 +47,8 @@ pub(crate) struct FrameMethod {
     /// Whether the method is the constructor of `java.lang.Object`. See
     /// [`StackFrame::constructed_object`].
     object_constructor: bool,
+    /// Whether the method is called on an object, which is in its first local.
+    on_an_object: bool,
     /// The fields the instructions of the method's class were found to mean, and the methods
     /// they were found to call. `None` for a method that has no instructions, or whose class is
     /// not to be had.
@@ -90,6 +92,7 @@ impl FrameMethod {
             exception_table,
             reference_locals: None,
             object_constructor: false,
+            on_an_object: false,
             refs: None,
             seen_by_a_caller_walk: OnceCell::new(),
             native: false,
@@ -132,6 +135,17 @@ impl FrameMethod {
     pub(crate) fn of_the_object_constructor(mut self) -> Self {
         self.object_constructor = true;
         self
+    }
+
+    /// The same, called on an object if `on_an_object` is set.
+    pub(crate) fn called_on_an_object(mut self, on_an_object: bool) -> Self {
+        self.on_an_object = on_an_object;
+        self
+    }
+
+    /// Whether the method is called on an object, which is in its first local when it starts.
+    pub(crate) fn is_on_an_object(&self) -> bool {
+        self.on_an_object
     }
 
     /// Whether the method is the constructor of `java.lang.Object`, whose return notes an

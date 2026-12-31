@@ -2051,6 +2051,33 @@ fn should_compile_a_method_again_for_the_classes_that_its_calls_met_later() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_find_an_object_once_and_read_its_fields_as_they_are_now() {
+    // The code finds an object once, and keeps where it is for the next field, and it keeps a
+    // local that it has read in a register. The fixture reads fields of `this` over a loop with
+    // a call that writes them, a local that is another object before the second read, a method
+    // inside that writes its argument on one way, slots that have a half of a `long`, an `int`
+    // and a reference one after the other, a method of `Object` that is called on an array, and
+    // objects that a local alone holds while others are made and collected. A null in the
+    // middle of a chain throws. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.ObjectsFoundOnceExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "walked: 1816368992",
+            "slots: -1663460624557276126",
+            "same: 20000",
+            "sum: 3742792497788451288 89703 4013371408179832534",
+            "kept: 40995030001",
+            "thrown: thrown thrown no: 119",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

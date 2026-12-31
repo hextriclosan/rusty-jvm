@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* With `-Xjit`, compiled code finds an object once for all the fields of it that it reads and writes. A tick of a Minecraft server with 300 mobs takes 60 ms, where it took 70 ms
 * With `-Xjit`, a method is compiled again when its calls have met objects of other classes for long. Its first code asked the VM to make those calls for good. Such a call takes 74 machine instructions, where it took 1,041
 * A thread that was joined is not among the live threads that `ThreadMXBean` tells of. It could be for a moment
 * With `-Xjit`, compiled code makes a call on objects of many classes by itself, as `Enum.ordinal`: it takes 145 machine instructions for 493

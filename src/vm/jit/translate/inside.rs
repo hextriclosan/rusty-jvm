@@ -49,13 +49,14 @@
 //! finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
 //! object, and gives up for one with a finalizer.
 
-use super::plan::{plan_a_call, plan_on_an_object, Asks, Fact, Plan, Returns, Within};
+use super::plan::{plan_a_call, plan_on_an_object, stores_to, Asks, Fact, Plan, Returns, Within};
+use super::registers::Known;
 use super::{
     frames, goes_on_to_the_next, in_machine_code, known, Call, Code, Flow, Held, TheBlocks,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::{finalizer_declared_flag, notes_a_finalizer};
+use crate::vm::jit::runtime::{finalizer_declared_flag, notes_a_finalizer, words_of_this};
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -139,6 +140,7 @@ pub(super) fn translate(
 
     // what the code has of the operand stack before the call, the arguments among it
     let before = code.held.clone();
+    let known_before = code.known.clone();
     let calls_a_function = code.calls_a_function;
     let gives_up = code.builder.create_block();
     code.inside = Some(Inside {
@@ -163,6 +165,7 @@ pub(super) fn translate(
     // operand stack of the frame
     code.builder.switch_to_block(gives_up);
     code.held = before.clone();
+    code.known.clone_from(&known_before);
     if on_an_object {
         if !frames::call_on_an_object(code, call, called, pc, depth) {
             code.call(call, called, pc, depth);
@@ -178,6 +181,8 @@ pub(super) fn translate(
     code.builder.switch_to_block(after);
     code.held = before;
     code.held.truncate(arguments_at);
+    code.known = known_before;
+    code.known.forget_from(top);
     put(code, returns, top, returned);
     true
 }
@@ -234,22 +239,22 @@ fn write_a_call(
     let held_below = code.slots.above_the_bottom(code.of_the_stack(arguments_at));
     let held_below = held_below.expect("the arguments are on the operand stack");
 
+    let mut known = code.known.clone();
     match within.asks {
         Asks::Nothing => write(code, &within.plans[0].1, arguments_at, done),
         Asks::ForNull => {
             let object = code.value_of(code.of_the_stack(arguments_at));
             let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
             code.leave_if(is_null, pc, depth);
+            known.clone_from(&code.known);
             write(code, &within.plans[0].1, arguments_at, done);
         }
         Asks::ForTheMethod(told_by) => {
             let before = code.held.clone();
             let reference = code.value_of(code.of_the_stack(arguments_at));
-            let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
-            let instance = code.to_an_object.kind_of_an_instance;
-            let is_no_instance = code.is_not_of_the_kind(described_by, instance);
-            code.leave_if(is_no_instance, pc, depth);
+            let described_by = code.instance_of(reference, pc, depth);
             let told = code.told_of_the_method(described_by, told_by);
+            known.clone_from(&code.known);
             for (its, plan) in &within.plans {
                 let has_inside = code.builder.create_block();
                 let is_of_another = code.builder.create_block();
@@ -262,6 +267,7 @@ fn write_a_call(
                     .brif(is_it, has_inside, &[], is_of_another, &[]);
                 code.builder.switch_to_block(has_inside);
                 code.held.clone_from(&before);
+                code.known.clone_from(&known);
                 write(code, plan, arguments_at, done);
                 code.builder.switch_to_block(is_of_another);
             }
@@ -272,6 +278,7 @@ fn write_a_call(
 
     code.builder.switch_to_block(done);
     code.held.truncate(held_below);
+    code.known = known;
     let top = code.of_the_stack(arguments_at);
     put(code, returns, top, returned);
 }
@@ -309,9 +316,26 @@ fn write(code: &mut Code<'_, '_>, plan: &Plan, arguments_at: usize, done: Block)
     let bytecode_before = std::mem::replace(&mut code.bytecode, bytecode);
     let at_the_start = std::mem::take(&mut code.meeting.at_the_start);
 
+    if let Some(words) = words_of_this(method) {
+        let this = code.locals(0, 1).expect("a method on an object has it");
+        let this = code.value_of(this);
+        code.known.note_an_instance(this, words);
+    }
     if notes_a_finalizer(method) {
         give_up_for_a_finalizer(code);
     }
+    // the arguments that the method never writes are in the same registers in all of its blocks
+    let first = code.slots.first_above_the_bottom();
+    let held = (first..first + plan.arguments).map(|at| code.held.get(at).copied().flatten());
+    let mut arguments: Vec<_> = held.collect();
+    let mut pc = 0;
+    while let Some(length) = instruction_length(bytecode, pc) {
+        for (local, held) in arguments.iter_mut().enumerate() {
+            *held = held.filter(|_| !stores_to(bytecode, pc, local));
+        }
+        pc += length;
+    }
+    let mut known = Known::default();
     for (number, block) in plan.blocks.blocks().iter().enumerate() {
         if !plan.written[number] {
             continue;
@@ -319,9 +343,14 @@ fn write(code: &mut Code<'_, '_>, plan: &Plan, arguments_at: usize, done: Block)
         if number > 0 {
             let of_block = code.of_blocks[number].expect("a block that is written has code");
             code.builder.switch_to_block(of_block);
-            code.start_a_block_inside(block.start);
+            code.known.clone_from(&known);
+            code.start_a_block_inside(block.start, &arguments);
         }
         write_a_block(code, plan, (block.start, block.end), done);
+        if number == 0 {
+            // every other block comes after the first
+            known.clone_from(&code.known);
+        }
     }
 
     code.slots = slots;
@@ -347,6 +376,7 @@ fn give_up_for_a_finalizer(code: &mut Code<'_, '_>) {
     code.builder.switch_to_block(asks);
     let object = code.locals(0, 1).expect("a constructor has its object");
     let object = code.value_of(object);
+    let known = code.known.clone();
     let (_, described_by) = code.object_of(object, &mut None, 0, 0);
     let at = code.to_an_object.has_finalizer_at;
     let has_finalizer = code
@@ -357,6 +387,7 @@ fn give_up_for_a_finalizer(code: &mut Code<'_, '_>) {
     code.builder.ins().jump(goes_on, &[]);
 
     code.builder.switch_to_block(goes_on);
+    code.known = known;
 }
 
 /// Writes the block of the method of `plan` from the instruction at `start` to the one before `end`.
@@ -505,8 +536,9 @@ impl Code<'_, '_> {
     }
 
     /// Starts the block of a method inside whose first instruction is at `start`: its slots are in
-    /// the variables.
-    fn start_a_block_inside(&mut self, start: usize) {
+    /// the variables, but for the `arguments` that the method never writes, which are where they
+    /// were at its start.
+    fn start_a_block_inside(&mut self, start: usize, arguments: &[Option<Held>]) {
         let first = self.slots.first_above_the_bottom();
         self.held.truncate(first);
         self.held.resize(first, None);
@@ -532,6 +564,9 @@ impl Code<'_, '_> {
                 Shape::High => wide.take().map(|of| Held::Half { of, high: true }),
             };
             self.held.push(held);
+        }
+        for (held, argument) in self.held[first..].iter_mut().zip(arguments) {
+            *held = argument.or(*held);
         }
     }
 
