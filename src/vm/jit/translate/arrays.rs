@@ -8,10 +8,10 @@
 //! that no other thread gets into:
 //!
 //! ```text
-//!  the reference ─▶ its chunk ─▶ its slot ─▶ the array ─▶ what describes it: an array, with
-//!                                               │          elements of so many bytes
-//!                                               ▼
-//!                                             its bytes, and the element at the index
+//!  the reference ─▶ its slot ─▶ the array ─▶ what describes it: an array, with
+//!                                  │          elements of so many bytes
+//!                                  ▼
+//!                                its bytes, and the element at the index
 //! ```
 //!
 //! An instruction tells the size of the element that it takes, and for an element of two
@@ -345,8 +345,8 @@ mod tests {
         assert_eq!(pc, 3);
         assert_eq!(element(of_ints, 1), Element::Narrow(2));
 
-        // What is no array: an instance, a reference that the heap has not given out, one in
-        // a chunk that is not made, and numbers that are no references.
+        // What is no array: an instance, a reference that the heap has not given out, one
+        // whose slot has no memory, and numbers that are no references.
         let instance = {
             use crate::vm::heap::java_instance::JavaInstance;
             use crate::vm::heap::layout::testing::layout;

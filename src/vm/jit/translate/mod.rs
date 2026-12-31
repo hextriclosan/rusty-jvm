@@ -646,13 +646,13 @@ impl Code<'_, '_> {
     }
 
     /// Where the object is that `reference` refers to, 32 bits that the instruction at `pc` has
-    /// from its operand stack of `depth` slots. The code goes the way of the heap, if it did not
-    /// go it for this reference before: the chunk of the reference, its slot, the object.
+    /// from its operand stack of `depth` slots. The code reads it from the slot of the reference
+    /// in the table of the heap, if it did not read it for this reference before.
     ///
     /// The code leaves at the instruction by `leaving`, with nothing of the instruction
     /// done, where the heap has no object for the reference: it is null, or a number that
-    /// is no reference, its chunk is not made, or its slot is empty. For a reference that is
-    /// known to be that of an instance nothing of it is asked.
+    /// is no reference, and its slot is empty. For a reference that is known to be that of an
+    /// instance nothing of it is asked.
     fn object_at(
         &mut self,
         reference: Value,
@@ -665,44 +665,22 @@ impl Code<'_, '_> {
         }
         let asks = self.known.words(reference).is_none();
         let way = self.to_an_object;
-        if asks {
-            // null, and what is no reference: no chunk has a number of such bits
-            let none = self
+        let number = self.builder.ins().uextend(types::I64, reference);
+        if let Some(made) = way.made.filter(|_| asks) {
+            let made = self.builder.ins().iconst(types::I64, made as i64);
+            let made = self.builder.ins().load(types::I64, Self::flags(), made, 0);
+            let past = self
                 .builder
                 .ins()
-                .icmp_imm_s(IntCC::SignedLessThanOrEqual, reference, 0);
-            self.leave_by(leaving, none, pc, depth);
+                .icmp(IntCC::UnsignedGreaterThanOrEqual, number, made);
+            self.leave_by(leaving, past, pc, depth);
         }
-
-        // the chunk, which is not made for a reference that was never given out
-        let number = self.builder.ins().uextend(types::I64, reference);
-        let chunk = self
-            .builder
-            .ins()
-            .ushr_imm_u(number, i64::from(way.bits_of_a_slot));
-        let chunk = self.builder.ins().ishl_imm_u(chunk, 3);
-        let chunks = self.builder.ins().iconst(types::I64, way.chunks as i64);
-        let chunk = self.builder.ins().iadd(chunks, chunk);
-        let slots = self
-            .builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::new(), chunk);
-        if asks {
-            let none = self.builder.ins().icmp_imm_s(IntCC::Equal, slots, 0);
-            self.leave_by(leaving, none, pc, depth);
-        }
-
-        // the slot, which is null for an object that was collected
-        let slot = self
-            .builder
-            .ins()
-            .band_imm_u(number, (1i64 << way.bits_of_a_slot) - 1);
-        let slot = self.builder.ins().ishl_imm_u(slot, 3);
+        // the object was there before anything had a reference to it, and what is read here
+        // goes by the reference: no thread sees the slot without the object
+        let slots = self.builder.ins().iconst(types::I64, way.slots as i64);
+        let slot = self.builder.ins().ishl_imm_u(number, 3);
         let slot = self.builder.ins().iadd(slots, slot);
-        let object = self
-            .builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::new(), slot);
+        let object = self.builder.ins().load(types::I64, Self::flags(), slot, 0);
         if asks {
             let none = self.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
             self.leave_by(leaving, none, pc, depth);

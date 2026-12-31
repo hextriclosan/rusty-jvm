@@ -33,31 +33,28 @@ A reference is not looked up, it is counted off: the slot of reference *n* is th
 the table. Nothing is hashed and nothing is locked on the way from a reference to its object.
 
 ```text
- reference 2 097 155  =  2 × 1 048 576 + 3
-
-  chunks            chunk 2
- ┌───────┐         ┌───────┬───────┬───────┬───────┬─────
- │   0   │────▶    │   0   │   1   │   2   │   3  ─┼───▶ the object
- ├───────┤         └───────┴───────┴───────┴───────┴─────
- │   1   │────▶
- ├───────┤
- │   2   │────▶
- ├───────┤
- │   3   │  not made yet
+  the slots, one after the other                    addresses with no memory yet
+ ┌───────┬───────┬───────┬───────┬─────   ─────┬── ── ── ── ── ── ── ── ── ──
+ │   0   │   1   │   2   │   3   │               │
+ └───────┴───────┴───────┴───┬───┴─────   ─────┴── ── ── ── ── ── ── ── ── ──
+    null                     ▼
+                         the object of reference 3
 ```
 
-- **The slots are in chunks of a million**, which are made as the references get to them and
-  then stay where they are for good: a slot never moves, and neither does an object. The
-  place of a chunk is one pointer, to its first slot, and null until the chunk is made.
-- **A chunk is zeroed memory**, of which the system gives the pages as slots in them are
-  filled. The table takes eight bytes for every reference that was ever given out, and
-  nothing for the two billion there could be.
+- **The table is one piece of addresses**, with a slot for each number of 32 bits
+  (`vm/heap/reserved.rs`). To reserve addresses takes no memory. A slot never moves, and
+  neither does an object.
+- **It gets memory for a million slots at a time**, when the references get there. The memory is
+  zeros, of which the system gives the pages as slots in them are filled. The table takes eight
+  bytes for every reference that was ever given out, and nothing for the two billion there
+  could be. On Linux and macOS a slot with no memory reads as null. On Windows it cannot be
+  read, so whoever goes by a number that can be no reference asks first how many slots were made.
 - **A slot is a pointer to the object, or null.** A reference that was never given out, or
   whose object was collected, finds null there, which the heap's functions make an error of.
 
 | | Who, and when | How |
 |---|---|---|
-| finding an object | any thread, at any time | two loads: the chunk, then the slot. The code of the just-in-time compiler makes the same two by itself for a field, for an element of an array and for a call on an object ([jit.md](jit.md) §4.4, §4.6). |
+| finding an object | any thread, at any time | one load, from the slot. The code of the just-in-time compiler makes it by itself for a field, for an element of an array and for a call on an object ([jit.md](jit.md) §4.4, §4.6). |
 | putting one in | any thread, at any time | a number that is spare, or a new one; then one store |
 | taking the dead off | the collector, with the world stopped | each slot the marks do not vouch for is emptied, and its object freed |
 

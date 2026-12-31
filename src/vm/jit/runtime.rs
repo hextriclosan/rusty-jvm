@@ -1089,13 +1089,13 @@ pub(super) extern "C" fn drem(a: f64, b: f64) -> f64 {
 /// an array, which it reads and writes where it is ([`way_to_an_object`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WayToAnObject {
-    /// Where the chunks of the table of the objects are: one pointer for each, to the first
-    /// slot of the chunk, null for a chunk that is not made. They stay there for as long as
+    /// Where the slots of the table of the objects are, one for each number of 32 bits: a pointer
+    /// to the object of the reference with that number, or null. They stay there for as long as
     /// the VM runs.
-    pub(super) chunks: usize,
-    /// How many of the bits of a reference number its slot in its chunk. A slot is one
-    /// pointer, to the object, or null.
-    pub(super) bits_of_a_slot: u32,
+    pub(super) slots: usize,
+    /// Where the number of slots is that have memory, 64 bits, if a slot that has none cannot be
+    /// read. Where it can, it reads as null.
+    pub(super) made: Option<usize>,
     /// Where what describes an object has its kind, a byte, and the kinds there are. What
     /// describes an object is the first thing in it, a pointer.
     pub(super) kind_at: i32,
@@ -1126,10 +1126,10 @@ const _: () = assert!(Layout::KIND_AT == ArrayType::KIND_AT);
 /// The way from a reference to a word of an instance and to an element of an array, for
 /// compiled code: as `Heap::get_object_field_word` and `Heap::get_array_element` go it.
 pub(super) fn way_to_an_object() -> WayToAnObject {
-    let (chunks, bits_of_a_slot) = HEAP.chunks_for_compiled_code();
+    let (slots, made) = HEAP.slots_for_compiled_code();
     WayToAnObject {
-        chunks: chunks as usize,
-        bits_of_a_slot,
+        slots: slots as usize,
+        made: cfg!(windows).then_some(made as usize),
         kind_at: Layout::KIND_AT as i32,
         kind_of_an_instance: KIND_OF_AN_INSTANCE,
         kind_of_an_array: KIND_OF_AN_ARRAY,
