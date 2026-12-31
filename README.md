@@ -35,7 +35,8 @@ Objects that are no longer reachable are reclaimed by a mark and sweep garbage c
 - [java.nio][java.nio-api] (partially)
 - [java.util.zip][java.util.zip-api] (partially)
 - [java.lang.System][java.lang.system-api] (most features)
-- [java.lang.management][java.lang.management-api] (partially)
+- [java.lang.management][java.lang.management-api], also from outside: [watch a program with JConsole](docs/management.md)
+- [Java Object Serialization][java-serialization] and remote calls (RMI) over TCP on Linux and macOS
 - [JAR-files][jar] loading and execution
 - [Shared libraries loading and execution][jni-lib-load] (partially)
 - [Java Native Interface Functions][jni-funcs] (partially)
@@ -210,6 +211,10 @@ rusty-jvm -Dcom.sun.management.jmxremote.port=9010 \
 
 With no password and no encryption, let the program listen on this machine only, as above.
 
+![JConsole with the heap, the threads, the classes and the CPU usage of a program on rusty-jvm](docs/images/jconsole-overview.png)
+
+[docs/management.md](docs/management.md) tells what each bean gives, and what is not there yet.
+
 ## License
 `rusty-jvm` is licensed under the [MIT License](LICENSE).
 
@@ -251,6 +256,7 @@ and implement new native methods.
 [java.lang.reflect-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/package-summary.html
 [java.lang.thread-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.html
 [java.util.zip-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/zip/package-summary.html
+[java-serialization]: https://docs.oracle.com/en/java/javase/25/docs/specs/serialization/index.html
 [java.lang.management-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.management/java/lang/management/package-summary.html
 [java.lang.system-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/System.html
 [jar]: https://docs.oracle.com/en/java/javase/25/docs/specs/jar/jar.html
