@@ -738,7 +738,7 @@ a return pops it. A frame has little of its own:
 | `method` | a reference to the `FrameMethod` of its method |
 | `pc`, `bci`, `ex_pc` | where it is in the instructions of the method |
 | its monitors | the one of a `synchronized` method, and those of its `monitorenter`s |
-| `slots` | its locals, and after them its operand stack, in one piece of memory |
+| `slots` | where its locals are, and after them its operand stack: a part of the slots of the thread |
 | a note | that it is at a way in to the compiled code of its method (§4), for the loop of a run with the just-in-time compiler on |
 
 What the frames of a method have in common is in the `FrameMethod` of the method: its name
@@ -756,19 +756,32 @@ flowchart LR
         direction TB
         F2["StackFrame of add()<br/>pc, monitors"]
         F1["StackFrame of main()<br/>pc, monitors"]
-        SPARE["the slots of frames<br/>that returned"]
     end
-    F2 --> S2["slots:<br/>locals | operand stack"]
-    F1 --> S1["slots:<br/>locals | operand stack"]
+    subgraph SL["SlotStack: the slots of the thread"]
+        direction TB
+        S2["of add():<br/>locals | operand stack"]
+        S1["of main():<br/>locals | operand stack"]
+    end
+    F2 --> S2
+    F1 --> S1
     F2 -. refers to .-> M2["FrameMethod of add()<br/>bytecode, line numbers,<br/>exception table, sizes, Refs"]
     F1 -. refers to .-> M1["FrameMethod of main()"]
 ```
 
-The slots are the one thing a frame has on the heap, and a call does not allocate them. A
-segment keeps the slots of the frames that returned, of up to 256 of them, and the frame of a
-call takes its slots from there. It takes them cleared: a reference that the frame before
-left in them would be a root for an object that nobody holds. Only a call that goes deeper
-than the segment has been allocates.
+The slots of all frames of a thread are in one piece of memory (`vm/stack/slot_stack.rs`), as
+large as the Java stack of the thread, of which the system gives a page when a slot of it is first
+written. The frame of a call has its slots where the arguments are on the operand stack of the
+caller, so the arguments are its first locals where they are, and a call allocates nothing:
+
+```text
+ caller:  | locals | operand stack ... arguments |
+ callee:                              | locals ................. | operand stack ... |
+```
+
+The other locals are cleared: a reference that the frame before left there would be a root for an
+object that nobody holds. The operand stack is not, as nobody looks above its top. A frame has
+slots in a piece of its own only where the thread has no room for them: past 64 MB of Java stack,
+and while a `StackOverflowError` is raised, which may go past the limit.
 
 **A run of the interpreter has a segment of its own** (`Engine::execute`). The loop of a
 thread is one run, and the VM starts more of them inside it: for a class initializer, for a
@@ -776,7 +789,7 @@ method that reflection calls before `java.lang.invoke` is in use, for the method
 through a var handle, for a callback of native code. Such a run does not allocate its segment
 either. When a run ends, its segment goes to its thread, empty (`StackFrames::give_back`),
 and the next run of the thread takes it (`StackFrames::new_segment`), with the room for its
-frames and the slots of the frames that returned in it.
+frames. The slots of its frames go above those of the segment below it.
 
 ```mermaid
 flowchart LR
@@ -794,7 +807,6 @@ flowchart LR
 |---|---|
 | segments | four at the most: runs are seldom more than that inside one another, and the segment of a run that is deeper is let go |
 | the room for frames of a segment | for 64 frames at the most: a segment that went deeper gives the room up |
-| the slots of frames that returned | of 32 frames |
 
 A run that ends with an error leaves frames on its segment. They are popped, with their
 monitors released, before the thread has the segment.
@@ -803,19 +815,15 @@ monitors released, before the thread has the segment.
 flowchart TD
     INV["an invoke instruction,<br/>its method found (§5.1)"] --> ROOM{"room on the thread's<br/>Java stack?"}
     ROOM -- no --> SOE["StackOverflowError"]
-    ROOM -- yes --> SLOTS{"slots of a frame<br/>that returned?"}
-    SLOTS -- yes --> REUSE["take them, cleared"]
-    SLOTS -- no --> ALLOC["allocate them"]
-    REUSE & ALLOC --> LOCALS["move the arguments from the operand<br/>stack of the caller into the first locals,<br/>tagged as references by the<br/>descriptor of the method"]
+    ROOM -- yes --> LOCALS["the arguments on the operand stack<br/>of the caller are the first locals,<br/>tagged as references by the<br/>descriptor of the method.<br/>The other locals are cleared"]
     LOCALS --> MON["enter the monitor of a<br/>synchronized method"]
     MON --> RUN["run its instructions"]
     RUN --> RET["return: the value goes on the<br/>operand stack of the caller's frame"]
-    RET --> BACK["the slots are kept<br/>for the next call"]
 ```
 
-- **The arguments** go from the operand stack of the caller into the locals of the new
-  frame with no stop on the way (`StackFrames::new_frame_of_a_call`), and the descriptor of
-  the method says which of them are references. The handlers of the four `invoke`
+- **The arguments** stay where they are, and are the first locals of the new frame
+  (`StackFrames::new_frame_of_a_call`). The descriptor of the method says which of them are
+  references. The handlers of the four `invoke`
   instructions and the code of the just-in-time compiler make a call by one function,
   `invoker::invoke_from_the_stack`.
 - **A native method** gets a frame as well, with its arguments for locals and no operand
@@ -826,7 +834,7 @@ flowchart TD
 - **The value a method returns** goes straight on the operand stack of the frame that made
   the call. Only the first frame of a run returns it to the VM code that started the run.
 - **The first frame of a run** is made by the VM code that starts the run, a class
-  initializer or a call by reflection, and has slots of its own.
+  initializer or a call by reflection, and has its slots above those of the run below.
 
 ### 5.4 A call through a method handle
 

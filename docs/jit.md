@@ -1171,6 +1171,26 @@ interpreted (0.71 before the phase), `virtual` 0.51 (0.70), `fib` 0.76 (0.94), `
 **Watch for:** what a call pays for the frame itself. That is the VM's own code, the same for
 the interpreter, and 0.2 measures it.
 
+**A call by itself.** With the phase done, a call and its return still take about 600 machine
+instructions from code to code, all of them the VM's: a function makes the frame and a function
+takes it away. A profile of the start of a large program has half of the time there. These steps
+take the call out of the VM:
+
+| Step | What it changes | Status |
+|---|---|---|
+| **3.4** The slots of a thread in one piece | The arguments of a call are the first locals of its frame where they are. A call allocates nothing and copies nothing (`stack/slot_stack.rs`). | in work |
+| **3.5** The frames of a thread in one piece | A frame has a fixed layout, and the newest one is told by one pointer: machine code can make a frame and take it away. | next |
+| **3.6** Returns in machine code | The code takes its frame away, and hands the value to the code that called. A frame that holds a monitor returns by the VM. | |
+| **3.7** `invokestatic` and `invokespecial` in machine code | The code makes the frame and calls the code of the method. A method with no code goes by the VM. | |
+| **3.8** `invokevirtual` and `invokeinterface` in machine code | by the classes the instruction has met, as for a method inside its caller | |
+
+Machine instructions of a call with its return, compiled, in a loop:
+
+| | static, one argument | static, two arguments and a result | on an object of three classes | by an interface |
+|---|---|---|---|---|
+| before 3.4 | 611 | 665 | 919 | 794 |
+| 3.4 | 515 | 571 | 815 | 686 |
+
 ### Phase 4: values in registers
 
 Until here the frame is right after every instruction. From here on it is right where the VM
