@@ -94,6 +94,8 @@ pub(crate) struct Layout {
     references: Box<[usize]>,
     /// What each word after the header holds.
     kinds: Box<[Kind]>,
+    /// Whether the instances are finalized: a byte, one or zero.
+    has_finalizer: bool,
 }
 
 impl Layout {
@@ -105,6 +107,9 @@ impl Layout {
     /// Where a layout has the id of its class: the code asks an object for it at a call that
     /// goes by the class of the object.
     pub(crate) const CLASS_AT: usize = std::mem::offset_of!(Layout, klass_id);
+    /// Where a layout has whether the instances are finalized: the code asks where it has the
+    /// constructor of `Object` in itself.
+    pub(crate) const HAS_FINALIZER_AT: usize = std::mem::offset_of!(Layout, has_finalizer);
 
     /// The layout of the class of the id `klass_id`, whose instances take `size` bytes of the
     /// Java heap. `classes` are the classes it has fields of, `java.lang.Object` first and
@@ -146,7 +151,19 @@ impl Layout {
             words,
             references: references.into(),
             kinds: kinds.into(),
+            has_finalizer: false,
         }
+    }
+
+    /// The same, of a class whose instances are finalized if `has_finalizer` is set.
+    pub(crate) fn with_finalizer(mut self, has_finalizer: bool) -> Self {
+        self.has_finalizer = has_finalizer;
+        self
+    }
+
+    /// Whether the instances are finalized.
+    pub(crate) fn has_finalizer(&self) -> bool {
+        self.has_finalizer
     }
 
     pub(crate) fn klass_id(&self) -> usize {

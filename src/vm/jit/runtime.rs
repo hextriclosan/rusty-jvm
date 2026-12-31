@@ -1035,6 +1035,9 @@ pub(super) struct WayToAnObject {
     pub(super) number_of_words_at: i32,
     /// Where what describes an instance has the id of its class.
     pub(super) class_at: i32,
+    /// Where what describes an instance has whether the instance is finalized: a byte, one or
+    /// zero.
+    pub(super) has_finalizer_at: i32,
     /// Where an instance has its words, from where it starts.
     pub(super) words_at: i32,
     /// Where what describes an array has the number of bytes of an element, and whether an
@@ -1062,6 +1065,7 @@ pub(super) fn way_to_an_object() -> WayToAnObject {
         kind_of_an_array: KIND_OF_AN_ARRAY,
         number_of_words_at: Layout::WORDS_AT as i32,
         class_at: Layout::CLASS_AT as i32,
+        has_finalizer_at: Layout::HAS_FINALIZER_AT as i32,
         words_at: JavaInstance::WORDS_AT as i32,
         element_bytes_at: ArrayType::ELEMENT_BYTES_AT as i32,
         unsigned_at: ArrayType::UNSIGNED_AT as i32,

@@ -1949,6 +1949,33 @@ fn should_have_methods_with_branches_inside_the_code_that_calls_them() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_constructors_inside_when_a_class_with_a_finalizer_is_loaded() {
+    // The constructor of `Object` notes an object of a class with a finalizer. Compiled code has
+    // that constructor inside, asks the class of the object once a class with a finalizer was
+    // loaded, and makes the call for an object that is to be finalized. The fixture makes objects
+    // in hot loops before and after: of a class with a finalizer, of one that inherits it, of one
+    // that takes it back, and of one that has none. Each that has one is finalized once. The
+    // three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.FinalizersInHotLoopsExample";
+    let (_, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "plain: 199990000",
+            "mixed: 2024000",
+            "plain: 199990000",
+            "finalized: 2002000",
+        ],
+    );
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+    // the constructor of the plain class, and that of `Object`, are inside the loop
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    assert_eq!(by_a_function_of(&compiled, "plain(I)J"), 1);
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

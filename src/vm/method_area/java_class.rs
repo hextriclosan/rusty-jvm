@@ -760,7 +760,8 @@ impl JavaClass {
                     let declared = class.declared_instance_fields().collect();
                     (class.this_class_name.clone(), declared)
                 });
-                let layout = Layout::new(klass_id, self.instance_size()?, fields);
+                let layout = Layout::new(klass_id, self.instance_size()?, fields)
+                    .with_finalizer(self.has_finalizer()?);
                 Ok(&*Box::leak(Box::new(layout)))
             })
             .copied()

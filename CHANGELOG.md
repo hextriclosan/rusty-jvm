@@ -2,6 +2,7 @@
 
 ## What's Changed
 * A thread that was joined is not among the live threads that `ThreadMXBean` tells of. It could be for a moment
+* With `-Xjit`, a program that loads a class with a finalizer makes its other objects as fast as before: their constructors stay inside the code that calls them
 * With `-Xjit`, compiled code has many more of the small methods inside that it calls: those with branches, casts, calls on objects and rare ways that throw. A tick of a Minecraft server with 300 mobs takes 93 ms, where it took 137 ms. `-XX:-Inline` turns it off
 * A call of a method handle and of a linked `invokedynamic` takes its arguments with no memory of its own: to make a lambda that captures a value takes a third fewer machine instructions
 * A method handle reads and writes a field by its place, with no name looked up: `equals`, `hashCode` and `toString` of a record take half the machine instructions

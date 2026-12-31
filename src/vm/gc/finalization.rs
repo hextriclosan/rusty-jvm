@@ -21,7 +21,6 @@ use crate::vm::execution_engine::opcode::RETURN;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::HeapValue;
 use crate::vm::method_area::java_method::JavaMethod;
-use crate::vm::method_area::loaded_classes::CLASSES;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The name and descriptor of a finalizer.
@@ -80,7 +79,8 @@ pub(crate) fn finalizes(method: &JavaMethod) -> bool {
 
 /// Where the flag is that says whether a class that declares a finalizer has been loaded: a
 /// byte that is zero until one is. It is there for as long as the VM runs. Compiled code reads
-/// it where it has the constructor of `Object` in itself.
+/// it where it has the constructor of `Object` in itself, and asks the class of the object once it
+/// is set.
 pub(crate) fn declared_flag() -> *const u8 {
     DECLARED.as_ptr().cast()
 }
@@ -101,14 +101,11 @@ pub(crate) fn register(object: i32) -> Result<()> {
     if !DECLARED.load(Ordering::Relaxed) || !enabled() {
         return Ok(());
     }
-    let class = HEAP.inspect(object, |value| match value {
-        HeapValue::Object(instance) => Some(instance.klass_id()),
-        HeapValue::Arr(_) => None,
+    let has_finalizer = HEAP.inspect(object, |value| match value {
+        HeapValue::Object(instance) => instance.has_finalizer(),
+        HeapValue::Arr(_) => false,
     });
-    let Some(Some(class)) = class else {
-        return Ok(());
-    };
-    if CLASSES.by_id(class)?.has_finalizer()? {
+    if has_finalizer == Some(true) {
         Executor::invoke_static_method(
             "java/lang/ref/Finalizer",
             "register:(Ljava/lang/Object;)V",
