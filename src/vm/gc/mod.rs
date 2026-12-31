@@ -66,6 +66,7 @@ pub(crate) use log::{is_logged, set_logged, since_the_start};
 pub(crate) use references::SoftReferences;
 pub(crate) use room::{make_room, make_room_for_array, make_room_for_arrays, out_of_memory_error};
 
+use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size::initial_heap_size;
@@ -75,7 +76,6 @@ use crate::vm::safepoint::StoppedWorld;
 use crate::vm::{monitor, safepoint};
 use parking_lot::Mutex;
 use references::{Referent, ReferentField, Strength};
-use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -572,7 +572,7 @@ mod tests {
             fields: Box::new([]),
             referent: Some(field),
         };
-        let mut layouts = Layouts::from([(reference.klass_id(), Arc::new(layout))]);
+        let mut layouts = Layouts::from_iter([(reference.klass_id(), Arc::new(layout))]);
         let mut found = Vec::new();
         let object = HeapValue::Object(reference);
         let referent = references_of(object, &mut layouts, &mut found).unwrap();
@@ -621,7 +621,7 @@ mod tests {
         let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
         marks.reach(i32::MAX, Origin::Root("test"));
 
-        let error = marks.follow(&mut Layouts::new()).unwrap_err();
+        let error = marks.follow(&mut Layouts::default()).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -636,7 +636,7 @@ mod tests {
         let mut marks = Marks::new(HEAP.next_reference(), SoftReferences::Kept);
         marks.reach(holder, Origin::Root("test"));
 
-        let error = marks.follow(&mut Layouts::new()).unwrap_err();
+        let error = marks.follow(&mut Layouts::default()).unwrap_err();
 
         assert_eq!(
             error.to_string(),

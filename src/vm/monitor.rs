@@ -17,6 +17,7 @@
 //! stopping. The lock on a monitor's state itself is only ever held for a moment, and never across
 //! such a wait, so it is taken as it is.
 
+use crate::vm::commons::tables::DashMap;
 use crate::vm::error::Result;
 use crate::vm::exception::pending_helpers::{
     set_pending_illegal_monitor_state_exception, set_pending_interrupted_exception,
@@ -25,7 +26,6 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::safepoint;
 use crate::vm::threads::{self, thread_status};
-use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
 use std::sync::{Arc, LazyLock};
 use std::thread::ThreadId;
@@ -47,11 +47,11 @@ struct ObjectMonitor {
     cv: Condvar,
 }
 
-static MONITORS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(DashMap::new);
+static MONITORS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(DashMap::default);
 
 /// The monitor each currently-waiting thread (by `java.lang.Thread` ref) is blocked on, so
 /// [`interrupt_waiter`] can wake exactly that thread's `Object.wait`.
-static WAIT_TARGETS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(DashMap::new);
+static WAIT_TARGETS: LazyLock<DashMap<i32, Arc<ObjectMonitor>>> = LazyLock::new(DashMap::default);
 
 /// The object whose monitor a thread cannot go on without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub(crate) struct Awaited {
 /// What each thread that is blocked or in `Object.wait` waits for, by its `java.lang.Thread`. It
 /// is only for whoever asks what the threads do: `ThreadInfo`, and the search for a deadlock. The
 /// frames of the thread hold the object.
-static AWAITED: LazyLock<DashMap<i32, Awaited>> = LazyLock::new(DashMap::new);
+static AWAITED: LazyLock<DashMap<i32, Awaited>> = LazyLock::new(DashMap::default);
 
 /// Notes that the calling thread goes on without `object_ref` no more.
 fn await_object(object_ref: i32, to_enter: bool) {

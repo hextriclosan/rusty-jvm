@@ -6,6 +6,7 @@
 //! elements, one after the other in words of the same kind ([`Array`]). See
 //! `docs/object_layout.md`.
 
+use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::layout::{chunks, to_word, Field, Layout};
@@ -14,7 +15,6 @@ use crate::vm::heap::table::Kept;
 use crate::vm::heap::zeroed;
 use crate::vm::helper::{i64_to_vec, vec_to_i64};
 use crate::vm::method_area::loaded_classes::CLASSES;
-use dashmap::DashMap;
 use once_cell::race::OnceRef;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -562,7 +562,7 @@ impl ArrayType {
     pub(crate) fn of(type_name: &str) -> &'static ArrayType {
         /// The types of arrays of references, by name.
         static OTHERS: LazyLock<DashMap<&'static str, &'static ArrayType>> =
-            LazyLock::new(DashMap::new);
+            LazyLock::new(DashMap::default);
 
         match type_name {
             "[B" => &BYTES,

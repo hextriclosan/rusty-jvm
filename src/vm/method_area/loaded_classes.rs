@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::{DashMap, IndexSet};
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::JavaInstance;
@@ -9,9 +10,7 @@ use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::method_area::module_helper::BASE_MODULE;
 use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
 use crate::vm::UNNAMED_MODULE_REF;
-use dashmap::DashMap;
 use derive_new::new;
-use indexmap::IndexSet;
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
 use jdescriptor::TypeDescriptor;
 use parking_lot::Mutex;
@@ -473,7 +472,7 @@ impl LoadedClasses {
             array_class_name_internal.to_string(),
             array_class_name_external,
             Some(OBJECT.to_string()),
-            IndexSet::from([
+            IndexSet::from_iter([
                 "java/lang/Cloneable".to_string(),
                 "java/io/Serializable".to_string(),
             ]),
@@ -686,7 +685,7 @@ mod tests {
             "samples/Main/0x01".to_string(),
             "samples.Main/0x01".to_string(),
             None,
-            IndexSet::new(),
+            IndexSet::default(),
         ));
         hidden.mark_hidden();
         table.define(&hidden, |_klass_id| Ok(())).unwrap();

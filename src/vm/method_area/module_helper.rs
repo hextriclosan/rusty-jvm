@@ -1,8 +1,7 @@
+use crate::vm::commons::tables::{DashMap, HashSet};
 use crate::vm::error::{Error, Result};
-use dashmap::DashMap;
 use getset::Getters;
 use parking_lot::Mutex;
-use std::collections::HashSet;
 
 /// The module the classes of the JDK's base are of.
 pub(crate) const BASE_MODULE: &str = "java.base";
@@ -21,9 +20,9 @@ pub struct Modules {
 impl Modules {
     pub fn new() -> Self {
         Self {
-            registry: DashMap::new(),
-            base_classes_to_patch: Mutex::new(Some(HashSet::new())),
-            versions: DashMap::new(),
+            registry: DashMap::default(),
+            base_classes_to_patch: Mutex::new(Some(HashSet::default())),
+            versions: DashMap::default(),
         }
     }
 
@@ -78,7 +77,7 @@ mod tests {
         assert_eq!(modules.wait_for_base_module(5).unwrap(), None);
         assert_eq!(modules.wait_for_base_module(9).unwrap(), None);
         let waiting = modules.base_classes_to_patch().lock().clone().unwrap();
-        assert_eq!(waiting, HashSet::from([5, 9]));
+        assert_eq!(waiting, HashSet::from_iter([5, 9]));
     }
 
     #[test]
@@ -89,7 +88,7 @@ mod tests {
         // what defining the module does: it is put in the registry, and then the list is taken
         modules.registry().insert(BASE_MODULE.to_string(), 77);
         let waited = modules.base_classes_to_patch().lock().take().unwrap();
-        assert_eq!(waited, HashSet::from([5]));
+        assert_eq!(waited, HashSet::from_iter([5]));
 
         // a class that found no module before that, and comes to wait after it
         assert_eq!(modules.wait_for_base_module(9).unwrap(), Some(77));

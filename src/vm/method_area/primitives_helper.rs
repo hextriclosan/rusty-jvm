@@ -1,9 +1,9 @@
+use crate::vm::commons::tables::HashMap;
 use once_cell::sync::Lazy;
-use std::collections::HashMap;
 
 pub(crate) static PRIMITIVE_TYPE_BY_CODE: Lazy<HashMap<&'static str, &'static str>> =
     Lazy::new(|| {
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         map.insert("B", "byte");
         map.insert("C", "char");
         map.insert("D", "double");

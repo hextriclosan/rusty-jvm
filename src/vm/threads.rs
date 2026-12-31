@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::DashMap;
 use crate::vm::contention::{self, Contention};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::i64_to_vec;
@@ -5,7 +6,6 @@ use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::os_thread::OsThread;
 use crate::vm::safepoint;
-use dashmap::DashMap;
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -141,7 +141,7 @@ impl Parker {
 
 /// The [`Parker`] of each live thread, by its `java.lang.Thread`. A thread has one from before it
 /// starts until it ends: whoever starts it makes it, so that an unpark finds it however early.
-static PARKERS: LazyLock<DashMap<i32, Arc<Parker>>> = LazyLock::new(DashMap::new);
+static PARKERS: LazyLock<DashMap<i32, Arc<Parker>>> = LazyLock::new(DashMap::default);
 
 /// Returns the next non-zero `eetop` token for a starting thread.
 pub(crate) fn next_eetop() -> i64 {
@@ -218,7 +218,7 @@ static MOST_AT_A_TIME: AtomicUsize = AtomicUsize::new(0);
 
 /// The `java.lang.Thread` of each thread of the VM by the identity that a monitor knows its owner
 /// by.
-static BY_IDENTITY: LazyLock<DashMap<ThreadId, i32>> = LazyLock::new(DashMap::new);
+static BY_IDENTITY: LazyLock<DashMap<ThreadId, i32>> = LazyLock::new(DashMap::default);
 
 /// What the calling thread, which has its [`Parker`], tells of itself when it is up: what others
 /// find it by.

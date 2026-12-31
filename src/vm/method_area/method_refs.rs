@@ -16,6 +16,7 @@
 //! for every later run of any instruction of the class that means it. No class is ever
 //! unloaded and none comes by other methods, so what was found once is found for good.
 
+use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::helper::{argument_length, ref_arg_chunks};
@@ -23,7 +24,6 @@ use crate::vm::method_area::java_method::JavaMethod;
 use jdescriptor::MethodDescriptor;
 use once_cell::race::OnceBox;
 use parking_lot::RwLock;
-use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};

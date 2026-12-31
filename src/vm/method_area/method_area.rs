@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::{HashMap, IndexSet};
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::ldc_resolution_manager::LdcResolutionManager;
@@ -14,12 +15,10 @@ use crate::vm::method_area::raw_attributes::raw_attributes;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::class_loader::SYNTH_CLASS_DELIM;
 use crate::vm::JAVA_HOME;
-use indexmap::IndexSet;
 use jclassmodel::{parse, ClassModel};
 use jimage_rs::jimage::JImage;
 use jimage_rs::raw_jimage::RawJImage;
 use once_cell::sync::OnceCell;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -243,7 +242,7 @@ impl MethodArea {
             internal,
             external,
             None,
-            IndexSet::new(),
+            IndexSet::default(),
         ))
     }
 

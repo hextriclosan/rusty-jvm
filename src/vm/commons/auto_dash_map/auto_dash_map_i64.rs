@@ -1,6 +1,6 @@
 use crate::vm::commons::auto_dash_map::auto_dash_map::AutoDashMap;
+use crate::vm::commons::tables::DashMap;
 use dashmap::mapref::one::RefMut;
-use dashmap::DashMap;
 use serde::ser::SerializeMap;
 use serde::Serialize;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -43,7 +43,7 @@ impl<V> AutoDashMap<V> for AutoDashMapI64<V> {
 
     fn new(start_from: Self::Key) -> Self {
         Self {
-            map: DashMap::new(),
+            map: DashMap::default(),
             counter: Arc::new(AtomicI64::new(start_from)),
         }
     }

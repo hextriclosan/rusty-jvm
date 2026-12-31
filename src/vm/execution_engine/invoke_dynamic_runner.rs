@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::dynamic_constant::static_arguments;
 use crate::vm::execution_engine::executor::Executor;
@@ -15,7 +16,6 @@ use crate::vm::stack::stack_frame::StackFrames;
 use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::system_native::method_handle_natives::invocation::invoke_exact;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
-use dashmap::DashMap;
 use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::BootstrapMethodInfo;

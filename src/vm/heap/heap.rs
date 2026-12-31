@@ -1,4 +1,5 @@
 use crate::bail_thrown;
+use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::helpers::throw_null_pointer_exception;
 use crate::vm::exception::pending::Throws;
@@ -9,7 +10,6 @@ use crate::vm::heap::java_instance::{
 use crate::vm::heap::table::{Table, BITS_OF_A_SLOT_IN_ITS_CHUNK};
 use crate::vm::jni::java_thread::JavaThread;
 use crate::vm::stack::stack_frame::StackFrames;
-use dashmap::DashMap;
 use serde::Serialize;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -41,7 +41,7 @@ impl Default for Heap {
     fn default() -> Self {
         Self {
             objects: Table::default(),
-            ref_by_stringvalue: DashMap::new(),
+            ref_by_stringvalue: DashMap::default(),
             used: AtomicU64::new(0),
             capacity: AtomicU64::new(u64::MAX),
             overfull: AtomicBool::new(false),

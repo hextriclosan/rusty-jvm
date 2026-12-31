@@ -11,9 +11,9 @@
 //! each can be read, written and compared and swapped as one atomic word, and is at a fixed
 //! offset of eight times its place from the start of the block. See `docs/object_layout.md`.
 
+use crate::vm::commons::tables::IndexMap;
 use crate::vm::heap::java_instance::ObjectKind;
 use crate::vm::helper::{i64_to_vec, is_reference, vec_to_i64};
-use indexmap::IndexMap;
 use jdescriptor::TypeDescriptor;
 
 /// The words of a block before its fields: the header.
