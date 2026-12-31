@@ -181,6 +181,11 @@ impl JavaInstance {
         self.layout.class_at(depth)
     }
 
+    /// Whether the instance is one to be finalized ([`Layout::has_finalizer`]).
+    pub(crate) fn has_finalizer(&self) -> bool {
+        self.layout.has_finalizer()
+    }
+
     /// What the word `word` holds ([`Layout::kind_of_word`]).
     pub(crate) fn kind_of_word(&self, word: usize) -> Option<Kind> {
         self.layout.kind_of_word(word)

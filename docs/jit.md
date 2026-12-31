@@ -548,8 +548,8 @@ flowchart TD
 
 The constructor of `Object` is such a method. Where it returns, the interpreter notes an
 object of a class with a finalizer. No object has one until a class that declares a
-finalizer is loaded, which a flag tells: the code leaves at the call if the flag is set.
-A constructor that calls it and writes one field is such a method too.
+finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
+object (`Layout::HAS_FINALIZER_AT`), and makes the call for one with a finalizer.
 
 A method that is inside its callers is not called by them, so its calls are not counted
 there, and it gets no code of its own by them.

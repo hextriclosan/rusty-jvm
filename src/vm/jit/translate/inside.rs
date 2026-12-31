@@ -46,7 +46,8 @@
 //!
 //! The constructor of `Object` is such a method. Where it returns, the interpreter notes an
 //! object of a class with a finalizer. No object has one until a class that declares a
-//! finalizer is loaded, which a flag tells: the code gives up if the flag is set.
+//! finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
+//! object, and gives up for one with a finalizer.
 
 use super::plan::{plan_a_call, plan_for_a_class, Fact, Plan, Returns, Within};
 use super::{
@@ -321,11 +322,7 @@ fn write(code: &mut Code<'_, '_>, plan: &Plan, arguments_at: usize, done: Block)
     let at_the_start = std::mem::take(&mut code.meeting.at_the_start);
 
     if notes_a_finalizer(method) {
-        // the interpreter notes an object of a class with a finalizer where this returns
-        let flag = finalizer_declared_flag() as usize;
-        let flag = code.builder.ins().iconst(types::I64, flag as i64);
-        let declared = code.builder.ins().load(types::I8, Code::flags(), flag, 0);
-        code.leave_if(declared, 0, 0);
+        give_up_for_a_finalizer(code);
     }
     for (number, block) in plan.blocks.blocks().iter().enumerate() {
         if !plan.written[number] {
@@ -345,6 +342,33 @@ fn write(code: &mut Code<'_, '_>, plan: &Plan, arguments_at: usize, done: Block)
     code.of_blocks = of_blocks;
     code.bytecode = bytecode_before;
     code.meeting.at_the_start = at_the_start;
+}
+
+/// Has the code give up at the constructor of `Object`, whose locals are those of the method that is
+/// written, if the object is one to be finalized: the interpreter notes such an object where the
+/// constructor returns. Until a class that declares a finalizer is loaded, no object is one, and one
+/// look at a flag tells it. From then on the class of the object is asked.
+fn give_up_for_a_finalizer(code: &mut Code<'_, '_>) {
+    let flag = finalizer_declared_flag() as usize;
+    let flag = code.builder.ins().iconst(types::I64, flag as i64);
+    let declared = code.builder.ins().load(types::I8, Code::flags(), flag, 0);
+    let asks = code.builder.create_block();
+    let goes_on = code.builder.create_block();
+    code.builder.ins().brif(declared, asks, &[], goes_on, &[]);
+
+    code.builder.switch_to_block(asks);
+    let object = code.locals(0, 1).expect("a constructor has its object");
+    let object = code.value_of(object);
+    let (_, described_by) = code.object_of(object, &mut None, 0, 0);
+    let at = code.to_an_object.has_finalizer_at;
+    let has_finalizer = code
+        .builder
+        .ins()
+        .load(types::I8, Code::flags(), described_by, at);
+    code.leave_if(has_finalizer, 0, 0);
+    code.builder.ins().jump(goes_on, &[]);
+
+    code.builder.switch_to_block(goes_on);
 }
 
 /// Writes the block of the method of `plan` from the instruction at `start` to the one before `end`.
