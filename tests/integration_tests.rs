@@ -8344,6 +8344,19 @@ fn should_tell_a_program_of_the_vm_and_of_the_machine() {
 }
 
 #[test]
+fn should_tell_of_a_thread_that_was_joined_as_of_one_that_ended() {
+    // Two thousand threads, each started and joined: from then on it has no processor time and
+    // no information, is not among the live threads and is not counted with them. A thread that
+    // ends is taken off the list of the live ones before anyone can see that it is not alive.
+    // Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.EndedThreadsExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_tell_a_program_of_its_threads() {
     // `ThreadMXBean`: the counts, the state, the stack and the locks of threads that are blocked,
     // wait, are parked and sleep, how long each stood still and had a processor, and the

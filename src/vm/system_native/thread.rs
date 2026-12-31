@@ -261,6 +261,9 @@ pub(crate) fn end_current_thread(this: i32, ended: &Result<()>) {
     if let Err(e) = Executor::invoke_non_static_method("java/lang/Thread", "exit:()V", this, &[]) {
         error!("Thread.exit() failed: {e}");
     }
+    // Whoever sees that the thread is not alive finds it among the live ones no more: a thread that
+    // joined it goes on at once.
+    threads::unregister_parker(this);
     if let Err(e) = threads::set_eetop(this, 0) {
         error!("failed to clear eetop on thread exit: {e}");
     }
@@ -268,7 +271,6 @@ pub(crate) fn end_current_thread(this: i32, ended: &Result<()>) {
     // Wake any joiners: Thread.join sits in `synchronized(thread) { while (isAlive()) wait(); }`,
     // and isAlive() is now false (eetop cleared above), so a notify lets them observe termination.
     crate::vm::monitor::wake_all_on_exit(this);
-    threads::unregister_parker(this);
 }
 
 /// Resolves `run:()V` on the thread object's actual class (virtual dispatch, honoring subclass
