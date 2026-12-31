@@ -39,7 +39,7 @@
 //! object of a class with a finalizer. No object has one until a class that declares a
 //! finalizer is loaded, which a flag tells: the code leaves at the call if the flag is set.
 
-use super::{in_machine_code, Call, Code, Flow, Inside};
+use super::{frames, in_machine_code, Call, Code, Flow, Inside};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
@@ -242,7 +242,9 @@ pub(super) fn translate_on_an_object(
     // to the frame for it. What the method returns is on the operand stack of the frame.
     code.builder.switch_to_block(calls);
     code.held = before.clone();
-    code.call(call, called, pc, depth);
+    if !frames::call_on_an_object(code, call, called, pc, depth) {
+        code.call(call, called, pc, depth);
+    }
     let top = code.of_the_stack(arguments_at);
     let from_the_frame = match returns {
         Returns::Nothing => None,

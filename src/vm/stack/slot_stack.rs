@@ -61,12 +61,16 @@ impl Drop for SlotStack {
 
 /// A part of a [`SlotStack`]: from a slot up to its end.
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub(crate) struct Room {
     from: *mut Slot,
     to: *mut Slot,
 }
 
 impl Room {
+    /// Where its end is told, which compiled code reads.
+    pub(crate) const END_AT: usize = std::mem::offset_of!(Room, to);
+
     /// No room: every frame has its slots in a piece of its own.
     pub(crate) const NONE: Room = Room {
         from: NonNull::dangling().as_ptr(),

@@ -385,34 +385,49 @@ The listing is a sketch of what is aimed at, not what the code generator printed
 
 ### 4.4 Calls
 
-Compiled code calls compiled code. The caller calls a function of the VM for the call
-(`runtime::call_static`, `runtime::call_special`). The function makes the frame of the
-callee, as the handler of the instruction makes it, and then calls the code of the callee on
-the machine stack. One call of the VM does both.
+Compiled code calls compiled code, and nothing of the VM runs in between
+(`translate/frames.rs`). The code of the caller makes the frame of the callee and calls its code on
+the machine stack. The code of the callee takes its frame away at its return, puts the value on the
+operand stack of the caller, and returns.
 
 ```mermaid
 sequenceDiagram
     participant L as the interpreter loop
     participant A as code of caller()
-    participant V as the VM
     participant B as code of callee()
+    participant V as the VM
     L->>A: enter
-    A->>V: call the method of this constant
-    Note over V: makes the frame of the callee
-    V->>B: call
-    Note over B: runs to its return
-    B-->>V: left
-    Note over V: the frame of the caller is on top, after the call
-    V-->>A: returned: the value is on your operand stack
+    Note over A: is anything in the way?
+    A->>A: make the frame of the callee
+    A->>B: call
+    B->>B: take the frame away, hand the value over
+    B-->>A: returned
     Note over A: goes on after the call
+    Note over A,V: something is in the way of another call
+    A->>V: call the method of this constant
+    V-->>A: returned, or leave
     A-->>L: leaves at its own return
 ```
 
+The code asks for everything that can be in the way before it does anything. If something is, it
+calls the function of the VM for the call or for the return (`runtime::call_static` and the three
+beside it, `runtime::return_`), which does the same with all that the interpreter does.
+
+| In the way of a call | In the way of a return |
+|---|---|
+| the thread is asked to stop, or the heap is overfull | the frame holds a monitor |
+| no room for the frame: on the Java stack, on the machine stack, or in the memory of the thread for frames and slots | the frame is the first one of a run |
+| the callee has no code yet | the slots of the frame are not in the memory of the thread |
+| the object of the call is null | the method is the constructor of `Object`, which notes an object with a finalizer |
+| the class of the object is not one of the first two that the instruction met | |
+
+With a collection at every poll, every call goes by the VM, which counts it.
+
 - **A callee with no code.** The caller leaves, and the loop interprets the callee. When it
   returns, the loop enters the caller again after the call.
-- **When the callee leaves, the caller leaves.** The code of a callee leaves at its return,
-  and whenever something else has to happen: it calls a method with no code, or it throws.
-  The function of the VM then looks at the frames. If the frame of the caller is on top,
+- **When the callee leaves, the caller leaves.** The code of a callee says whether it returned. It
+  leaves without that whenever something else has to happen: it calls a method with no code, or it
+  throws. The VM then looks at the frames (`runtime::back_from_a_call`). If the frame of the caller is on top,
   at the instruction after the call, the callee returned, and the caller goes on. If not,
   the caller leaves too, and so on down to the loop. The frames are right, so the loop goes
   on from them: it enters each caller again after its call, or finds the handler of the
@@ -422,13 +437,13 @@ sequenceDiagram
   for the constant of the instruction when the caller is compiled. `invokestatic` keeps it
   once its class is initialized. A call by a constant that no instruction has read yet goes
   by the handler, for every one of the four instructions.
-- **The poll.** A call is counted for the poll of the safepoint as the interpreter counts an
-  instruction.
+- **The poll.** A call looks at the two flags of a poll (§4.5), so a recursion with no loop stops
+  for the VM too. A call that the VM makes is counted as the interpreter counts an instruction.
 - **`invokevirtual` and `invokeinterface`.** The method is the one that the interpreter
   keeps for the constant of the instruction and the class of the object
-  ([architecture.md](architecture.md) §5.1): the function of the VM looks it up at each
-  call (`runtime::call_virtual`, `runtime::call_interface`), for every class that the
-  instruction has met. A call that the function cannot make is made by the handler, from
+  ([architecture.md](architecture.md) §5.1). The code asks the object for its class, and calls the
+  method of the first two classes that the instruction met by itself. For any other, the function of
+  the VM looks the method up at each call (`runtime::call_virtual`, `runtime::call_interface`). A call that the function cannot make is made by the handler, from
   that function: on null, on an object of a class that the instruction has not met, and of
   a native method or a `synchronized` one. The code does not leave for it. Where the
   instruction has met one class or two, the code asks the object for its class first, and
@@ -437,7 +452,7 @@ sequenceDiagram
   of compiled code too. A call with no room leaves: the loop then runs the callee with no
   machine frame, up to the limit of the Java stack.
 - **A small method inside its caller.** A call makes a frame and takes it away, which is
-  some 540 machine instructions for a method that reads a field. Where the method of a
+  some 150 machine instructions. Where the method of a
   call is small and has no place where the VM can look at its frame (§2), the code of the
   caller has the instructions of the method in itself, and no frame is made
   (`translate/inside.rs`).
@@ -550,6 +565,8 @@ Generated code can read only memory whose layout is fixed:
 |---|---|
 | a slot of a frame | a word for the tag, a word for the value |
 | the slots of a frame | a pointer handed to the code. The slots do not move while the frame lives. |
+| the frames of a run | `StackFrames` and `StackFrame` have a fixed layout. The code gets where each field is as it is made (`StackFrames::PLACES`), and where the frames are from the context. |
+| the code of another method | a pointer at a fixed place, null until the method has code, read at each call: code that is made later is called from then on |
 | the pc, the depth of the operand stack | not read: the compiler knows both at every instruction, and hands them to the VM with each call |
 | the flag of a poll | its address, in what the code is handed |
 | an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words and the id of its class. An array has its length before its elements. |
@@ -1179,10 +1196,10 @@ take the call out of the VM:
 | Step | What it changes | Status |
 |---|---|---|
 | **3.4** The slots of a thread in one piece | The arguments of a call are the first locals of its frame where they are. A call allocates nothing and copies nothing (`stack/slot_stack.rs`). | open ([#1240](https://github.com/hextriclosan/rusty-jvm/pull/1240)) |
-| **3.5** The frames of a thread in one piece | A frame has a fixed layout, and the newest one is told by one pointer: machine code can make a frame and take it away (`stack/frame_stack.rs`). A run of the interpreter takes no memory of its own. | open |
-| **3.6** Returns in machine code | The code takes its frame away, and hands the value to the code that called. A frame that holds a monitor returns by the VM. | |
-| **3.7** `invokestatic` and `invokespecial` in machine code | The code makes the frame and calls the code of the method. A method with no code goes by the VM. | |
-| **3.8** `invokevirtual` and `invokeinterface` in machine code | by the classes the instruction has met, as for a method inside its caller | |
+| **3.5** The frames of a thread in one piece | A frame has a fixed layout, and the newest one is told by one pointer: machine code can make a frame and take it away (`stack/frame_stack.rs`). A run of the interpreter takes no memory of its own. | open ([#1242](https://github.com/hextriclosan/rusty-jvm/pull/1242)) |
+| **3.6** Returns in machine code | The code takes its frame away, and hands the value to the code that called. A frame that holds a monitor returns by the VM (`translate/frames.rs`). | open, one pull request with the two below |
+| **3.7** `invokestatic` and `invokespecial` in machine code | The code makes the frame and calls the code of the method. A method with no code goes by the VM. | open |
+| **3.8** `invokevirtual` and `invokeinterface` in machine code | by the first two classes that the instruction has met. A call on an object of a third class goes by the VM, and its return does not. | open |
 
 Machine instructions of a call with its return, compiled, in a loop:
 
@@ -1191,6 +1208,7 @@ Machine instructions of a call with its return, compiled, in a loop:
 | before 3.4 | 611 | 665 | 919 | 794 |
 | 3.4 | 515 | 571 | 815 | 686 |
 | 3.5 | 507 | 558 | 815 | 690 |
+| 3.6 to 3.8 | 149 | 172 | 440 | 197 |
 
 ### Phase 4: values in registers
 

@@ -88,6 +88,11 @@ pub(crate) struct Frames {
 }
 
 impl Frames {
+    /// Where the fields are that compiled code reads and writes.
+    pub(crate) const NEXT_AT: usize = std::mem::offset_of!(Frames, next);
+    pub(crate) const END_AT: usize = std::mem::offset_of!(Frames, end);
+    pub(crate) const OLDEST_AT: usize = std::mem::offset_of!(Frames, oldest);
+
     /// `frames`, of no thread, with room for some more.
     #[cfg(test)]
     pub(crate) fn of_no_thread(frames: Vec<StackFrame>) -> Self {

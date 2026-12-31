@@ -194,7 +194,16 @@ fn translated(
     slots: frame::Slots,
     refs: Option<&'static Refs>,
 ) -> std::result::Result<(runtime::Compiled, log::Made), String> {
-    let translated = translate::translate(generator()?, method.code(), &blocks, slots, refs)?;
+    let of_the_method = translate::frames::OfTheMethod::of(method);
+    let translated = translate::translate(
+        generator()?,
+        method.code(),
+        &blocks,
+        slots,
+        refs,
+        of_the_method,
+    )?;
+
     let compiled = runtime::Compiled::new(translated.entry, blocks, translated.waiting);
     Ok((compiled, translated.made))
 }

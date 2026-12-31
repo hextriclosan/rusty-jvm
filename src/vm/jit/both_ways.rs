@@ -10,6 +10,7 @@ use super::blocks::{Blocks, Constants};
 use super::frame::Slots;
 use super::log::Made;
 use super::runtime::{enter, step_up_to, Compiled, CALLED, ENTERED, POLLED, STOPS_AT};
+use super::translate::frames::OfTheMethod;
 use crate::vm::execution_engine::bytecode::Instructions;
 use crate::vm::execution_engine::engine::Run;
 use crate::vm::execution_engine::opcode::*;
@@ -134,8 +135,15 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
     let blocks = blocks_of(method);
     let generator = super::generator().unwrap();
     let slots = Slots::new(LOCALS);
-    let translated =
-        super::translate::translate(generator, bytecode, &blocks, slots, None).unwrap();
+    let translated = super::translate::translate(
+        generator,
+        bytecode,
+        &blocks,
+        slots,
+        None,
+        OfTheMethod::of(method),
+    )
+    .unwrap();
     method
         .jit()
         .keep(Compiled::new(translated.entry, blocks, translated.waiting));
@@ -147,9 +155,16 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
 pub(super) fn made_of(bytecode: &[u8]) -> Made {
     let blocks = blocks_of(method_of(bytecode, Vec::new()));
     let generator = super::generator().unwrap();
-    super::translate::translate(generator, bytecode, &blocks, Slots::new(LOCALS), None)
-        .unwrap()
-        .made
+    super::translate::translate(
+        generator,
+        bytecode,
+        &blocks,
+        Slots::new(LOCALS),
+        None,
+        OfTheMethod::BY_THE_VM,
+    )
+    .unwrap()
+    .made
 }
 
 /// A frame as a test compares it with another: where it is, its locals, and what is on its
@@ -190,6 +205,7 @@ impl BothWays {
             &blocks,
             slots,
             refs,
+            OfTheMethod::BY_THE_VM,
             [step_up_to, step_up_to],
         )
         .unwrap();
@@ -858,8 +874,15 @@ impl Calls {
         let generator = super::generator().unwrap();
         let slots = Slots::new(method.locals());
         let refs = Some(self.refs);
-        let translated =
-            super::translate::translate(generator, method.code(), &blocks, slots, refs).unwrap();
+        let translated = super::translate::translate(
+            generator,
+            method.code(),
+            &blocks,
+            slots,
+            refs,
+            OfTheMethod::of(method),
+        )
+        .unwrap();
         method
             .jit()
             .keep(Compiled::new(translated.entry, blocks, translated.waiting));
@@ -886,7 +909,33 @@ fn run_the_calls(
     let called = CALLED.with(|called| called.get()) - called_before;
     assert_eq!(by_the_code, by_the_interpreter);
     assert!(with_code.is_empty() || by_the_code.is_err());
+
+    // The frame of a test has slots of its own, so each call and each return of it is made by the
+    // VM. With the frame in the memory of a thread, the code makes them by itself.
+    let (by_itself, _) = run_the_calls_by_code(method, &set_up);
+    assert_eq!(by_itself, by_the_interpreter);
     (by_the_code, entered, called)
+}
+
+/// Runs a frame of `method`, as `set_up` leaves its locals, to the end by the loop of a run with the
+/// compiler on, as the first frame of a run of this thread: the code makes the frames of its calls
+/// by itself then. Returns how it ended, and how many calls the VM made for the code all the same.
+fn run_the_calls_by_code(
+    method: &'static FrameMethod,
+    set_up: impl Fn(&mut StackFrame),
+) -> (Ended, usize) {
+    let mut frames = StackFrames::new_segment();
+    let used_before = frames.stack_used();
+    set_up(frames.new_frame_of(method, &[], &[]).unwrap());
+    let called_before = CALLED.with(|called| called.get());
+    let (ended, _) = with_the_compiler(&mut frames);
+    let called = CALLED.with(|called| called.get()) - called_before;
+    if ended.is_ok() {
+        // each frame was taken away again, and its charge with it
+        assert!(frames.is_empty());
+        assert_eq!(frames.stack_used(), used_before);
+    }
+    (ended, called)
 }
 
 ///  0 iload_0, iconst_2, imul, ireturn
@@ -919,6 +968,24 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
         // method: the loop was not asked again, neither for the call nor for the return.
         assert_eq!((entered, called), (1, 1), "{n}");
     }
+}
+
+#[test]
+fn should_make_the_frame_of_a_call_and_take_it_away_in_machine_code() {
+    let class = Calls::new();
+    let twice = class.method(1, "(I)I", &TWICE, Vec::new(), Called::Static);
+    let caller = class.method(2, "(I)I", &TWICE_AND_ONE, Vec::new(), Called::Static);
+    class.compile(twice);
+    class.compile(caller);
+    let of_21 = || run_the_calls_by_code(caller, |frame| frame.set_local(0, 21));
+    assert_eq!(of_21(), (Ok(vec![43]), 0));
+
+    // with something in the way, the VM makes the call
+    JavaThread::set_stack(0, usize::MAX);
+    let with_no_room = run_the_calls_by_code(caller, |frame| frame.set_local(0, 21));
+    JavaThread::set_stack(0, 0);
+    assert_eq!(with_no_room.0, Ok(vec![43]));
+    assert_eq!(of_21(), (Ok(vec![43]), 0));
 }
 
 #[test]
@@ -966,6 +1033,7 @@ fn should_count_the_instructions_that_wait_as_it_makes_the_code() {
             &blocks,
             Slots::new(LOCALS),
             refs,
+            OfTheMethod::BY_THE_VM,
         )
         .unwrap();
         // the door counts the same, with no code made
