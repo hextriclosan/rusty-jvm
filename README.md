@@ -183,6 +183,7 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xms<size>` | Size the heap starts with |
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
+| `-XX:ParallelGCThreads=<n>` | How many threads collect the garbage of a large heap: as many as the machine has processors by default, up to 8 |
 | `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code. The code does a part of the instructions by itself, and the others still by the interpreter. A program gives the same results. Loops, fields, arrays and calls are faster with it |
 | `-Xint` | Turn the just-in-time compiler off, which it is by default |
 | `-Xcomp` | With `-Xjit`: compile every method before its first call |

@@ -1308,10 +1308,10 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | merged ([#1259](https://github.com/hextriclosan/rusty-jvm/pull/1259)) |
 | one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | open ([#1260](https://github.com/hextriclosan/rusty-jvm/pull/1260)) |
 | casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | open ([#1261](https://github.com/hextriclosan/rusty-jvm/pull/1261)) |
-| `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | in work |
+| `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | open ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
 | calls that cost less, and more methods inside: those that make objects or call others | | next |
 | other natives that many calls go to | | next |
-| the pauses of the collector: a third of a second each, up to a tenth of the time | | next |
+| the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | in work |
 
 Locals in registers (4.2) were tried, and changed nothing for the start of a server. They come
 back when the calls are cheaper, by the same measure.

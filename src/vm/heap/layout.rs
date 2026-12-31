@@ -12,10 +12,12 @@
 //! offset of eight times its place from the start of the block. See `docs/object_layout.md`.
 
 use crate::vm::commons::tables::IndexMap;
+use crate::vm::gc::Traced;
 use crate::vm::heap::java_instance::ObjectKind;
 use crate::vm::helper::{i64_to_vec, is_reference, vec_to_i64};
 use jdescriptor::TypeDescriptor;
 use std::sync::atomic::AtomicI32;
+use std::sync::OnceLock;
 
 /// The words of a block before its fields: the header.
 pub(crate) const HEADER_WORDS: usize = 1;
@@ -100,6 +102,8 @@ pub(crate) struct Layout {
     kinds: Box<[Kind]>,
     /// Whether the instances are finalized: a byte, one or zero.
     has_finalizer: bool,
+    /// How the collector follows the references of the instances, once it met one.
+    traced: OnceLock<Traced>,
 }
 
 impl Layout {
@@ -160,6 +164,7 @@ impl Layout {
             references: references.into(),
             kinds: kinds.into(),
             has_finalizer: false,
+            traced: OnceLock::new(),
         }
     }
 
@@ -172,6 +177,11 @@ impl Layout {
     /// Whether the instances are finalized.
     pub(crate) fn has_finalizer(&self) -> bool {
         self.has_finalizer
+    }
+
+    /// What the collector keeps for the class.
+    pub(crate) fn traced(&self) -> &OnceLock<Traced> {
+        &self.traced
     }
 
     /// Where the `Class` object of the class is kept.

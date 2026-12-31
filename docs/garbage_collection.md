@@ -34,6 +34,39 @@ object. That is a VM bug — an object given up too early before, or something t
 reference that is none — and nothing can be trusted to be garbage then. The error names the
 reference and what held it.
 
+### The threads of a pause
+
+Nothing else runs while the world is stopped, so on a heap with 50,000 objects or more some
+threads of the VM work together (`vm/commons/together.rs`): as many as the machine has
+processors, up to 8, or as many as `-XX:ParallelGCThreads` says. They are started for a pause and
+end with it.
+
+| The step | How it is shared |
+|---|---|
+| listing the roots of the classes (§2) | each thread takes 64 classes at a time |
+| marking (`vm/gc/marks.rs`) | each thread has a list of the objects that it is to go on from. One that has none left takes 256 from a pool, to which the others give while somebody waits there. When all wait, everything is marked. |
+| the sweep | each thread takes a piece of the table with 16,384 slots at a time, and frees the dead objects of it |
+
+```mermaid
+sequenceDiagram
+    participant A as a thread
+    participant P as the pool
+    participant B as another thread
+    A->>P: takes some roots
+    B->>P: takes some roots
+    Note over A,B: each marks what its objects refer to, and goes on from that
+    B->>P: has none left, and waits
+    A->>P: gives 256 of its objects
+    P->>B: takes them
+    A->>P: has none left
+    B->>P: has none left: all wait, and all are done
+```
+
+The bit of an object is set in one step. So one thread has the object that two find at the same
+time, and no object is gone on from twice. Which thread finds what is chance, and a program must
+not see it: the reference objects that are found are put in the order of their numbers before any
+is cleared (§3), and so are the numbers of the dead.
+
 ### Reference numbers
 
 A reference is a number of 31 bits, and there are no more of them than that. So the number of
