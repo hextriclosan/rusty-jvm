@@ -15,16 +15,18 @@
 //!
 //! Whether an object is one of a class is what the class of the object tells, and the
 //! interpreter keeps each answer that it finds with the constant that names the class
-//! (`ClassRef`). For `checkcast` and `instanceof` the code calls a function of the VM with
-//! that class (`runtime::cast`), which looks the answer up by the class of the object. Where
-//! no answer is kept yet, and where an object cannot be cast, the code leaves, and the
-//! interpreter does the instruction: it finds the answer and keeps it, or throws the
+//! (`ClassRef`). For `checkcast` and `instanceof` the code asks a function of the VM with
+//! that class (`runtime::cast`), which looks the answer up by the class of the object, and looks
+//! at no frame. Where no answer is kept yet, and where an object cannot be cast, the code leaves,
+//! and the interpreter does the instruction: it finds the answer and keeps it, or throws the
 //! `ClassCastException` with its message. An instruction whose constant no instruction
 //! has read yet goes by the handler.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::{class_of_a_cast, layout_of_new};
+use crate::vm::jit::runtime::{class_of_a_cast, layout_of_new, IS_ONE, NOT_TOLD};
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{types, InstBuilder};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is one of this file whose class is kept. Returns
@@ -40,22 +42,37 @@ pub(super) fn translate(
         return false;
     }
     let index = u16::from_be_bytes([operands[0], operands[1]]);
-    let left = if op == NEW {
+    if op == NEW {
         let Some(layout) = code.refs.and_then(|refs| layout_of_new(refs, index)) else {
             return false;
         };
-        code.instance(layout, pc, depth)
-    } else {
-        let kept = code.refs.and_then(|refs| class_of_a_cast(refs, index));
-        let (Some(class), Some(top)) = (kept, depth.checked_sub(1)) else {
-            return false;
-        };
-        // the function reads the reference off the frame, and writes its answer there
-        code.write_back(depth);
-        let place = code.place_of(code.of_the_stack(top));
-        code.cast(op == CHECKCAST, place, class)
+        let left = code.instance(layout, pc, depth);
+        code.leave_if(left, pc, depth);
+        return true;
+    }
+    let kept = code.refs.and_then(|refs| class_of_a_cast(refs, index));
+    let (Some(class), Some(top)) = (kept, depth.checked_sub(1)) else {
+        return false;
     };
-    code.leave_if(left, pc, depth);
+    let top = code.of_the_stack(top);
+    let reference = code.value_of(top);
+    let is_one = code.is_one_of(reference, class, op == CHECKCAST);
+    // the interpreter finds an answer that is not kept, and throws for a cast that is wrong
+    let fails = match op {
+        CHECKCAST => code
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, is_one, IS_ONE),
+        _ => code
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::Equal, is_one, NOT_TOLD),
+    };
+    code.leave_if(fails, pc, depth);
+    if op == INSTANCEOF {
+        let is_one = code.builder.ins().ireduce(types::I32, is_one);
+        code.put_value(top, is_one);
+    }
     true
 }
 

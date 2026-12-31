@@ -47,6 +47,12 @@ impl Slots {
         }
     }
 
+    /// How many slots the first local of a method inside is above the first slot of the operand
+    /// stack of the frame.
+    pub(super) fn first_above_the_bottom(self) -> usize {
+        self.first_local - self.of_the_frame
+    }
+
     /// The slots of the `count` locals from the local `index` on, by the first of them.
     /// `None` if the method has no such locals: code that names one is not what a compiler
     /// of Java makes, and no machine code is made of it.

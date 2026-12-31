@@ -195,7 +195,8 @@ fn should_tell_the_machine_that_it_generates_code_for() {
     // With -Xjit the VM makes its code generator ready and has it try itself: it generates a
     // small function and runs it. -Xlog:jit then tells, before anything else, the machine that
     // the code is for, as Cranelift names it: the one that the VM was built for.
-    let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
+    let (logged, written) =
+        run_with_log(&["-Xjit", "-XX:-Inline", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
     let machine = logged
         .first()
@@ -262,7 +263,8 @@ fn should_name_a_method_as_hot_once_when_its_count_gets_to_the_threshold() {
     if every_test_is_told_when_to_compile() {
         return;
     }
-    let (logged, written) = run_with_log(&["-Xjit", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
+    let (logged, written) =
+        run_with_log(&["-Xjit", "-XX:-Inline", "-Xlog:jit", HOT_METHODS_EXAMPLE]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
     assert_eq!(
         hot_methods_of_the_example(&logged),
@@ -1034,7 +1036,8 @@ fn should_read_and_write_a_static_field_in_machine_code() {
     // is initialized where it is when the program is interpreted: the three ways write what
     // the reference JVM writes.
     const CLASS: &str = "samples.jit.StaticFieldsOfAClassExample";
-    let (before_it_ran, after_it_ran) = run_three_ways(
+    let (before_it_ran, after_it_ran) = run_three_ways_with(
+        &["-XX:-Inline"],
         CLASS,
         &[
             "round 1: true -2 b -1000 100000 1.5 10000000000 0.3333333333333333 text 1 1 -1",
@@ -1221,14 +1224,13 @@ fn should_make_an_object_by_a_function() {
     let by_a_function = by_a_function_of;
 
     // With a threshold of 2 a loop gets its code when its class of objects is initialized:
-    // the `new` goes by the function, and so does the call of the constructor. That one has
-    // the constructor above it, which is that of `Object` and does nothing, in itself: it
-    // calls no function. `late` gets its code before its class is initialized: its `new`,
+    // the `new` goes by the function. The constructor is inside the loop, with those above it.
+    // Its own code calls no function. `late` gets its code before its class is initialized: its `new`,
     // the call of its constructor and the field that it reads go by the handler.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
     if !every_method_is_compiled_before_it_runs() {
-        assert!(by_a_function(&compiled, "garbage(I)J") >= 2);
+        assert!(by_a_function(&compiled, "garbage(I)J") >= 1);
         assert_eq!(
             by_a_function(&compiled, &format!("$Node.<init>(J{NODE})V")),
             0
@@ -1370,7 +1372,8 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
     // a class that is not initialized when its caller is compiled, whose initializer runs
     // at the call. The three ways write what the reference JVM writes.
     const CLASS: &str = "samples.jit.CallsFromCodeToCodeExample";
-    let (before_it_ran, after_it_ran) = run_three_ways(
+    let (before_it_ran, after_it_ran) = run_three_ways_with(
+        &["-XX:-Inline"],
         CLASS,
         &[
             "Late is initialized",
@@ -1443,14 +1446,6 @@ fn should_call_the_code_of_a_method_from_the_code_that_calls_it() {
         }
         // the `synchronized` method reads and writes a static field, and calls nothing
         assert_eq!(by_a_function_of(&compiled, "locked(I)I"), 0);
-        // The constructor that calls the one of `Object` has it in itself. And the small
-        // static methods that only `main` calls have no code of their own: they are never
-        // called once `main` has its code.
-        let shape = "$Shape.<init>(Ljava/lang/String;J)V";
-        assert_eq!(by_a_function_of(&compiled, shape), 0);
-        for inside in ["ints(III)I", "longs(IJI)J", "doubles(DFI)D"] {
-            assert!(!names_of(&compiled).contains(&inside), "{inside}");
-        }
     }
 }
 
@@ -1537,7 +1532,8 @@ fn should_return_from_compiled_code_by_the_handler_of_the_returns() {
     // of a constructor, and out of `synchronized` methods, whose monitor another thread
     // then takes. The three ways write what the reference JVM writes.
     const CLASS: &str = "samples.jit.ReturnsFromCompiledCodeExample";
-    let (before_it_ran, after_it_ran) = run_three_ways(
+    let (before_it_ran, after_it_ran) = run_three_ways_with(
+        &["-XX:-Inline"],
         CLASS,
         &[
             "the sum: 385705080923",
@@ -1750,8 +1746,8 @@ fn should_have_a_small_method_inside_the_code_that_calls_it() {
     // With a threshold of 2 a loop gets its code when it has run a round, and has found the
     // methods that it calls. The small ones are inside it from then on.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
-    // the loop of numbers calls one method, the one with a branch
-    assert_eq!(by_a_function_of(&compiled, "numbers(I)J"), 1);
+    // the loop of numbers calls nothing
+    assert_eq!(by_a_function_of(&compiled, "numbers(I)J"), 0);
     // the methods that only a loop with code calls are never called again: no code of
     // their own
     for inside in [
@@ -1760,11 +1756,11 @@ fn should_have_a_small_method_inside_the_code_that_calls_it() {
         "half(DF)D",
         "nothing()V",
         "count(I)V",
+        // the one with a branch
+        "isSmall(I)Z",
     ] {
         assert!(!names_of(&compiled).contains(&inside), "{inside}");
     }
-    // the one with a branch is called, and has code
-    assert_compiled(&compiled, &["isSmall(I)Z"]);
     // a constructor has the one of `Object` in itself
     assert_eq!(by_a_function_of(&compiled, "$Shape.<init>(I)V"), 0);
     // A method that calls the one of its superclass is inside the loop that calls it, with
@@ -1882,15 +1878,73 @@ fn should_have_small_methods_inside_one_another_in_the_code_that_calls_them() {
     // the loop of static methods calls nothing
     assert_eq!(by_a_function_of(&compiled, "statics(I)J"), 0);
 
-    // Of the six methods that call each other, the code of the loop calls the first, which
-    // calls the second, which has the four after it inside.
-    assert_compiled(&compiled, &["six(I)I", "five(I)I"]);
-    assert_eq!(by_a_function_of(&compiled, "deep(I)J"), 1);
-    assert_eq!(by_a_function_of(&compiled, "six(I)I"), 1);
-    assert_eq!(by_a_function_of(&compiled, "five(I)I"), 0);
-    for inside in ["four(I)I", "three(I)I", "two(I)I", "one(I)I"] {
+    // the six methods that call each other are all inside the loop
+    assert_eq!(by_a_function_of(&compiled, "deep(I)J"), 0);
+    for inside in [
+        "six(I)I",
+        "five(I)I",
+        "four(I)I",
+        "three(I)I",
+        "two(I)I",
+        "one(I)I",
+    ] {
         assert!(!names.contains(&inside), "{inside}");
     }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_have_methods_with_branches_inside_the_code_that_calls_them() {
+    // A method with branches, casts and calls on objects is inside the code of its caller, but for
+    // the ways through it that are rare: those that throw, and those that never ran. There the
+    // code makes the call from its start, as it does where a check fails. The fixture has
+    // choices of numbers, a switch, a local that is a number on one way and a string on the
+    // other, constructors, setters that return their object, a field that is made the first
+    // time, and calls on objects of two classes that then meet two more. Then it takes each rare
+    // way once: a wrong argument, an index out of bounds, null, a wrong cast, a division by
+    // zero, each with the frames of its methods and their lines. A counter tells that nothing
+    // was written twice. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.MethodsWithBranchesInsideExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "40305356 7254553165781741772 24037270 26672",
+            "40305356 7254553165781741772 24037270 26672",
+            "40305356 7254553165781741772 24037270 26672",
+            "9004x3null[I",
+            "sum: 1697012 3000",
+            "IllegalArgumentException: below zero: -1 | checked:194 | oneOf:247 | thrown:221 | main:97",
+            "IllegalArgumentException: below zero: -1 | checked:194 | oneOf:247 | thrown:221 | main:97",
+            "ArrayIndexOutOfBoundsException: Index 4 out of bounds for length 4 | checked:196 | oneOf:248 | thrown:221 | main:97",
+            "ArrayIndexOutOfBoundsException: Index 4 out of bounds for length 4 | checked:196 | oneOf:248 | thrown:221 | main:97",
+            "NullPointerException: Cannot load from int array | checked:196 | oneOf:249 | thrown:221 | main:97",
+            "NullPointerException: Cannot load from int array | checked:196 | oneOf:249 | thrown:221 | main:97",
+            "ClassCastException: class java.lang.String cannot be cast to class samples.jit.MethodsWithBranchesInsideExample$Point | nameLength:202 | oneOf:250 | thrown:221 | main:97",
+            "ClassCastException: class java.lang.String cannot be cast to class samples.jit.MethodsWithBranchesInsideExample$Point | nameLength:202 | oneOf:250 | thrown:221 | main:97",
+            "NullPointerException: Cannot read field \"name\" | nameLength:203 | oneOf:251 | thrown:221 | main:97",
+            "NullPointerException: Cannot read field \"name\" | nameLength:203 | oneOf:251 | thrown:221 | main:97",
+            "NullPointerException: Cannot invoke \"String.length()\" | nameLength:203 | oneOf:252 | thrown:221 | main:97",
+            "NullPointerException: Cannot invoke \"String.length()\" | nameLength:203 | oneOf:252 | thrown:221 | main:97",
+            "ArithmeticException: / by zero | share:207 | oneOf:253 | thrown:221 | main:97",
+            "ArithmeticException: / by zero | share:207 | oneOf:253 | thrown:221 | main:97",
+            "1697012 4794",
+            "late: 21991 500",
+            "written: 5294",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+    // the methods of the loop of numbers are inside it
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    let names = names_of(&compiled);
+    for inside in ["clamp(JJJ)J", "larger(DD)D", "days(I)I"] {
+        assert!(!names.contains(&inside), "{inside}");
+    }
+    assert_eq!(by_a_function_of(&compiled, "numbers(I)J"), 0);
 }
 
 #[test]
@@ -2181,7 +2235,13 @@ fn should_count_each_call_and_each_loop_round_up_to_the_threshold_of_the_option(
         return;
     }
     let threshold = format!("-XX:CompileThreshold={threshold}");
-    let (logged, written) = run_with_log(&["-Xjit", &threshold, "-Xlog:jit", HOT_METHODS_EXAMPLE]);
+    let (logged, written) = run_with_log(&[
+        "-Xjit",
+        &threshold,
+        "-XX:-Inline",
+        "-Xlog:jit",
+        HOT_METHODS_EXAMPLE,
+    ]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
     assert_eq!(hot_methods_of_the_example(&logged), hot);
 }
@@ -2283,7 +2343,8 @@ fn should_have_the_known_methods_of_the_jdk_in_machine_code() {
     // kind of NaN, in loops, in small methods that are inside their callers, and with other
     // values below on the operand stack. The three ways write what the reference JVM writes.
     const CLASS: &str = "samples.jit.KnownMethodsExample";
-    let (_, after_it_ran) = run_three_ways(
+    let (_, after_it_ran) = run_three_ways_with(
+        &["-XX:-Inline"],
         CLASS,
         &[
             "0.0: 0.0 0.0 0.0 0.0 0.0",
