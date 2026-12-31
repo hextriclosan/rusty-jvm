@@ -3,14 +3,22 @@ use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::clazz_ref;
 use crate::vm::monitor;
+use std::sync::atomic::Ordering;
 
 /// `java.lang.Object.getClass()Ljava/lang/Class;`
 pub(crate) fn get_class(obj_ref: i32) -> Result<i32> {
+    // what describes the object keeps the answer, for the next object of its class
+    let kept = HEAP.inspect(obj_ref, |object| object.mirror());
+    match kept.map(|kept| kept.load(Ordering::Relaxed)) {
+        Some(mirror) if mirror != 0 => return Ok(mirror),
+        _ => {}
+    }
     let instance_name = HEAP.get_instance_name(obj_ref)?;
-
-    let reflection_ref = clazz_ref(&instance_name)?;
-
-    Ok(reflection_ref)
+    let mirror = clazz_ref(&instance_name)?;
+    if let Some(kept) = kept {
+        kept.store(mirror, Ordering::Relaxed);
+    }
+    Ok(mirror)
 }
 
 /// `java.lang.Object.clone()Ljava/lang/Object;`

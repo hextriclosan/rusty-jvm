@@ -32,7 +32,7 @@
 
 use super::{frames, inside, known, Call, Code};
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, method_of_a_call};
+use crate::vm::jit::runtime::{constant_of_a_call_on_an_object, is_get_class, method_of_a_call};
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
 
@@ -57,6 +57,10 @@ pub(super) fn translate(
     let Some((call, called)) = call_by(code.refs, op, operands) else {
         return false;
     };
+    if call == Call::Virtual && is_get_class(called) {
+        known::get_class(code, pc, depth);
+        return true;
+    }
     // a small method that the VM never looks into is no call: the code has its instructions
     let has_it_inside = inside::translate(code, call, called, pc, depth);
     if has_it_inside

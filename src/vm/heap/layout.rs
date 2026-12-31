@@ -15,6 +15,7 @@ use crate::vm::commons::tables::IndexMap;
 use crate::vm::heap::java_instance::ObjectKind;
 use crate::vm::helper::{i64_to_vec, is_reference, vec_to_i64};
 use jdescriptor::TypeDescriptor;
+use std::sync::atomic::AtomicI32;
 
 /// The words of a block before its fields: the header.
 pub(crate) const HEADER_WORDS: usize = 1;
@@ -79,6 +80,9 @@ pub(crate) struct Field {
 #[repr(C)]
 pub(crate) struct Layout {
     kind: ObjectKind,
+    /// The `Class` object of the class: zero until an instance was asked for it. A class has the
+    /// same one for good, and the class holds it: this is a copy of its reference, and no root.
+    mirror: AtomicI32,
     /// How many words a block has, the header counted in. It is read with the kind wherever
     /// the heap lends an instance, and so is next to it.
     words: usize,
@@ -104,6 +108,9 @@ impl Layout {
     /// both before it reads a word of it.
     pub(crate) const KIND_AT: usize = std::mem::offset_of!(Layout, kind);
     pub(crate) const WORDS_AT: usize = std::mem::offset_of!(Layout, words);
+    /// Where a layout has the `Class` object of its class, 32 bits, or zero: the code asks an
+    /// object for it where the program calls `getClass`.
+    pub(crate) const MIRROR_AT: usize = std::mem::offset_of!(Layout, mirror);
     /// Where a layout has the id of its class: the code asks an object for it at a call that
     /// goes by the class of the object.
     pub(crate) const CLASS_AT: usize = std::mem::offset_of!(Layout, klass_id);
@@ -145,6 +152,7 @@ impl Layout {
             .collect();
         Self {
             kind: ObjectKind::Instance,
+            mirror: AtomicI32::new(0),
             klass_id,
             size,
             classes,
@@ -164,6 +172,11 @@ impl Layout {
     /// Whether the instances are finalized.
     pub(crate) fn has_finalizer(&self) -> bool {
         self.has_finalizer
+    }
+
+    /// Where the `Class` object of the class is kept.
+    pub(crate) fn mirror(&self) -> &AtomicI32 {
+        &self.mirror
     }
 
     pub(crate) fn klass_id(&self) -> usize {

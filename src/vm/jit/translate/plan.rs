@@ -13,8 +13,8 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{moved, Blocks, Constants};
 use crate::vm::jit::runtime::{
-    class_of_a_cast, has_met_a_class, loaded_constant, method_of_a_call, method_of_the_class,
-    method_to_have_inside, methods_of_objects, notes_a_finalizer, ToldBy,
+    class_of_a_cast, has_met_a_class, is_get_class, loaded_constant, method_of_a_call,
+    method_of_the_class, method_to_have_inside, methods_of_objects, notes_a_finalizer, ToldBy,
 };
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
@@ -486,6 +486,12 @@ impl Run<'_> {
         let chunks = called.argument_chunks() + usize::from(op != INVOKESTATIC);
         let returns = Returns::by(called.signature())?;
         if known.flatten().is_some() {
+            self.state.pop(chunks);
+            self.state.push(returns.slots());
+            return Some(());
+        }
+        if op == INVOKEVIRTUAL && is_get_class(called) {
+            self.can_give_up()?;
             self.state.pop(chunks);
             self.state.push(returns.slots());
             return Some(());
