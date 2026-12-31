@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["jvm", "java", "bytecode", "interpreter", "virtual-machine"]
 categories = ["command-line-utilities", "emulators", "compilers"]
 license = "MIT"
-exclude = [".*", "tests/**", "utils/**", "Cross.toml", "renovate.json", "rustfmt.toml"]
+exclude = [".*", "tests/**", "docs/images/**", "utils/**", "Cross.toml", "renovate.json", "rustfmt.toml"]
 
 [workspace]
 members = ["jclassfile", "jclassmodel", "jdescriptor", "jimage-rs", "jniname", "tests/jni_test_lib"]
