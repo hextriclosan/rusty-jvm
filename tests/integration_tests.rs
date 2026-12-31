@@ -6181,6 +6181,20 @@ ref value = d
 }
 
 #[test]
+fn should_access_a_field_by_a_method_handle() {
+    // Fields of every type read and written through method handles: of an object of a class
+    // below the one that declares the field, with a field of the same name in both classes, and
+    // static ones, the first of which initializes its class. A handle that is called on null
+    // throws. The records of the fixture, whose methods go over their fields by handles, are
+    // written out, compared, and the keys of a map. Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.methodhandle.fields.FieldHandlesExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_run_an_access_of_the_types_of_its_var_handle_in_a_frame() {
     // Accesses that are written with the types of the handle: of fields of each width, static
     // fields, one of them of a class that the access initializes, and elements of arrays. What

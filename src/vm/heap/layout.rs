@@ -92,6 +92,8 @@ pub(crate) struct Layout {
     classes: IndexMap<String, IndexMap<String, Field>>,
     /// The words that hold a reference.
     references: Box<[usize]>,
+    /// What each word after the header holds.
+    kinds: Box<[Kind]>,
 }
 
 impl Layout {
@@ -114,6 +116,7 @@ impl Layout {
     ) -> Self {
         let mut words = HEADER_WORDS;
         let mut references = Vec::new();
+        let mut kinds = Vec::new();
         let classes = classes
             .into_iter()
             .map(|(class_name, declared)| {
@@ -127,6 +130,7 @@ impl Layout {
                         if field.kind == Kind::Reference {
                             references.push(field.word);
                         }
+                        kinds.push(field.kind);
                         words += 1;
                         (field_name, field)
                     })
@@ -141,6 +145,7 @@ impl Layout {
             classes,
             words,
             references: references.into(),
+            kinds: kinds.into(),
         }
     }
 
@@ -196,6 +201,11 @@ impl Layout {
     /// none of that name or the instance has no such class.
     pub(crate) fn declared_field(&self, class_name: &str, field_name: &str) -> Option<Field> {
         self.classes.get(class_name)?.get(field_name).copied()
+    }
+
+    /// What the word `word` holds. `None` for the header and for a word past the last.
+    pub(crate) fn kind_of_word(&self, word: usize) -> Option<Kind> {
+        self.kinds.get(word.checked_sub(HEADER_WORDS)?).copied()
     }
 
     /// The class that declares the field in the word `word`, and the name of the field. `None`
@@ -394,5 +404,15 @@ mod tests {
         assert!(layout.references().is_empty());
         assert_eq!(layout.field_at(1), None);
         assert_eq!(layout.fields().count(), 0);
+    }
+
+    #[test]
+    fn should_tell_what_a_word_holds_by_its_number() {
+        let layout = of_a_child();
+        assert_eq!(layout.kind_of_word(0), None); // the header
+        for (_, name, field) in layout.fields() {
+            assert_eq!(layout.kind_of_word(field.word), Some(field.kind), "{name}");
+        }
+        assert_eq!(layout.kind_of_word(layout.words()), None);
     }
 }

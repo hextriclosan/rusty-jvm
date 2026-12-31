@@ -9,7 +9,7 @@
 use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::heap::by_class::ByClass;
-use crate::vm::heap::layout::{chunks, to_word, Field, Layout};
+use crate::vm::heap::layout::{chunks, to_word, Field, Kind, Layout};
 use crate::vm::heap::object_size;
 use crate::vm::heap::table::Kept;
 use crate::vm::heap::zeroed;
@@ -179,6 +179,11 @@ impl JavaInstance {
     /// ([`Layout::class_at`]).
     pub(crate) fn class_at(&self, depth: usize) -> Option<&'static str> {
         self.layout.class_at(depth)
+    }
+
+    /// What the word `word` holds ([`Layout::kind_of_word`]).
+    pub(crate) fn kind_of_word(&self, word: usize) -> Option<Kind> {
+        self.layout.kind_of_word(word)
     }
 
     /// The word of the field `field_name` that the class `class_name` declares itself; `None`
