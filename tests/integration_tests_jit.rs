@@ -2103,6 +2103,29 @@ fn should_cast_objects_of_many_classes_in_the_code() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_have_the_class_of_an_object_with_no_call() {
+    // What describes an object keeps the `Class` object of its class, and `getClass` in compiled
+    // code reads it there. The fixture asks objects of thirteen kinds, arrays, a lambda, a constant
+    // of an enum with a body and a `Class` among them, has `getClass` twice in an `equals` that is
+    // inside its caller, and in the methods of `EnumMap`, and asks null, which throws in the right
+    // method. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.GetClassInHotLoopsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "classes: 2448221130832160725",
+            "equal: 1200",
+            "enum maps: 36461",
+            "names: Object[] null in name Below",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_run_loops_calls_and_recursion_as_compiled_code() {
     // The first compiler makes machine code of a method that does every instruction by the
     // handler of the interpreter. The interpreter loop enters the code at the start of a

@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* With `-Xjit`, `Object.getClass` is two loads in compiled code: 32 machine instructions, where it took 1,549. `EnumMap.get` takes 173, where it took 2,112. The average tick of a Minecraft server with 256 chunks and 300 mobs takes less than the 50 ms that it has
 * With `-Xjit`, a cast and an `instanceof` are answered in compiled code: a cast takes 40 machine instructions, where it took 116, and a tick of a Minecraft server 7% fewer
 * The table of the objects is one piece of addresses, so one load leads from a reference to its object. With `-Xjit` a tick of a Minecraft server takes 9% less time, and its start 6%. The VM reserves 32 GB of addresses for it, which take no memory: a limit of the addresses of a process (`ulimit -v`) must leave room for them
 * With `-Xjit`, compiled code finds an object once for all the fields of it that it reads and writes. A tick of a Minecraft server with 300 mobs takes 60 ms, where it took 70 ms

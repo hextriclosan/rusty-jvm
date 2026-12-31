@@ -20,7 +20,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use std::alloc;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 /// An instance of a class: its fields, a word each, behind a header.
@@ -485,6 +485,9 @@ impl_atom!(AtomicU64, u64);
 #[repr(C)]
 pub(crate) struct ArrayType {
     kind: ObjectKind,
+    /// The `Class` object of the type, as `Layout::mirror` is that of a class. It is in the same
+    /// place.
+    mirror: AtomicI32,
     /// The name of the type as a descriptor: `[I`, `[Ljava/lang/String;`, `[[D`.
     name: &'static str,
     /// How many bytes an element takes.
@@ -533,6 +536,7 @@ impl ArrayType {
     /// of the just-in-time compiler, which asks an array all three before it reads or writes
     /// an element of it.
     pub(crate) const KIND_AT: usize = std::mem::offset_of!(ArrayType, kind);
+    pub(crate) const MIRROR_AT: usize = std::mem::offset_of!(ArrayType, mirror);
     pub(crate) const ELEMENT_BYTES_AT: usize = std::mem::offset_of!(ArrayType, element_bytes);
     pub(crate) const UNSIGNED_AT: usize = std::mem::offset_of!(ArrayType, unsigned);
 
@@ -541,6 +545,7 @@ impl ArrayType {
     const fn of_primitives(name: &'static str, element_bytes: usize, unsigned: bool) -> Self {
         Self {
             kind: ObjectKind::Array,
+            mirror: AtomicI32::new(0),
             name,
             element_bytes,
             references: false,
@@ -556,6 +561,7 @@ impl ArrayType {
     fn of_others(name: &'static str) -> Self {
         Self {
             kind: ObjectKind::Array,
+            mirror: AtomicI32::new(0),
             name,
             element_bytes: element_bytes(name),
             references: matches!(name.as_bytes().get(1), Some(b'L' | b'[')),
@@ -1372,6 +1378,15 @@ impl HeapValue<'_> {
         match self {
             HeapValue::Object(instance) => instance.class_key(),
             HeapValue::Arr(array) => array.class_key(),
+        }
+    }
+
+    /// The `Class` object of the class of the object, kept by what describes the object: zero until
+    /// it was asked for.
+    pub(crate) fn mirror(self) -> &'static AtomicI32 {
+        match self {
+            HeapValue::Object(instance) => instance.layout.mirror(),
+            HeapValue::Arr(array) => &array.of.mirror,
         }
     }
 

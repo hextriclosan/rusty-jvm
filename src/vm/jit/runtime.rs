@@ -508,6 +508,12 @@ pub(super) struct MethodsOfObjects {
     pub(super) chunks: usize,
 }
 
+/// Whether an `invokevirtual` by `called` calls `Object.getClass`: no class can have a method of
+/// its own with that name and descriptor, as it is final.
+pub(super) fn is_get_class(called: &MethodRef) -> bool {
+    called.signature() == "getClass:()Ljava/lang/Class;"
+}
+
 /// The methods that `called` keeps for the classes of object that its instruction has met: for a
 /// call on an object that the code may make by itself, or have the instructions of a method for
 /// (`translate/inside.rs`).
@@ -1099,6 +1105,9 @@ pub(super) struct WayToAnObject {
     /// Where what describes an object has its kind, a byte, and the kinds there are. What
     /// describes an object is the first thing in it, a pointer.
     pub(super) kind_at: i32,
+    /// Where what describes an object has the `Class` object of its class, 32 bits, which are zero
+    /// until it was asked for.
+    pub(super) mirror_at: i32,
     pub(super) kind_of_an_instance: u8,
     pub(super) kind_of_an_array: u8,
     /// Where what describes an instance has the number of its words.
@@ -1122,6 +1131,8 @@ pub(super) struct WayToAnObject {
 
 // what describes an object has its kind in one place, whichever of the two it describes
 const _: () = assert!(Layout::KIND_AT == ArrayType::KIND_AT);
+// and the `Class` object of its class
+const _: () = assert!(Layout::MIRROR_AT == ArrayType::MIRROR_AT);
 
 /// The way from a reference to a word of an instance and to an element of an array, for
 /// compiled code: as `Heap::get_object_field_word` and `Heap::get_array_element` go it.
@@ -1131,6 +1142,7 @@ pub(super) fn way_to_an_object() -> WayToAnObject {
         slots: slots as usize,
         made: cfg!(windows).then_some(made as usize),
         kind_at: Layout::KIND_AT as i32,
+        mirror_at: Layout::MIRROR_AT as i32,
         kind_of_an_instance: KIND_OF_AN_INSTANCE,
         kind_of_an_array: KIND_OF_AN_ARRAY,
         number_of_words_at: Layout::WORDS_AT as i32,
