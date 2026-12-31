@@ -6181,6 +6181,20 @@ ref value = d
 }
 
 #[test]
+fn should_run_an_access_of_the_types_of_its_var_handle_in_a_frame() {
+    // Accesses that are written with the types of the handle: of fields of each width, static
+    // fields, one of them of a class that the access initializes, and elements of arrays. What
+    // an access throws (a null object, an index out of bounds, a write of a final field) gets to
+    // the handler of the method that has the access, with that line in its stack trace. The same
+    // accesses run twenty thousand times in a loop. Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.varhandle.VarHandleOwnTypesExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_take_a_var_handle_call_by_the_types_of_its_place() {
     // Calls of a VarHandle from many places in the code, each with its own types: with the
     // types of the handle, with wider numbers, boxes and classes above and below, and with a

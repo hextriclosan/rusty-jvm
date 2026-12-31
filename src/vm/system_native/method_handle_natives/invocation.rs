@@ -178,7 +178,7 @@ pub(crate) fn invoke_exactly(
 /// `None` where the JDK could not make it: it finds the classes of the descriptor by their
 /// names, with the class loader of the program, which does not find every class that a place
 /// in the code can name. The call then goes on with no type to compare with, as it is.
-fn type_of_the_call(call_site: &MethodRef) -> Result<Option<i32>> {
+pub(super) fn type_of_the_call(call_site: &MethodRef) -> Result<Option<i32>> {
     if let Some(kept) = call_site.type_of_the_call() {
         return Ok(kept);
     }

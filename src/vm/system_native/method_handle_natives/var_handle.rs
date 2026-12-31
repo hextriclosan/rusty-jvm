@@ -1,9 +1,11 @@
+use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers::{
     set_pending_class_cast_exception, set_pending_null_pointer_exception,
     set_pending_wrong_method_type_exception,
 };
 use crate::vm::execution_engine::executor::Executor;
+use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{Element, HeapValue};
 use crate::vm::helper::{i32toi64, i64_to_vec, vec_to_i64};
@@ -12,12 +14,14 @@ use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::known_field::KnownField;
+use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_value::StackValueKind;
+use crate::vm::system_native::method_handle_natives::invocation::type_of_the_call;
 use crate::vm::system_native::method_handle_natives::member_name::MemberName;
 use crate::vm::system_native::method_handle_natives::method_type::MethodType;
 use jdescriptor::{MethodDescriptor, TypeDescriptor};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 const VAR_HANDLE: &str = "java/lang/invoke/VarHandle";
 const VAR_FORM: &str = "java/lang/invoke/VarForm";
@@ -28,6 +32,8 @@ const OBJECT: &str = "java/lang/Object";
 static FORM: KnownField = KnownField::new(VAR_HANDLE, "vform");
 /// Whether a handle has exact behavior.
 static EXACT: KnownField = KnownField::new(VAR_HANDLE, "exact");
+/// The table of a handle: for each type of access, the types it takes, once asked for.
+static METHOD_TYPES: KnownField = KnownField::new(VAR_HANDLE, "methodTypeTable");
 /// The table of a form: for each access mode, the member that implements it, once resolved.
 static MEMBER_NAMES: KnownField = KnownField::new(VAR_FORM, "memberName_table");
 
@@ -77,6 +83,14 @@ const ACCESS_MODES: [(&str, AccessType); 31] = [
     ("getAndBitwiseXorAcquire", AccessType::GetAndUpdate),
 ];
 
+/// The ordinal of each access mode and the type of access it is, by its name.
+static BY_NAME: LazyLock<HashMap<&str, (usize, AccessType)>> = LazyLock::new(|| {
+    let modes = ACCESS_MODES.iter().enumerate();
+    modes
+        .map(|(ordinal, (name, access_type))| (*name, (ordinal, *access_type)))
+        .collect()
+});
+
 /// Backs every signature-polymorphic access mode of `VarHandle`: `get`, `setVolatile`,
 /// `compareAndSet`, `getAndAdd` and the rest.
 ///
@@ -86,8 +100,12 @@ const ACCESS_MODES: [(&str, AccessType); 31] = [
 /// names it, as it does for the JDK; see [`implementation`]. A static field's handle wraps a direct
 /// one, which the access runs on; see [`direct_handle`].
 ///
-/// `call_site` is the descriptor the call was compiled with, when the caller has it. The arguments
-/// and the result are adapted between its types and the implementation's as `asType` adapts them,
+/// `call_site` is the constant the call was compiled with, when the caller has it. A call that is
+/// written with the types of the handle needs nothing adapted: the method gets a frame above that
+/// of the caller, and hands its result over by its return, so nothing is returned here. That is so
+/// for most calls, and one look tells it, as the JDK has one `MethodType` object for a type.
+///
+/// For any other call, the method runs to its end here. The arguments and the result are adapted between its types and the implementation's as `asType` adapts them,
 /// and a call site of types that cannot be, or any other than the handle's own for a handle with
 /// exact behavior, raises `WrongMethodTypeException`. A call used as a statement has a call site
 /// that returns `void`, and its result is dropped.
@@ -95,22 +113,27 @@ const ACCESS_MODES: [(&str, AccessType); 31] = [
 /// An exception the access raises is left pending, and nothing is returned.
 pub(crate) fn var_handle_access(
     access_mode: &str,
-    call_site: Option<&MethodDescriptor>,
+    call_site: Option<&MethodRef>,
     args: &[i32],
 ) -> Result<Vec<i32>> {
     let (&handle_ref, coordinates_and_values) = args.split_first().ok_or_else(|| {
         Error::new_execution(&format!("VarHandle.{access_mode}: no VarHandle to access"))
     })?;
-    let (ordinal, access_type) = ACCESS_MODES
-        .iter()
-        .enumerate()
-        .find(|(_, (name, _))| *name == access_mode)
-        .map(|(ordinal, (_, access_type))| (ordinal, *access_type))
-        .ok_or_else(|| {
-            Error::new_native(&format!(
-                "Unknown polymorphic-signature native method: {VAR_HANDLE}:{access_mode}"
-            ))
-        })?;
+    let (ordinal, access_type) = *BY_NAME.get(access_mode).ok_or_else(|| {
+        Error::new_native(&format!(
+            "Unknown polymorphic-signature native method: {VAR_HANDLE}:{access_mode}"
+        ))
+    })?;
+
+    if let Some(call_site) = call_site {
+        let of_the_call = type_of_the_call(call_site)?;
+        if of_the_call == Some(type_of_an_access(handle_ref, access_type)?) {
+            let direct_ref = direct_handle(handle_ref)?;
+            let implementation = implementation(direct_ref, ordinal)?;
+            return run_in_a_frame(implementation, direct_ref, args).map(|()| vec![]);
+        }
+    }
+    let call_site = call_site.map(MethodRef::types_of_the_call).transpose()?;
 
     // The type of a call to a handle with exact behavior is checked first, before the access
     // initializes a class or finds its mode unsupported, as `checkAccessModeThenIsDirect` does.
@@ -178,6 +201,36 @@ pub(crate) fn var_handle_access(
             .map(Value::into_result)
             .unwrap_or_default(),
     )
+}
+
+/// Puts a frame of `implementation` above that of the caller, on `args`, the arguments of the call,
+/// with the handle `direct_ref` in the place of the first of them. The interpreter runs it next.
+fn run_in_a_frame(implementation: &JavaMethod, direct_ref: i32, args: &[i32]) -> Result<()> {
+    /// The most chunks that the arguments of most accesses take: the handle, an object, an index
+    /// and two values.
+    const FEW: usize = 7;
+    let mut few = [0; FEW];
+    let mut many = Vec::new();
+    let taken = match few.get_mut(..args.len()) {
+        Some(few) => few,
+        None => {
+            many.resize(args.len(), 0);
+            &mut many[..]
+        }
+    };
+    taken.copy_from_slice(args);
+    taken[0] = direct_ref;
+    // the borrow lasts for the push of the frame only
+    JavaThread::with_top_frames_mut(|stack_frames| {
+        invoke(
+            stack_frames,
+            implementation.name_signature(),
+            SignatureOrigin::ResolvedMethod,
+            taken,
+            implementation,
+            implementation.class_name(),
+        )
+    })?
 }
 
 /// The handle an access runs on: `handle_ref` itself, or the direct handle a
@@ -278,15 +331,30 @@ fn has_exact_type(
     Ok(false)
 }
 
-/// The types of the handle for an access of `access_type`: what `VarHandle.accessModeType`
-/// gives, which is the coordinates of the variable, the values of the access and its result.
-fn access_mode_type(handle_ref: i32, access_type: AccessType) -> Result<MethodDescriptor> {
-    let type_ref = Executor::invoke_non_static_method(
+/// The `MethodType` object of the handle for an access of `access_type`. The handle keeps it in its
+/// table from the first time that `VarHandle.accessModeType` made it.
+fn type_of_an_access(handle_ref: i32, access_type: AccessType) -> Result<i32> {
+    let table_ref = METHOD_TYPES.reference(handle_ref)?;
+    if table_ref != 0 {
+        let kept = HEAP.get_array_element(table_ref, access_type as i32)?;
+        if let Some(Element::Narrow(type_ref @ 1..)) = kept {
+            return Ok(type_ref);
+        }
+    }
+    let made = Executor::invoke_non_static_method(
         VAR_HANDLE,
         "accessModeType:(I)Ljava/lang/invoke/MethodType;",
         handle_ref,
         &[(access_type as i32).into()],
-    )?[0];
+    )?;
+    let made = made.first().copied();
+    made.ok_or_else(|| Error::new_execution("VarHandle.accessModeType returned nothing"))
+}
+
+/// The types of the handle for an access of `access_type`: what `VarHandle.accessModeType`
+/// gives, which is the coordinates of the variable, the values of the access and its result.
+fn access_mode_type(handle_ref: i32, access_type: AccessType) -> Result<MethodDescriptor> {
+    let type_ref = type_of_an_access(handle_ref, access_type)?;
     let handle_type = MethodType::new(type_ref)?;
     let descriptor = format!("{}{}", handle_type.ptype_names(), handle_type.rtype_name());
     Ok(descriptor.parse()?)
