@@ -65,6 +65,8 @@ pub(crate) fn load(
                             "extnet",
                             "management",
                             "management_ext",
+                            "management_agent",
+                            "rmi",
                         ]
                         .contains(&lib_name)
                     })

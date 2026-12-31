@@ -62,7 +62,7 @@ mod room;
 mod roots;
 
 pub(crate) use history::{history, peak_used, reset_peak_used};
-pub(crate) use log::{is_logged, set_logged};
+pub(crate) use log::{is_logged, set_logged, since_the_start};
 pub(crate) use references::SoftReferences;
 pub(crate) use room::{make_room, make_room_for_array, make_room_for_arrays, out_of_memory_error};
 

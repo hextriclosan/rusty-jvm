@@ -1,12 +1,18 @@
 //! The natives of `sun.management.VMManagementImpl`, which tell of the VM as a whole.
 
 use crate::vm::error::Result;
+use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::gc;
 use crate::vm::helper::create_array_of_strings;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup::lookup_for_static_field;
 use crate::vm::system_native::properties_provider::properties::jdk_feature_version;
+#[cfg(unix)]
+use crate::vm::{
+    exception::pending_helpers::set_pending_io_exception,
+    system_native::string::get_utf8_string_by_ref,
+};
 use crate::Arguments;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -19,6 +25,8 @@ struct Start {
     millis: i64,
     /// The options the VM was started with.
     options: Vec<String>,
+    /// The main class, or the JAR, and the arguments of the program.
+    command: String,
 }
 
 static START: OnceLock<Start> = OnceLock::new();
@@ -33,7 +41,67 @@ pub(crate) fn init(arguments: &Arguments) {
         at: Instant::now(),
         millis: since_1970.unwrap_or_default().as_millis() as i64,
         options: options_of(arguments),
+        command: [arguments.entry_point()]
+            .into_iter()
+            .chain(arguments.program_args())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
     });
+}
+
+/// Starts the agent of the JDK that lets a tool as JConsole ask the beans of this VM, if a system
+/// property on the command line asks for it: any that starts with `com.sun.management`, as
+/// `com.sun.management.jmxremote.port`. The agent reads the rest of them.
+pub(crate) fn start_the_agent(arguments: &Arguments) -> Result<()> {
+    let mut names = arguments.system_properties().keys();
+    if names.any(|name| name.starts_with("com.sun.management")) {
+        Executor::invoke_static_method("jdk/internal/agent/Agent", "startAgent:()V", &[])?;
+    }
+    Ok(())
+}
+
+/// `jdk.internal.vm.VMSupport.initAgentProperties(Ljava/util/Properties;)Ljava/util/Properties;`
+///
+/// Adds to the properties what tells of the VM to a tool that attaches to it, and returns them.
+pub(crate) fn init_agent_properties(properties_ref: i32) -> Result<i32> {
+    let start = START.get();
+    let options = start.map_or_else(String::new, |start| start.options.join(" "));
+    let command = start.map_or("", |start| start.command.as_str());
+    for (name, value) in [
+        ("sun.java.command", command),
+        ("sun.jvm.flags", ""),
+        ("sun.jvm.args", options.as_str()),
+    ] {
+        Executor::invoke_non_static_method(
+            "java/util/Properties",
+            "setProperty:(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;",
+            properties_ref,
+            &[
+                StringPoolHelper::get_string(name)?.into(),
+                StringPoolHelper::create_string(value)?.into(),
+            ],
+        )?;
+    }
+    Ok(properties_ref)
+}
+
+/// `jdk.internal.agent.FileSystemImpl.isAccessUserOnly0(Ljava/lang/String;)Z`
+///
+/// Whether nobody but its owner can read, write or run the file: the agent asks it of the file with
+/// the passwords.
+#[cfg(unix)]
+pub(crate) fn is_access_user_only0(path_ref: i32) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+
+    const OTHERS: u32 = 0o077;
+    match std::fs::metadata(get_utf8_string_by_ref(path_ref)?) {
+        Ok(of) => Ok(of.mode() & OTHERS == 0),
+        Err(error) => {
+            set_pending_io_exception(&error.to_string())?;
+            Ok(false)
+        }
+    }
 }
 
 /// The options among `arguments` that are for the VM and not for the launcher: no class path, no

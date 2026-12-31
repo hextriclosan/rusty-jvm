@@ -195,6 +195,21 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-h`, `--help` | Show the help message |
 | `-V`, `--version` | Show version information |
 
+### Watching a Program with JConsole
+
+`jconsole` of the JDK shows the heap, the threads and the beans of a program that runs on `rusty-jvm`:
+
+```sh
+rusty-jvm -Dcom.sun.management.jmxremote.port=9010 \
+          -Dcom.sun.management.jmxremote.host=127.0.0.1 \
+          -Djava.rmi.server.hostname=127.0.0.1 \
+          -Dcom.sun.management.jmxremote.authenticate=false \
+          -Dcom.sun.management.jmxremote.ssl=false Main
+"$JAVA_HOME/bin/jconsole" 127.0.0.1:9010
+```
+
+With no password and no encryption, let the program listen on this machine only, as above.
+
 ## License
 `rusty-jvm` is licensed under the [MIT License](LICENSE).
 

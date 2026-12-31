@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A tool as JConsole connects to a program over JMX: with `-Dcom.sun.management.jmxremote.port=<port>` and the options beside it, the VM starts the agent of the JDK. Java serialization works, and remote calls (RMI) with it
 * With `-Xjit`, compiled code calls compiled code with nothing of the VM in between: a call with its return takes about 150 machine instructions, where it took 600. A call on an object does so for the first two classes that it has met
 * A call of a method is about 100 machine instructions cheaper, interpreted and compiled: the frames of a thread are in one piece of memory, and so are their slots, and the arguments of a call are not copied
 * A class that a class of a program names is found by the class loader of that class, where the VM always asked the system class loader. A launcher in a JAR that loads its program with a class loader of its own works: `-jar server.jar` starts a Minecraft server. A class loader finds no class that only another loader has, `Class.getModule` gives the unnamed module of the loader, and a class of arrays has the loader of its elements
