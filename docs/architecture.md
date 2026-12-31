@@ -877,9 +877,11 @@ class that a handle has two places below `Object` tells its kind with one look
 A call reads these objects by where their fields are, not by the names of the fields. Each
 field is a `KnownField` (`vm/method_area/known_field.rs`), which finds its word in the layout
 of its class the first time it is read ([object_layout.md](object_layout.md) §4). The class
-and the method are looked at where they are, and the arguments go on as they came. So a call
-through a handle reads a few words and takes the method by its number: no name is looked up,
-no string is made, and nothing is copied. Nothing is kept of a handle outside the handle, so
+and the method are looked at where they are. The arguments go on as they came, with the handle
+or a new object before them where the method takes one, and up to eight chunks of them need no
+memory of their own (`Arguments`). A linked call site keeps which chunks of its arguments hold
+a reference. So a call through a handle reads a few words and takes the method by its number:
+no name is looked up, and no string is made. Nothing is kept of a handle outside the handle, so
 nothing has to be forgotten when a handle is collected or its form is changed.
 
 One call reads its member as a whole, with its names: a virtual call of a method of a

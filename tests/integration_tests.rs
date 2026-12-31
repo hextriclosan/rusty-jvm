@@ -6181,6 +6181,19 @@ ref value = d
 }
 
 #[test]
+fn should_give_a_method_handle_few_arguments_and_many() {
+    // Call sites of lambdas that capture nothing, one value and twelve slots of values,
+    // constructors with none and with nine slots of arguments, by handles, and handles with some
+    // of their arguments bound: strings that only the call holds beside values of one slot and
+    // of two. Three hundred rounds. Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.methodhandle.manyarguments.ManyArgumentsOfHandlesExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_access_a_field_by_a_method_handle() {
     // Fields of every type read and written through method handles: of an object of a class
     // below the one that declares the field, with a field of the same name in both classes, and

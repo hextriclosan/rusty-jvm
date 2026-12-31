@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A call of a method handle and of a linked `invokedynamic` takes its arguments with no memory of its own: to make a lambda that captures a value takes a third fewer machine instructions
 * A method handle reads and writes a field by its place, with no name looked up: `equals`, `hashCode` and `toString` of a record take half the machine instructions
 * With `-Xjit`, `Math.sqrt`, `floor`, `ceil` and `rint`, and the methods that give the bits of a number as `Double.doubleToRawLongBits`, are machine code in place of a call: the start of a Minecraft server takes 11% fewer machine instructions
 * A native method of the VM's own is called as a Rust function, with no `libffi` between: `AtomicInteger.incrementAndGet` takes 28% fewer machine instructions with `-Xjit`

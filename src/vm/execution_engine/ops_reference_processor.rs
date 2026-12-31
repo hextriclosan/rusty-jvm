@@ -6,16 +6,13 @@ use crate::vm::exception::helpers::{
     throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, store_ex_pc};
-use crate::vm::execution_engine::invoker::{
-    arguments_off_the_stack, invoke_from_the_stack, is_called_on_null,
-};
+use crate::vm::execution_engine::invoker::{invoke_from_the_stack, is_called_on_null};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{ArrayType, JavaInstance};
 use crate::vm::heap::layout::{Field, Kind};
-use crate::vm::helper::argument_length;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
@@ -26,7 +23,6 @@ use crate::vm::monitor;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use jclassmodel::constant_pool::{ConstantPool, ConstantPoolLookup, ConstantTag};
-use jdescriptor::MethodDescriptor;
 use std::ops::Deref;
 use std::sync::Arc;
 use tracing::trace;
@@ -481,17 +477,6 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
     }
 
     Ok(())
-}
-
-pub fn prepare_invoke_context(
-    stack_frames: &mut StackFrames,
-    method_descriptor: &MethodDescriptor,
-    use_self_ref: bool,
-) -> Result<Vec<i32>> {
-    let arg_num = argument_length(method_descriptor.parameter_types())?;
-    let arg_num = arg_num + if use_self_ref { 1 } else { 0 };
-
-    Ok(arguments_off_the_stack(stack_frames, arg_num as usize)?.to_vec())
 }
 
 /// The `chunks` values on top of the operand stack of the frame on top, the lowest first: the
