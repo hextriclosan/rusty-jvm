@@ -5,11 +5,11 @@ use crate::vm::exception::pending_helpers::{
 };
 use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::executor::Executor;
-use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
+use crate::vm::execution_engine::invoker::{invoke, Arguments, SignatureOrigin};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::{ClassKey, HeapValue};
+use crate::vm::heap::java_instance::{ClassKey, HeapValue, JavaInstance};
 use crate::vm::heap::layout::{Kind as FieldKind, WORD_BYTES};
 use crate::vm::helper::{i32toi64, klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
@@ -321,9 +321,7 @@ fn bound_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Resul
         }
     };
 
-    let mut new_args = Vec::with_capacity(1 + method_args.len());
-    new_args.push(handle_ref);
-    new_args.extend_from_slice(method_args);
+    let new_args = Arguments::with(handle_ref, method_args);
 
     // Re-enter the interpreter on the current top segment. The borrow is released as soon as
     // `invoke` pushes the target's frame (for a Java target it does not resume the loop), so it
@@ -494,7 +492,7 @@ fn invoke_resolved_method(
         REF_newInvokeSpecial => {
             let class = of_the_object
                 .ok_or_else(|| Error::new_execution("a constructor is called for no class"))?;
-            with_the_instance = mimic_new(class.this_class_name(), method_args)?;
+            with_the_instance = mimic_new(class, method_args)?;
             (resolved, &with_the_instance)
         }
         REF_getField | REF_putField | REF_getStatic | REF_putStatic => {
@@ -568,11 +566,11 @@ fn extract_resolved(member_name: &MemberName) -> Result<(Arc<JavaClass>, Arc<Jav
     Ok((klass, method_to_invoke))
 }
 
-fn mimic_new(class_name: &str, method_args: &[i32]) -> Result<Vec<i32>> {
+/// Makes an instance of `class`, which is initialized, puts it on the operand stack of the caller, and
+/// returns the arguments of its constructor: the instance, and then `method_args`.
+fn mimic_new(class: &JavaClass, method_args: &[i32]) -> Result<Arguments> {
     // bellow we mimic the behavior of the NEW opcode
-    let instance_with_default_fields = with_method_area(|method_area| {
-        method_area.create_instance_with_default_fields(class_name)
-    })?;
+    let instance_with_default_fields = JavaInstance::new(class.layout()?);
 
     // Like `new`, with room made on the heap first, which may collect: the arguments of the
     // call are held by whoever called the handle, in a frame or a temporary root scope.
@@ -583,11 +581,7 @@ fn mimic_new(class_name: &str, method_args: &[i32]) -> Result<Vec<i32>> {
         last_frame_mut(stack_frames)?.push(Slot::Ref(instanceref))
     })??; // NEW opcode, including the reference tag it pushes
 
-    let method_args = std::iter::once(instanceref)
-        .chain(method_args.iter().cloned())
-        .collect::<Vec<_>>();
-
-    Ok(method_args)
+    Ok(Arguments::with(instanceref, method_args))
 }
 
 /// Reads the field of the handle `handle_ref`, or writes it, by what the handle has of the field:

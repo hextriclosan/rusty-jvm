@@ -5,7 +5,7 @@ use crate::vm::exception::pending_helpers::{
     set_pending_wrong_method_type_exception,
 };
 use crate::vm::execution_engine::executor::Executor;
-use crate::vm::execution_engine::invoker::{invoke, SignatureOrigin};
+use crate::vm::execution_engine::invoker::{invoke, Arguments, SignatureOrigin};
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::{Element, HeapValue};
 use crate::vm::helper::{i32toi64, i64_to_vec, vec_to_i64};
@@ -206,27 +206,14 @@ pub(crate) fn var_handle_access(
 /// Puts a frame of `implementation` above that of the caller, on `args`, the arguments of the call,
 /// with the handle `direct_ref` in the place of the first of them. The interpreter runs it next.
 fn run_in_a_frame(implementation: &JavaMethod, direct_ref: i32, args: &[i32]) -> Result<()> {
-    /// The most chunks that the arguments of most accesses take: the handle, an object, an index
-    /// and two values.
-    const FEW: usize = 7;
-    let mut few = [0; FEW];
-    let mut many = Vec::new();
-    let taken = match few.get_mut(..args.len()) {
-        Some(few) => few,
-        None => {
-            many.resize(args.len(), 0);
-            &mut many[..]
-        }
-    };
-    taken.copy_from_slice(args);
-    taken[0] = direct_ref;
+    let taken = Arguments::with(direct_ref, args.get(1..).unwrap_or_default());
     // the borrow lasts for the push of the frame only
     JavaThread::with_top_frames_mut(|stack_frames| {
         invoke(
             stack_frames,
             implementation.name_signature(),
             SignatureOrigin::ResolvedMethod,
-            taken,
+            &taken,
             implementation,
             implementation.class_name(),
         )

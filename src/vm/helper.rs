@@ -153,36 +153,6 @@ pub fn polymorphic_arg_slots<'a>(
     })
 }
 
-/// Rebuilds the slots for a call's raw argument chunks, tagging the receiver and every reference
-/// parameter.
-///
-/// Arguments reach a callee as bare `i32`s — popped off the caller's operand stack, or handed in by
-/// VM-side code — with nothing left to say which of them are references. `ref_chunks` restores
-/// that, and the resulting slots are what make those objects roots for the duration of the call.
-/// Callers get the mask from [`JavaMethod::arg_ref_chunks`](crate::vm::method_area::java_method::JavaMethod::arg_ref_chunks),
-/// which caches it per method.
-pub fn arg_slots(ref_chunks: &[bool], method_args: &[i32]) -> Result<Vec<Slot>> {
-    if ref_chunks.len() != method_args.len() {
-        return Err(Error::new_execution(&format!(
-            "argument mismatch: descriptor describes {} chunks but {} were supplied",
-            ref_chunks.len(),
-            method_args.len()
-        )));
-    }
-
-    Ok(method_args
-        .iter()
-        .zip(ref_chunks)
-        .map(|(&value, &is_ref)| {
-            if is_ref {
-                Slot::Ref(value)
-            } else {
-                Slot::Value(value)
-            }
-        })
-        .collect())
-}
-
 pub fn default_value(type_descriptor: &TypeDescriptor) -> Result<Vec<i32>> {
     match type_descriptor {
         TypeDescriptor::Byte
@@ -322,24 +292,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn should_tag_the_receiver_and_reference_arguments() {
-        assert_eq!(
-            arg_slots(
-                &ref_arg_chunks(&descriptor("(JLjava/lang/Object;I)V"), true).unwrap(),
-                &[7, 0, 5, 9, 3]
-            )
-            .unwrap(),
-            vec![
-                Slot::Ref(7),   // receiver
-                Slot::Value(0), // long, high
-                Slot::Value(5), // long, low
-                Slot::Ref(9),   // Object
-                Slot::Value(3), // int
-            ]
-        );
-    }
-
     /// When the call-site descriptor is the one the arguments were popped against, it classifies
     /// them fully — the placeholder on the method never could.
     #[test]
@@ -452,14 +404,6 @@ mod tests {
     #[test]
     fn should_mark_nothing_for_a_static_unknown_signature() {
         assert_eq!(receiver_only_chunks(false), Vec::<bool>::new());
-    }
-
-    /// A descriptor that disagrees with the supplied chunks means the tags would land on the wrong
-    /// values, which is worse than not tagging at all.
-    #[test]
-    fn should_reject_arguments_that_do_not_match_the_descriptor() {
-        let chunks = ref_arg_chunks(&descriptor("(Ljava/lang/Object;)V"), false).unwrap();
-        assert!(arg_slots(&chunks, &[1, 2]).is_err());
     }
 
     /// The shape an `invokedynamic` bootstrap call takes: an argument array of constants passed to

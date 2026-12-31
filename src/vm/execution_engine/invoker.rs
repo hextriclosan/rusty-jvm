@@ -105,6 +105,23 @@ pub(crate) enum Arguments {
     Many(Vec<i32>),
 }
 
+impl Arguments {
+    /// `first` and then `others`: the arguments of a method that takes one more than the call
+    /// has, as the method of a form takes its handle and a constructor the new object.
+    pub(crate) fn with(first: i32, others: &[i32]) -> Self {
+        let number = 1 + others.len();
+        let mut few = [0; FEW_ARGUMENTS];
+        match few.get_mut(..number) {
+            Some(arguments) => {
+                arguments[0] = first;
+                arguments[1..].copy_from_slice(others);
+                Arguments::Few(few, number)
+            }
+            None => Arguments::Many([&[first], others].concat()),
+        }
+    }
+}
+
 impl Deref for Arguments {
     type Target = [i32];
 
@@ -209,9 +226,8 @@ fn invoke_native_method(
     // The name and the descriptor the call was written with are for a polymorphic method
     // alone: any other is called as what it is.
     let (method_name, call_site) = if is_polymorphic {
-        let (method_name, _) = full_signature.split_once(':').ok_or_else(|| {
-            Error::new_execution(&format!("full_signature {full_signature} must contain ':'"))
-        })?;
+        // a call names a method of a polymorphic signature by the name that it is declared with
+        let method_name = java_method.name();
 
         // Only a call-site descriptor describes a polymorphic call's real types; a resolved
         // method's own is the placeholder. Nothing distinguishes them by inspection, so
@@ -397,6 +413,18 @@ mod tests {
             frame.push(Slot::Ref(value)).unwrap();
         }
         StackFrames::new(vec![frame])
+    }
+
+    #[test]
+    fn should_put_one_argument_before_the_others() {
+        assert_eq!(*Arguments::with(9, &[]), [9]);
+        // as many as are kept off the heap, and one more
+        for others in [FEW_ARGUMENTS - 1, FEW_ARGUMENTS] {
+            let others: Vec<i32> = (1..=others as i32).collect();
+            let arguments = Arguments::with(9, &others);
+            assert_eq!(arguments[0], 9);
+            assert_eq!(arguments[1..], others);
+        }
     }
 
     #[test]

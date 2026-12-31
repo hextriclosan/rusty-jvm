@@ -2,13 +2,13 @@ use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::dynamic_constant::static_arguments;
 use crate::vm::execution_engine::executor::Executor;
+use crate::vm::execution_engine::invoker::arguments_off_the_stack;
 use crate::vm::execution_engine::ldc_resolution_manager::{
     build_methodtype_ref, resolve_method_handle,
 };
-use crate::vm::execution_engine::ops_reference_processor::prepare_invoke_context;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{arg_slots, clazz_ref, ref_arg_chunks};
+use crate::vm::helper::{clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::stack::slot::Slot;
@@ -19,7 +19,6 @@ use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
 use derive_new::new;
 use getset::{CopyGetters, Getters};
 use jclassmodel::attributes::BootstrapMethodInfo;
-use jdescriptor::MethodDescriptor;
 use std::sync::Arc;
 
 /// The `InvokeDynamicRunner` is responsible for handling the `invokedynamic` instruction in the JVM.
@@ -44,8 +43,9 @@ impl InvokeDynamicRunner {
 struct ResolvedMethod {
     #[get_copy = "pub"]
     method_handle_dynamic_invoked_ref: i32,
+    /// Which chunks of the arguments of the call site hold a reference: one for each chunk.
     #[get = "pub"]
-    invoke_dynamic_method_type_desc: MethodDescriptor,
+    argument_references: Box<[bool]>,
 }
 
 /// Contains all relevant metadata required to resolve an `invokedynamic` call site.
@@ -119,14 +119,16 @@ impl InvokeDynamicRunner {
 
         let method_handle_dynamic_invoked_ref =
             resolved_method.method_handle_dynamic_invoked_ref();
-        let method_descriptor = resolved_method.invoke_dynamic_method_type_desc();
-        let args_to_invoke_with = prepare_invoke_context(stack_frames, method_descriptor, false)?;
+        let references = resolved_method.argument_references();
+        let args_to_invoke_with = arguments_off_the_stack(stack_frames, references.len())?;
         // The arguments are off the caller's operand stack and in no frame yet: the handle runs
         // Java of its own, and may initialize a class, before its target's frame takes them.
-        let _roots = JavaThread::hold_temp_roots(arg_slots(
-            &ref_arg_chunks(method_descriptor, false)?,
-            &args_to_invoke_with,
-        )?);
+        let slots = references.iter().zip(args_to_invoke_with.iter());
+        let _roots =
+            JavaThread::hold_temp_roots(slots.map(|(is_reference, value)| match is_reference {
+                true => Slot::Ref(*value),
+                false => Slot::Value(*value),
+            }));
 
         invoke_exact(method_handle_dynamic_invoked_ref, &args_to_invoke_with)
     }
@@ -163,7 +165,7 @@ impl InvokeDynamicRunner {
 
         Ok(ResolvedMethod::new(
             method_handle_dynamic_invoked_ref,
-            bootstrap_info.invoke_dynamic_descriptor().parse()?,
+            ref_arg_chunks(&bootstrap_info.invoke_dynamic_descriptor().parse()?, false)?.into(),
         ))
     }
 
