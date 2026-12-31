@@ -783,33 +783,26 @@ object that nobody holds. The operand stack is not, as nobody looks above its to
 slots in a piece of its own only where the thread has no room for them: past 64 MB of Java stack,
 and while a `StackOverflowError` is raised, which may go past the limit.
 
+The frames of a thread are in one piece of memory too (`vm/stack/frame_stack.rs`), one after the
+other: a call puts its frame after the newest one, and a return takes it away, each by moving one
+pointer. There is room for the smallest frames that fill the Java stack, and for 4,096 more, for the
+Java that runs while a `StackOverflowError` is made. The layout of a frame is fixed
+(`#[repr(C)]`), for the code of the just-in-time compiler.
+
 **A run of the interpreter has a segment of its own** (`Engine::execute`). The loop of a
 thread is one run, and the VM starts more of them inside it: for a class initializer, for a
 method that reflection calls before `java.lang.invoke` is in use, for the method of an access
-through a var handle, for a callback of native code. Such a run does not allocate its segment
-either. When a run ends, its segment goes to its thread, empty (`StackFrames::give_back`),
-and the next run of the thread takes it (`StackFrames::new_segment`), with the room for its
-frames. The slots of its frames go above those of the segment below it.
+through a var handle, for a callback of native code. The segment is four numbers: where its frames
+and their slots start, right after those of the run below, and the account of the Java stack. So a
+run allocates nothing either (`StackFrames::new_segment`).
 
-```mermaid
-flowchart LR
-    subgraph T["a thread"]
-        direction TB
-        CH["the chain of segments of the runs<br/>that are going on, oldest first"]
-        SP["up to four segments of runs<br/>that have ended, empty"]
-    end
-    ST["a run starts"] -- "takes one,<br/>or makes one" --> SP
-    ST --> CH
-    EN["a run ends"] -- "its segment, empty" --> SP
+```text
+ frames:  | run of main | run of a class initializer |            room            |
+ slots:   | run of main | run of a class initializer |            room            |
 ```
 
-| What a thread keeps of a run that has ended | |
-|---|---|
-| segments | four at the most: runs are seldom more than that inside one another, and the segment of a run that is deeper is let go |
-| the room for frames of a segment | for 64 frames at the most: a segment that went deeper gives the room up |
-
 A run that ends with an error leaves frames on its segment. They are popped, with their
-monitors released, before the thread has the segment.
+monitors released, before the next run starts there.
 
 ```mermaid
 flowchart TD
