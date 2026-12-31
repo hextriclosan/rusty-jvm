@@ -99,28 +99,31 @@ holds an `i32` reference.
 
 ---
 
-## 4. Native method dispatch: built-ins as JNI-shaped functions
+## 4. Native method dispatch: built-ins as Rust functions
 
-**Decision:** JDK native methods are implemented in Rust as `extern "system"`
-JNI functions and dispatched through the **same** `libffi` path as third-party
-native libraries. The VM's built-ins are declared with the `builtin_natives!`
-macro (`system_native/dispatcher/builtin_natives.rs`), which registers each one
-in `BUILTIN_NATIVE_TABLE` keyed by the class that declares the method, its name
-and its descriptor, and valued by the wrapper's address. The first call of a native
-method resolves the address from that registry, falling back to
-`dlsym`/`GetProcAddress` for symbols in loaded libraries, and keeps it with the
-method; both are then invoked identically via a `libffi` CIF.
+**Decision:** JDK native methods are implemented in Rust as functions that take
+and return values of Rust types. The VM's built-ins are declared with the
+`builtin_natives!` macro (`system_native/dispatcher/builtin_natives.rs`), which
+registers each one in `BUILTIN_NATIVE_TABLE` keyed by the class that declares the
+method, its name and its descriptor. The value is a function of one type for all
+built-ins (`BuiltinNative`): it reads the arguments out of the 32-bit chunks of the
+call and calls the native. The first call of a native method finds it in that
+registry and keeps it with the method. A method that is not there is looked for in
+the loaded libraries with `dlsym`/`GetProcAddress`, and called as a JNI function
+through `libffi`.
 
 **Reasoning:**
 Loading the JDK's *own* native libraries at runtime is impractical — they call
 back into a full HotSpot-compatible `JNIEnv`, which would require the entire JNI
 ABI before a single `println` could work. Implementing built-ins in Rust lets us
 bootstrap the standard library by covering only the methods the tests actually
-exercise, adding more incrementally. Making those built-ins JNI-shaped means the
-same argument marshalling, `JNIEnv` bridge, and `libffi` dispatcher serve both
-built-in and third-party natives, instead of maintaining two mechanisms. The
-macro derives each wrapper's ABI signature from the same tokens as its JVM
-descriptor (they cannot drift), and `validate_builtin_natives()` checks every
+exercise, adding more incrementally. The types of a built-in are known when the VM
+is compiled, so its call needs no `libffi`, which looks at the types of a function
+each time it calls it: the compiler of Rust makes the code that reads the arguments.
+Natives are the inner part of the atomic classes, of locks and of strings, so their
+calls are frequent. `libffi` is for the functions whose types only the running
+program has. The macro derives the types of each built-in from the same tokens as its
+JVM descriptor (they cannot drift), and `validate_builtin_natives()` checks every
 declaration against the real JDK bytecode at startup.
 
 Polymorphic-signature intrinsics (`MethodHandle.invoke*`, `VarHandle.*`) are the

@@ -10,6 +10,7 @@
 use crate::vm::error::Result;
 use crate::vm::helper::clazz_ref;
 use crate::vm::jni::native_registration_impl::RegisteredNative;
+use crate::vm::system_native::dispatcher::builtin_call::BuiltinNative;
 use crate::vm::system_native::dispatcher::builtin_natives::find_builtin_native;
 use crate::vm::system_native::dispatcher::cif_cache::{get_cif, SafeCif};
 use jdescriptor::MethodDescriptor;
@@ -27,7 +28,7 @@ const UNLINKED: u64 = 1;
 #[derive(Debug)]
 pub(crate) struct NativeCall {
     /// The function of the VM's own for the method, if it has one.
-    builtin: Option<i64>,
+    builtin: Option<BuiltinNative>,
     /// What `RegisterNatives` bound to the method: [`UNBOUND`], [`UNLINKED`], or the address of
     /// a function. It is read for every call, and written when native code binds the method.
     registered: AtomicU64,
@@ -55,7 +56,7 @@ impl NativeCall {
     }
 
     /// The function of the VM's own for the method, if it has one.
-    pub(crate) fn builtin(&self) -> Option<i64> {
+    pub(crate) fn builtin(&self) -> Option<BuiltinNative> {
         self.builtin
     }
 

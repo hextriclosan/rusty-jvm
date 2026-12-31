@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A native method of the VM's own is called as a Rust function, with no `libffi` between: `AtomicInteger.incrementAndGet` takes 28% fewer machine instructions with `-Xjit`
 * An access through a `VarHandle` that is written with the types of the handle runs in a frame like any other call: the start of a Minecraft server with `-Xjit` takes a fifth less time
 * The VM finds its classes, methods and fields faster, by a hash function that is made for speed: the start of a Minecraft server takes 4% fewer machine instructions with `-Xjit`
 * The identity hash code of an object is above zero, as with HotSpot. Half of them were below, and a program that took the remainder for a place in an array failed
