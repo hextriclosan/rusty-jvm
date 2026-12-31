@@ -1,77 +1,112 @@
-//! A call of a small method as the instructions of the method, in the code that calls it:
-//! of a method that the VM never looks into.
+//! A call of a small method as the instructions of the method, in the code that calls it.
 //!
-//! A call makes a frame, runs the method in it, and takes the frame away: some 540 machine
-//! instructions for a method that reads a field. Most of what Java calls is that small. So
-//! where the code of a method calls such a one, it has the instructions of the method in
-//! itself, and no frame is made (`docs/jit.md` §4.4).
+//! A call makes a frame, runs the method in it, and takes the frame away: some 150 machine
+//! instructions with nothing of the method in them. Most of what Java calls is small, and calls
+//! what is small itself. So where the code of a method calls such a one, it has the instructions
+//! of the method in itself, and those of what the method calls, and no frame is made
+//! (`docs/jit.md` §4.4).
 //!
-//! That is right only for a method with no place where the VM can look at its frame
-//! (`docs/jit.md` §2), as there is no frame to look at. So the method:
+//! **It is a try, until it writes.** Nothing of a method that has no frame can be seen by the VM,
+//! so the instructions inside are those that need no VM. Where they come to anything else, the
+//! code gives up: it makes the call that it stands for, with a frame, from the start. That is
+//! right as long as the instructions have only read. So a method is planned before any of it is
+//! written (`plan.rs`), and the plan sees to it that **nothing can give up after the first write**.
 //!
-//! - **is one that the code can tell**: that of an `invokestatic` or of an `invokespecial`,
-//!   which the interpreter keeps for the constant, or the method of a class of object that
-//!   an `invokevirtual` or an `invokeinterface` has met, if it has met one class or two
-//!   ([`translate_on_an_object`]). It is no native method and no `synchronized` one.
-//! - **is short, and one run of instructions**: no branch, so no loop and no poll, no handler
-//!   of an exception, and no local but its arguments.
-//! - **calls only such methods, and makes no object**: its instructions are loads and stores
-//!   of its locals, constants, arithmetic, conversions, and reads of fields and of elements.
-//!   Each of them is machine code that calls no function of the VM which looks at a frame.
-//!   An `invokestatic` or an `invokespecial` of a method that is such a one itself is no
-//!   call either: the code has the instructions of that method too ([`MOST_DEEP`]).
-//! - **writes at the most once, last**: one store to a field or to an element, as the last
-//!   thing before its return, by itself or by a method that it calls.
+//! What the code gives up at:
+//!
+//! - a check that fails: a null reference, an index with no element, a division by zero, an
+//!   object that cannot be cast. The call is made, and the method throws in its frame;
+//! - an object of a class that the call on it had not met when the code was made;
+//! - a **cold** block: one that ends in a throw, or that names what no instruction has found yet,
+//!   as it never ran.
+//!
+//! What a method inside is like:
+//!
+//! - it is one that the code can tell: that of an `invokestatic` or of an `invokespecial`, or
+//!   the method of a class of object that an `invokevirtual` or an `invokeinterface` has met, if
+//!   it has met one class or two. It is no native method and no `synchronized` one;
+//! - its branches go forward: it has no loop, so there is nothing to poll for;
+//! - what is not cold of it is short, with the methods that it has inside itself;
+//! - every instruction that is not cold has machine code that calls no function of the VM which
+//!   looks at a frame.
+//!
+//! **What cannot fail.** A constructor writes its fields one after the other. Each write asks for
+//! the object first, and could fail for null; but the object is the one that the method was
+//! called on, and is no null. The plan follows the arguments of the method through its locals and
+//! its operand stack (`plan.rs`), and knows of each whether it was asked for, and of what class it
+//! is, if that is known. A call on an object of a known class needs no question either.
 //!
 //! **Its locals are the arguments, where they are.** The arguments of the call are on the
 //! operand stack of the frame of the caller, in registers mostly. The instructions of the
 //! method count their slots from there ([`Slots::inside`](crate::vm::jit::frame::Slots)): its
 //! locals are those slots, and its operand stack is above them. So they are written by the
-//! functions that write every instruction, and what they put is in registers.
-//!
-//! **A check that fails leaves at the call.** A null reference, an index with no element, a
-//! division by zero: the instruction of the method that finds it leaves with the operand
-//! stack of the caller as it was before the call, and the interpreter makes the call. The
-//! method then runs in a frame of its own, and throws there, with that frame in the stack
-//! trace. Nothing that the method does is done by then, as it writes last.
+//! functions that write every instruction, and what they put is in registers. Where a block ends,
+//! each slot goes to a variable of the code generator, and the next block has it from there
+//! ([`Meeting`]): nothing of a method inside is ever written to a frame.
 //!
 //! The constructor of `Object` is such a method. Where it returns, the interpreter notes an
 //! object of a class with a finalizer. No object has one until a class that declares a
-//! finalizer is loaded, which a flag tells: the code leaves at the call if the flag is set.
+//! finalizer is loaded, which a flag tells: the code gives up if the flag is set.
 
-use super::{frames, in_machine_code, known, Call, Code, Flow, Inside};
+use super::plan::{plan_a_call, plan_for_a_class, Fact, Plan, Returns, Within};
+use super::{
+    frames, goes_on_to_the_next, in_machine_code, known, Call, Code, Flow, Held, TheBlocks,
+};
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::heap::layout::Kind;
-use crate::vm::jit::blocks::{Blocks, Constants};
 use crate::vm::jit::runtime::{
-    finalizer_declared_flag, method_of_a_call, method_to_have_inside,
-    methods_of_the_classes_at_hand, notes_a_finalizer,
+    finalizer_declared_flag, methods_of_the_classes_at_hand, notes_a_finalizer,
 };
-use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
-use crate::vm::stack::stack_frame::FrameMethod;
+use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Value};
+use cranelift_codegen::ir::{types, Block, BlockArg, InstBuilder, Value};
+use cranelift_frontend::Variable;
+use std::collections::HashMap;
 
-/// How many bytes of code a method has at the most for the code of its callers to have its
-/// instructions. A method that reads a field and returns it has five.
-const MOST_BYTES: usize = 32;
+/// How many bytes of code the code of one method has inside at the most, of all its calls. A call
+/// after that is made.
+const MOST_BYTES_OF_A_METHOD: usize = 2000;
 
-/// How many methods the code has inside one another at the most, for one call: the method of
-/// the call, a method that it calls, and so on. A constructor has the constructor of its
-/// superclass inside, down to that of `Object`, and the method of a lambda has the method
-/// with its body.
-const MOST_DEEP: usize = 4;
+/// The call that the instructions which are written are inside of.
+pub(super) struct Inside {
+    /// The piece of code that makes the call that the instructions stand for.
+    pub(super) gives_up: Block,
+    /// Whether the code goes there from anywhere.
+    pub(super) is_used: bool,
+}
 
-/// How many bytes of code the methods of one call have at the most, all of them together,
-/// for the code to have their instructions.
-const MOST_BYTES_OF_A_CALL: usize = 64;
+/// How the slots of a method inside get from the end of a block to the blocks after it: each in a
+/// variable of the code generator, which finds what a block gets of it from the blocks before.
+#[derive(Default)]
+pub(super) struct Meeting {
+    /// The variables of a slot of the operand stack of the frame: that of its 32 bits, and that
+    /// of the 64 bits that start there.
+    variables: HashMap<(usize, bool), Variable>,
+    /// What the slots of the method hold at the end of the block that ended last.
+    at_the_end: Vec<Shape>,
+    /// What they hold at the start of each block, by its first instruction, as the blocks that
+    /// went there by now agree.
+    at_the_start: HashMap<usize, Vec<Shape>>,
+}
 
-/// Writes the instructions of the method that the call `call` at `pc` calls by `called`, in
-/// place of the call, if the method is one that the code can have in itself. The method that
-/// calls runs the instruction with an operand stack of `depth` slots. Returns whether it did:
-/// if not, nothing is changed, and the call is to be made as any other.
+/// What a slot of a method inside holds, for whoever has it from a variable. Whether a value is a
+/// reference is told by who takes it: none of these ever gets to a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// Nothing that is taken: not the same on every way.
+    Nothing,
+    /// 32 bits.
+    Narrow,
+    /// The low half of 64 bits, which the next slot has the high half of.
+    Low,
+    High,
+}
+
+/// Writes the call `call` at `pc` by `called` as the instructions of the method that it runs, if
+/// that is one to have inside. The method that calls runs the instruction with an operand stack of
+/// `depth` slots. Returns whether it did: if not, nothing is changed, and the call is to be made as
+/// any other.
 pub(super) fn translate(
     code: &mut Code<'_, '_>,
     call: Call,
@@ -79,441 +114,212 @@ pub(super) fn translate(
     pc: usize,
     depth: usize,
 ) -> bool {
-    let special = match call {
-        Call::Static => false,
-        Call::Special => true,
-        // which method a call on an object runs is told by the object
-        Call::Virtual | Call::Interface => return false,
-    };
-    // the call of a method inside is written with the method ([`write_a_call`])
-    if code.inside.is_some() {
+    if !crate::vm::jit::policy::inlines() {
         return false;
     }
-    let Some((method, chunks)) = method_to_have_inside(called, special) else {
-        return false;
-    };
-    let Some(arguments_at) = depth.checked_sub(chunks) else {
-        return false;
-    };
-    let Some(blocks) = blocks_of_a_method_to_have_inside(method, chunks, 1) else {
-        return false;
-    };
-
-    let of_the_caller = (code.slots, code.refs, code.held.clone());
-    code.inside = Some(Inside {
-        pc,
-        depth,
-        held: code.held.clone(),
-        leaving: None,
-    });
-    code.slots = code.slots.inside(arguments_at, method.locals());
-    code.refs = method.refs();
-    let returned = write(code, special, method, &blocks, arguments_at, 1);
-    (code.slots, code.refs) = (of_the_caller.0, of_the_caller.1);
-    code.inside = None;
-
-    let Some(returned) = returned else {
-        // An instruction of the method has no machine code: a field that the interpreter
-        // has not found, as one. What is written of the method reads only, and nothing
-        // takes what it read: the code has of the operand stack what it had, and calls.
-        code.held = of_the_caller.2;
-        return false;
-    };
-    // the arguments are gone, and what the method returns is where the first of them was
-    code.held.truncate(arguments_at);
-    let top = code.of_the_stack(arguments_at);
-    match returned {
-        Returned::Nothing => {}
-        Returned::Value(value) => code.put_value(top, value),
-        Returned::Reference(reference) => code.put_reference(top, reference),
-        Returned::Wide(value) => code.put_long(top, value),
-    }
-    true
-}
-
-/// [`translate`] for a call on an object, by `invokevirtual` or by `invokeinterface`: the
-/// method that runs is told by the class of the object, at each call. An instruction that has
-/// met objects of one class or of two mostly meets no other, and the constant `called` keeps
-/// the method of each of those classes at hand.
-///
-/// So the code asks the object for its class. For an object of a class that the constant
-/// has at hand, the code has the instructions of the method of that class, if the method is
-/// one to have inside. For any other object it makes the call, as it does where it has no
-/// method inside: by the function of the VM, which goes by the class of the object. The
-/// ways come together after the call, with what the method returned in a register.
-///
-/// A call on null leaves at the call, and the interpreter throws.
-///
-/// Returns whether it wrote the call. If not, nothing is changed.
-pub(super) fn translate_on_an_object(
-    code: &mut Code<'_, '_>,
-    call: Call,
-    called: &'static MethodRef,
-    pc: usize,
-    depth: usize,
-) -> bool {
-    if code.inside.is_some() || !matches!(call, Call::Virtual | Call::Interface) {
-        return false;
-    }
-    let Some((at_hand, chunks)) = methods_of_the_classes_at_hand(called) else {
-        return false;
-    };
-    let Some(arguments_at) = depth.checked_sub(chunks) else {
-        return false;
-    };
-    // the classes whose method is one to have inside, each with the blocks of the method
-    let to_have_inside: Vec<_> = at_hand
-        .into_iter()
-        .filter_map(|(class, method)| {
-            let blocks = blocks_of_a_method_to_have_inside(method, chunks, 1)?;
-            Some((class, method, blocks))
-        })
-        .collect();
-    let (false, Some(returns)) = (to_have_inside.is_empty(), Returns::by(called.signature()))
+    let on_an_object = matches!(call, Call::Virtual | Call::Interface);
+    let chunks = called.argument_chunks() + usize::from(call != Call::Static);
+    let (Some(arguments_at), Some(returns)) =
+        (depth.checked_sub(chunks), Returns::by(called.signature()))
     else {
         return false;
     };
+    let facts = vec![Fact::default(); chunks];
+    let within = match on_an_object {
+        false => plan_a_call(called, call == Call::Special, &facts, 1),
+        true => by_class(called, &facts),
+    };
+    let bytes = |within: &Within| {
+        within
+            .plans
+            .iter()
+            .map(|(_, plan)| plan.bytes)
+            .sum::<usize>()
+    };
+    let has_room = |within: &Within| code.bytes_inside + bytes(within) <= MOST_BYTES_OF_A_METHOD;
+    let Some(within) = within.filter(has_room) else {
+        return false;
+    };
+    code.bytes_inside += bytes(&within);
 
     // what the code has of the operand stack before the call, the arguments among it
     let before = code.held.clone();
-    let calls = code.builder.create_block();
+    let calls_a_function = code.calls_a_function;
+    let gives_up = code.builder.create_block();
+    code.inside = Some(Inside {
+        gives_up,
+        is_used: false,
+    });
+    write_a_call(code, &within, returns, pc, depth);
+    let is_used = code.inside.take().is_some_and(|inside| inside.is_used);
+    if !is_used {
+        return true;
+    }
+
+    // both ways go on after the call, with what it returned in a register
     let after = code.builder.create_block();
     let returned = returns
         .bits()
         .map(|bits| code.builder.append_block_param(after, bits));
-
-    // The object is below the arguments. Where the heap has no object for the reference,
-    // as for null, the code leaves at the call, and the interpreter throws. That is how an
-    // instruction of a method inside leaves as well: they all do by one piece of code.
-    code.inside = Some(Inside {
-        pc,
-        depth,
-        held: before.clone(),
-        leaving: None,
-    });
-    let reference = code.value_of(code.of_the_stack(arguments_at));
-    let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
-    let instance = code.to_an_object.kind_of_an_instance;
-    let is_no_instance = code.is_not_of_the_kind(described_by, instance);
-    let asks_its_class = code.builder.create_block();
-    code.builder
-        .ins()
-        .brif(is_no_instance, calls, &[], asks_its_class, &[]);
-    code.builder.switch_to_block(asks_its_class);
-    let its_class = code.class_of_an_instance(described_by);
-
-    let of_the_caller = (code.slots, code.refs);
-    for (class, method, blocks) in to_have_inside {
-        // an object of this class goes on with the instructions of its method, and any
-        // other with the next class, or with the call
-        let has_inside = code.builder.create_block();
-        let is_of_another = code.builder.create_block();
-        let is_of_the_class = code
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::Equal, its_class, class as i64);
-        code.builder
-            .ins()
-            .brif(is_of_the_class, has_inside, &[], is_of_another, &[]);
-
-        code.builder.switch_to_block(has_inside);
-        code.held = before.clone();
-        code.slots = code.slots.inside(arguments_at, method.locals());
-        code.refs = method.refs();
-        let written = write(code, false, method, &blocks, arguments_at, 1);
-        (code.slots, code.refs) = of_the_caller;
-        match written.and_then(|written| returns.value_of(written)) {
-            Some(value) => {
-                let value: Vec<BlockArg> = value.into_iter().map(BlockArg::Value).collect();
-                code.builder.ins().jump(after, &value);
-            }
-            // An instruction of the method has no machine code. What is written of the
-            // method only reads, and nothing takes what it read: the call is made.
-            None => {
-                code.builder.ins().jump(calls, &[]);
-            }
-        }
-        code.builder.switch_to_block(is_of_another);
-    }
-    code.inside = None;
-    code.builder.ins().jump(calls, &[]);
-
-    // any other object: the call, by the function of the VM, which writes the operand stack
-    // to the frame for it. What the method returns is on the operand stack of the frame.
-    code.builder.switch_to_block(calls);
-    code.held = before.clone();
-    if !frames::call_on_an_object(code, call, called, pc, depth) {
-        code.call(call, called, pc, depth);
-    }
     let top = code.of_the_stack(arguments_at);
-    let from_the_frame = match returns {
+    go_on_with(code, returns, top, after);
+
+    // the call, with the operand stack as it was before it: what the method returns is on the
+    // operand stack of the frame
+    code.builder.switch_to_block(gives_up);
+    code.held = before.clone();
+    if on_an_object {
+        if !frames::call_on_an_object(code, call, called, pc, depth) {
+            code.call(call, called, pc, depth);
+        }
+    } else {
+        code.builder.set_cold_block(gives_up);
+        code.call(call, called, pc, depth);
+        // a call that is hardly ever made: the instruction counts as machine code
+        code.calls_a_function = calls_a_function;
+    }
+    go_on_with(code, returns, top, after);
+
+    code.builder.switch_to_block(after);
+    code.held = before;
+    code.held.truncate(arguments_at);
+    put(code, returns, top, returned);
+    true
+}
+
+/// The methods to have inside of a call on an object: those of the classes that the call has met,
+/// if they are one or two, that are such methods. For an object of any other class the call is
+/// made.
+fn by_class(called: &'static MethodRef, facts: &[Fact]) -> Option<Within> {
+    let (at_hand, _) = methods_of_the_classes_at_hand(called)?;
+    let plans: Vec<_> = at_hand
+        .into_iter()
+        .filter_map(|(class, method)| {
+            Some((Some(class), plan_for_a_class(method, class, facts, 1)?))
+        })
+        .collect();
+    (!plans.is_empty()).then_some(Within {
+        asks_for_null: false,
+        plans,
+    })
+}
+
+/// Goes on at the block `after` with what is returned by a method that returns `returns`, which is
+/// in the slot `top`.
+fn go_on_with(code: &mut Code<'_, '_>, returns: Returns, top: usize, after: Block) {
+    let returned = match returns {
         Returns::Nothing => None,
         Returns::Value | Returns::Reference => Some(code.value_of(top)),
         Returns::Wide => Some(code.long_of(top)),
     };
-    let from_the_frame: Vec<BlockArg> = from_the_frame.into_iter().map(BlockArg::Value).collect();
-    code.builder.ins().jump(after, &from_the_frame);
+    let returned: Vec<BlockArg> = returned.into_iter().map(BlockArg::Value).collect();
+    code.builder.ins().jump(after, &returned);
+}
 
-    // After the call, whichever way it was made: the code has of the operand stack below the
-    // arguments what it had before, and what the method returned. The call that was made
-    // wrote what is below to the frame as well, which changes nothing of it.
-    code.builder.switch_to_block(after);
-    code.held = before;
-    code.held.truncate(arguments_at);
+/// Puts what a method returned in the slot `top`.
+fn put(code: &mut Code<'_, '_>, returns: Returns, top: usize, returned: Option<Value>) {
     match (returns, returned) {
         (Returns::Value, Some(value)) => code.put_value(top, value),
         (Returns::Reference, Some(reference)) => code.put_reference(top, reference),
         (Returns::Wide, Some(value)) => code.put_long(top, value),
         _ => {}
     }
-    true
 }
 
-/// What a method returns, by its descriptor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Returns {
-    /// Nothing: it is `void`.
-    Nothing,
-    /// A value of one slot that is no reference.
-    Value,
-    /// A reference.
-    Reference,
-    /// A `long` or a `double`.
-    Wide,
-}
-
-impl Returns {
-    /// What a method with the name and the descriptor `signature` returns, as `sum:(I)J`
-    /// has them. `None` if that is no name with a descriptor.
-    fn by(signature: &str) -> Option<Self> {
-        let (_, returned) = signature.rsplit_once(')')?;
-        Some(match returned.as_bytes().first()? {
-            b'V' => Returns::Nothing,
-            b'J' | b'D' => Returns::Wide,
-            b'L' | b'[' => Returns::Reference,
-            b'Z' | b'B' | b'C' | b'S' | b'I' | b'F' => Returns::Value,
-            _ => return None,
-        })
-    }
-
-    /// How many slots of the operand stack what is returned takes.
-    fn slots(self) -> usize {
-        match self {
-            Returns::Nothing => 0,
-            Returns::Value | Returns::Reference => 1,
-            Returns::Wide => 2,
-        }
-    }
-
-    /// The type of the value that the code has what is returned as, if anything is returned.
-    fn bits(self) -> Option<types::Type> {
-        match self {
-            Returns::Nothing => None,
-            Returns::Value | Returns::Reference => Some(types::I32),
-            Returns::Wide => Some(types::I64),
-        }
-    }
-
-    /// The value that the instructions of a method returned, `written`, if it is of this
-    /// kind: nothing for a method that returns nothing. `None` if the method returned another
-    /// kind of value than its descriptor says.
-    fn value_of(self, written: Returned) -> Option<Option<Value>> {
-        match (self, written) {
-            (Returns::Nothing, Returned::Nothing) => Some(None),
-            (Returns::Value, Returned::Value(value))
-            | (Returns::Reference, Returned::Reference(value))
-            | (Returns::Wide, Returned::Wide(value)) => Some(Some(value)),
-            _ => None,
-        }
-    }
-}
-
-/// What a method returns to the code that has its instructions.
-enum Returned {
-    /// Nothing: it is `void`.
-    Nothing,
-    /// An `int`, or the bits of a `float`.
-    Value(Value),
-    /// A reference.
-    Reference(Value),
-    /// A `long`, or the bits of a `double`: 64 bits.
-    Wide(Value),
-}
-
-/// The blocks of `method`, which a call gives `chunks` chunks of arguments, if the code of a
-/// caller can have its instructions: one run of instructions that [`fits_inside`] says yes
-/// to, in a method with no handler and no local but its arguments. `deep` tells how many
-/// methods are inside one another with it: 1 for the method of the call of the code.
-///
-/// The blocks tell how deep the operand stack is at each instruction. They are more than one
-/// where the method calls: a call ends a block.
-fn blocks_of_a_method_to_have_inside(
-    method: &'static FrameMethod,
-    chunks: usize,
-    deep: usize,
-) -> Option<Blocks> {
-    fits_inside(method, chunks, deep)?;
-    let found = Found(method.refs());
-    Blocks::of(method.code(), &[], method.operand_stack_slots(), &found).ok()
-}
-
-/// What the code takes on with a method that it has inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Fit {
-    /// How many bytes of code the method has, with those of the methods that it calls.
-    bytes: usize,
-    /// Whether the method writes what the program has, by itself or by a method it calls.
-    writes: bool,
-}
-
-/// Whether the code of a caller can have the instructions of `method`, which a call gives
-/// `chunks` chunks of arguments, as the method number `deep` of the methods that are inside
-/// one another: `None` if not.
-///
-/// The method has no handler and no local but its arguments. Its instructions are few, in
-/// one run that ends in a return. Each of them is a read ([`reads`]), or a call of a method
-/// that fits itself, by `invokestatic` or by `invokespecial`, or of one that the compiler
-/// knows (`known.rs`), but for one that writes: an
-/// instruction that does ([`writes`]), or a call of a method that does. It is the last
-/// before the return.
-fn fits_inside(method: &'static FrameMethod, chunks: usize, deep: usize) -> Option<Fit> {
-    let bytecode = method.code();
-    let of_one_method = bytecode.len() <= MOST_BYTES
-        && method.locals() == chunks
-        && method.exception_table().records().is_empty();
-    if deep > MOST_DEEP || !of_one_method {
-        return None;
-    }
-    let mut fit = Fit {
-        bytes: bytecode.len(),
-        writes: false,
-    };
-    let mut pc = 0;
-    while let Some(length) = instruction_length(bytecode, pc) {
-        let op = bytecode[pc];
-        let next = pc + length;
-        if matches!(op, IRETURN..=RETURN) {
-            let fits = next == bytecode.len() && fit.bytes <= MOST_BYTES_OF_A_CALL;
-            return fits.then_some(fit);
-        }
-        // nothing comes after the one write but the return
-        if fit.writes {
-            return None;
-        }
-        match op {
-            INVOKESTATIC | INVOKESPECIAL => {
-                let index = u16::from_be_bytes([*bytecode.get(pc + 1)?, *bytecode.get(pc + 2)?]);
-                if op == INVOKESTATIC && known::known(method.refs(), index).is_some() {
-                    pc = next;
-                    continue;
-                }
-                let (called, chunks) = called_inside(method.refs(), index, op == INVOKESPECIAL)?;
-                let of_the_called = fits_inside(called, chunks, deep + 1)?;
-                fit.bytes += of_the_called.bytes;
-                fit.writes = of_the_called.writes;
-            }
-            _ if reads(op) => {}
-            _ if writes(op) => fit.writes = true,
-            _ => return None,
-        }
-        pc = next;
-    }
-    None
-}
-
-/// The method that an `invokestatic` calls by the constant at `index` of a class with the
-/// constants `refs`, or an `invokespecial` if `special` is set, with the chunks of its call:
-/// as the interpreter keeps it. `None` for a method that the code cannot call by itself.
-fn called_inside(
-    refs: Option<&'static Refs>,
-    index: u16,
-    special: bool,
-) -> Option<(&'static FrameMethod, usize)> {
-    method_to_have_inside(method_of_a_call(refs?, index, special)?, special)
-}
-
-/// Whether the instruction `op` changes nothing but the operand stack and the locals of its
-/// method, and is machine code that calls no function of the VM which looks at a frame: a
-/// constant, a load or a store of a local, an instruction of the operand stack, arithmetic, a
-/// conversion, a comparison that branches nowhere, and a read of a field, of an element or of
-/// the length of an array.
-fn reads(op: u8) -> bool {
-    matches!(
-        op,
-        NOP..=SIPUSH
-            | LDC
-            | LDC_W
-            | LDC2_W
-            | ILOAD..=SALOAD
-            | ISTORE..=ASTORE_3
-            | POP..=SWAP
-            | IADD..=LXOR
-            | IINC
-            | I2L..=I2S
-            | LCMP..=DCMPG
-            | GETSTATIC
-            | GETFIELD
-            | ARRAYLENGTH
-    )
-}
-
-/// Whether the instruction `op` writes what the program has, by machine code: a field, or an
-/// element of an array that is no reference. The store of a reference to an array goes by
-/// the handler.
-fn writes(op: u8) -> bool {
-    matches!(
-        op,
-        IASTORE | LASTORE | FASTORE | DASTORE | BASTORE | CASTORE | SASTORE | PUTSTATIC | PUTFIELD
-    )
-}
-
-/// What the blocks of a method ask of the constants of its class, by what the interpreter
-/// has found of them (`refs`): a field takes the slots that it was found to take, and a call
-/// those of the method that was read for it. A field that is not found has no code yet, nor
-/// has a call by a constant that no instruction has read.
-struct Found(Option<&'static Refs>);
-
-impl Constants for Found {
-    fn field_slots(&self, index: u16) -> Option<usize> {
-        let fields = self.0?.fields();
-        let of_an_instance = fields.get(index).map(|field| field.kind);
-        let kind = of_an_instance.or_else(|| fields.static_at(index).map(|field| field.kind()))?;
-        Some(match kind {
-            Kind::Wide => 2,
-            _ => 1,
-        })
-    }
-
-    fn call_slots(&self, index: u16) -> Option<(usize, usize)> {
-        let called = self.0?.methods().kept(index)?;
-        let returns = Returns::by(called.signature())?;
-        Some((called.argument_chunks(), returns.slots()))
-    }
-
-    fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
-        None
-    }
-}
-
-/// Writes the instructions of `method`, whose code is the one block of `blocks`, for a call
-/// with its arguments from the slot `arguments_at` of the operand stack of the frame on: an
-/// `invokespecial` if `special` is set. `deep` tells how many methods are inside one another
-/// with it. Returns what the method returns, or `None` if an instruction has no machine
-/// code: what is written by then only reads.
-fn write(
+/// Writes the call `within` at `pc`, of the method whose instructions are written, which has `depth`
+/// slots on its operand stack. After it, what the call returned is where its first argument was.
+fn write_a_call(
     code: &mut Code<'_, '_>,
-    special: bool,
-    method: &'static FrameMethod,
-    blocks: &Blocks,
-    arguments_at: usize,
-    deep: usize,
-) -> Option<Returned> {
-    if special {
-        // a call on null throws before the method runs: the interpreter makes that call
-        let object = code.value_of(code.locals(0, 1)?);
+    within: &Within,
+    returns: Returns,
+    pc: usize,
+    depth: usize,
+) {
+    // a method has a local for each slot of its arguments
+    let chunks = within.plans[0].1.arguments;
+    let arguments_at = depth - chunks;
+    let done = code.builder.create_block();
+    let returned = returns
+        .bits()
+        .map(|bits| code.builder.append_block_param(done, bits));
+    let held_below = code.slots.above_the_bottom(code.of_the_stack(arguments_at));
+    let held_below = held_below.expect("the arguments are on the operand stack");
+
+    if within.asks_for_null {
+        let object = code.value_of(code.of_the_stack(arguments_at));
         let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0);
-        code.leave_if(is_null, 0, 0);
+        code.leave_if(is_null, pc, depth);
     }
+    match &within.plans[..] {
+        [(None, plan)] => write(code, plan, arguments_at, done),
+        plans => {
+            let before = code.held.clone();
+            let reference = code.value_of(code.of_the_stack(arguments_at));
+            let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
+            let instance = code.to_an_object.kind_of_an_instance;
+            let is_no_instance = code.is_not_of_the_kind(described_by, instance);
+            code.leave_if(is_no_instance, pc, depth);
+            let its_class = code.class_of_an_instance(described_by);
+            for (class, plan) in plans {
+                let class = class.expect("a method of several is one of a class");
+                let has_inside = code.builder.create_block();
+                let is_of_another = code.builder.create_block();
+                let is_it = code
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, its_class, class as i64);
+                code.builder
+                    .ins()
+                    .brif(is_it, has_inside, &[], is_of_another, &[]);
+                code.builder.switch_to_block(has_inside);
+                code.held.clone_from(&before);
+                write(code, plan, arguments_at, done);
+                code.builder.switch_to_block(is_of_another);
+            }
+            let gives_up = code.gives_up().expect("the call is one inside");
+            code.builder.ins().jump(gives_up, &[]);
+        }
+    }
+
+    code.builder.switch_to_block(done);
+    code.held.truncate(held_below);
+    let top = code.of_the_stack(arguments_at);
+    put(code, returns, top, returned);
+}
+
+/// Writes the instructions of the method of `plan`, for a call whose arguments start at the slot
+/// `arguments_at` of the operand stack of the method that calls. The method goes on at `done` where
+/// it returns, with what it returns, and nothing goes on after what is written.
+fn write(code: &mut Code<'_, '_>, plan: &Plan, arguments_at: usize, done: Block) {
+    // the code has each argument in a register: a store to a local writes no frame
+    for argument in 0..plan.arguments {
+        let slot = code.of_the_stack(arguments_at + argument);
+        let held = code.slot(slot);
+        code.hold(slot, held);
+    }
+
+    let method = plan.method;
+    let bytecode = method.code();
+    let inside = code.inside.as_mut().expect("the call is one inside");
+    // the code goes there where it comes to a block that is not written
+    inside.is_used |= plan.gives_up;
+    let gives_up = inside.gives_up;
+    let of_blocks = (plan.written.iter().enumerate())
+        .map(|(number, written)| match (number, written) {
+            (0, _) => None,
+            (_, true) => Some(code.builder.create_block()),
+            (_, false) => Some(gives_up),
+        })
+        .collect();
+    let slots = code.slots.inside(arguments_at, method.locals());
+    let slots = std::mem::replace(&mut code.slots, slots);
+    let refs = std::mem::replace(&mut code.refs, method.refs());
+    let blocks = TheBlocks::OfAMethodInside(plan.blocks.clone());
+    let blocks = std::mem::replace(&mut code.blocks, blocks);
+    let of_blocks = std::mem::replace(&mut code.of_blocks, of_blocks);
+    let bytecode_before = std::mem::replace(&mut code.bytecode, bytecode);
+    let at_the_start = std::mem::take(&mut code.meeting.at_the_start);
+
     if notes_a_finalizer(method) {
         // the interpreter notes an object of a class with a finalizer where this returns
         let flag = finalizer_declared_flag() as usize;
@@ -521,88 +327,232 @@ fn write(
         let declared = code.builder.ins().load(types::I8, Code::flags(), flag, 0);
         code.leave_if(declared, 0, 0);
     }
-
-    let bytecode = method.code();
-    // as the frame of the caller counts its operand stack: the locals of the method are
-    // slots of it, and the operand stack of the method is above them
-    let stack_at = arguments_at + method.locals();
-    let mut pc = 0;
-    while pc < bytecode.len() {
-        let length = instruction_length(bytecode, pc)?;
-        let op = bytecode[pc];
-        let depth = blocks.depth_at(pc)?;
-        let top = |slots: usize| depth.checked_sub(slots).map(|at| code.of_the_stack(at));
-        match op {
-            IRETURN | FRETURN => return Some(Returned::Value(code.value_of(top(1)?))),
-            ARETURN => return Some(Returned::Reference(code.value_of(top(1)?))),
-            LRETURN | DRETURN => return Some(Returned::Wide(code.long_of(top(2)?))),
-            RETURN => return Some(Returned::Nothing),
-            _ => {}
+    for (number, block) in plan.blocks.blocks().iter().enumerate() {
+        if !plan.written[number] {
+            continue;
         }
-        code.start_an_instruction(stack_at + depth);
-        let operands = &bytecode[pc + 1..pc + length];
-        match op {
-            INVOKESTATIC | INVOKESPECIAL => {
-                let index = u16::from_be_bytes([*operands.first()?, *operands.get(1)?]);
-                let special = op == INVOKESPECIAL;
-                match known::known(code.refs, index).filter(|_| !special) {
-                    Some(known) => known::translate(code, known, depth),
-                    None => write_a_call(code, special, index, (stack_at, depth), deep)?,
-                }
-            }
-            _ => {
-                if in_machine_code(code, op, operands, pc, depth, None) != Some(Flow::On) {
-                    return None;
-                }
-            }
+        if number > 0 {
+            let of_block = code.of_blocks[number].expect("a block that is written has code");
+            code.builder.switch_to_block(of_block);
+            code.start_a_block_inside(block.start);
         }
-        pc += length;
+        write_a_block(code, plan, (block.start, block.end), done);
     }
-    None
+
+    code.slots = slots;
+    code.refs = refs;
+    code.blocks = blocks;
+    code.of_blocks = of_blocks;
+    code.bytecode = bytecode_before;
+    code.meeting.at_the_start = at_the_start;
 }
 
-/// Writes the call that a method inside makes by the constant at `index`, an `invokestatic`,
-/// or an `invokespecial` if `special` is set: the instructions of the method that it calls,
-/// which is one to have inside as well. The method that calls is the method number `deep`
-/// of those inside one another. It runs the call with `depth` slots on its operand stack,
-/// which starts at the slot `stack_at` of the operand stack of the frame.
-///
-/// What the method returns is on the operand stack of the method that calls, where the first
-/// argument was. `None` if the method is not one to have inside, or if one of its
-/// instructions has no machine code: what is written by then only reads.
-fn write_a_call(
-    code: &mut Code<'_, '_>,
-    special: bool,
-    index: u16,
-    (stack_at, depth): (usize, usize),
-    deep: usize,
-) -> Option<()> {
-    let (method, chunks) = called_inside(code.refs, index, special)?;
-    let arguments_at = depth.checked_sub(chunks)?;
-    let blocks = blocks_of_a_method_to_have_inside(method, chunks, deep + 1)?;
+/// Writes the block of the method of `plan` from the instruction at `start` to the one before `end`.
+fn write_a_block(code: &mut Code<'_, '_>, plan: &Plan, (start, end): (usize, usize), done: Block) {
+    let bytecode = plan.method.code();
+    let depth_at = |pc: usize| plan.blocks.depth_at(pc).expect("the plan went there");
+    let mut pc = start;
+    while pc < end {
+        let length = instruction_length(bytecode, pc).expect("the plan went over it");
+        let (op, next) = (bytecode[pc], pc + length);
+        let operands = &bytecode[pc + 1..next];
+        let depth = depth_at(pc);
+        let top = |slots: usize| code.of_the_stack(depth - slots);
+        let returned = match op {
+            IRETURN | FRETURN => Some((Returns::Value, top(1))),
+            ARETURN => Some((Returns::Reference, top(1))),
+            LRETURN | DRETURN => Some((Returns::Wide, top(2))),
+            RETURN => Some((Returns::Nothing, top(0))),
+            _ => None,
+        };
+        if let Some((returns, top)) = returned {
+            go_on_with(code, returns, top, done);
+            return;
+        }
+        let above = code.slots.above_the_bottom(top(0));
+        code.start_an_instruction(above.expect("a method inside is on the operand stack"));
 
-    let of_the_caller = (code.slots, code.refs);
-    let top = code.of_the_stack(arguments_at);
-    code.slots = code.slots.inside(arguments_at, method.locals());
-    code.refs = method.refs();
-    let returned = write(
-        code,
-        special,
-        method,
-        &blocks,
-        stack_at + arguments_at,
-        deep + 1,
-    );
-    (code.slots, code.refs) = of_the_caller;
-
-    // the arguments are gone, and what the method returns is where the first of them was
-    let returned = returned?;
-    code.held.truncate(stack_at + arguments_at);
-    match returned {
-        Returned::Nothing => {}
-        Returned::Value(value) => code.put_value(top, value),
-        Returned::Reference(reference) => code.put_reference(top, reference),
-        Returned::Wide(value) => code.put_long(top, value),
+        if let Some(within) = plan.calls.get(&pc) {
+            let index = u16::from_be_bytes([operands[0], operands[1]]);
+            let called = code.refs.and_then(|refs| refs.methods().kept(index));
+            let returns = called.and_then(|called| Returns::by(called.signature()));
+            write_a_call(
+                code,
+                within,
+                returns.expect("the plan has read it"),
+                pc,
+                depth,
+            );
+        } else {
+            // a `goto` and a switch do not go on to the block after them
+            let goes_on = next == end && goes_on_to_the_next(op);
+            let otherwise = code.block_at(next).filter(|_| goes_on);
+            let known = match op {
+                INVOKESTATIC => {
+                    let index = u16::from_be_bytes([operands[0], operands[1]]);
+                    known::known(code.refs, index)
+                }
+                _ => None,
+            };
+            let flow = match known {
+                Some(known) => {
+                    known::translate(code, known, depth);
+                    Some(Flow::On)
+                }
+                None => in_machine_code(code, op, operands, pc, depth, otherwise),
+            };
+            match flow {
+                Some(Flow::On) => {}
+                Some(Flow::Ended) => {
+                    if otherwise.is_some() {
+                        code.goes_to_inside(next);
+                    }
+                    return;
+                }
+                None => {
+                    // the plan has let through what has no machine code: no code is made
+                    code.has_failed = true;
+                    let gives_up = code.gives_up().expect("the call is one inside");
+                    code.builder.ins().jump(gives_up, &[]);
+                    return;
+                }
+            }
+        }
+        pc = next;
     }
-    Some(())
+    // the block goes on to the one after it
+    code.end_a_block(depth_at(end));
+    code.goes_to_inside(end);
+    let next = code.block_at(end).expect("a block starts there");
+    code.builder.ins().jump(next, &[]);
+}
+
+impl Code<'_, '_> {
+    /// Where the code makes the call that the instructions which are written stand for, if they are
+    /// those of a method inside. Whoever asks goes there.
+    pub(super) fn gives_up(&mut self) -> Option<Block> {
+        let inside = self.inside.as_mut()?;
+        inside.is_used = true;
+        Some(inside.gives_up)
+    }
+
+    /// Ends a block of the method whose instructions are written, after which its operand stack has
+    /// `depth` slots. The operand stack of a frame goes to the frame, for whichever block comes
+    /// next. The locals and the operand stack of a method inside go to variables.
+    pub(super) fn end_a_block(&mut self, depth: usize) {
+        if self.inside.is_none() {
+            self.write_back(depth);
+            return;
+        }
+        let first = self.slots.first_above_the_bottom();
+        let end = self.slots.above_the_bottom(self.of_the_stack(depth));
+        let end = end.expect("a method inside is on the operand stack");
+        let held = |code: &Self, at: usize| code.held.get(at).copied().flatten();
+        let mut shapes = Vec::with_capacity(end - first);
+        for at in first..end {
+            let Some(here) = held(self, at) else {
+                shapes.push(Shape::Nothing);
+                continue;
+            };
+            let value = self.value_of(self.slots.of_the_frame(at));
+            let variable = self.variable(at, false);
+            self.builder.def_var(variable, value);
+            let next = held(self, at + 1).filter(|_| at + 1 < end);
+            shapes.push(match (here, next) {
+                (
+                    Held::Half { of, high: false },
+                    Some(Held::Half {
+                        of: of_the_next,
+                        high: true,
+                    }),
+                ) if of == of_the_next => {
+                    let variable = self.variable(at, true);
+                    self.builder.def_var(variable, of);
+                    Shape::Low
+                }
+                _ if shapes.last() == Some(&Shape::Low) => Shape::High,
+                _ => Shape::Narrow,
+            });
+        }
+        self.meeting.at_the_end = shapes;
+    }
+
+    /// Notes that the block of a method inside that ended last goes to the instruction at `target`,
+    /// which starts with what that block ended with.
+    pub(super) fn goes_to_inside(&mut self, target: usize) {
+        if self.inside.is_none() {
+            return;
+        }
+        let ended = self.meeting.at_the_end.clone();
+        match self.meeting.at_the_start.get_mut(&target) {
+            Some(met) => meet(met, &ended),
+            None => {
+                self.meeting.at_the_start.insert(target, ended);
+            }
+        }
+    }
+
+    /// Starts the block of a method inside whose first instruction is at `start`: its slots are in
+    /// the variables.
+    fn start_a_block_inside(&mut self, start: usize) {
+        let first = self.slots.first_above_the_bottom();
+        self.held.truncate(first);
+        self.held.resize(first, None);
+        let shapes = self.meeting.at_the_start.remove(&start);
+        let mut wide = None;
+        for (at, shape) in shapes.unwrap_or_default().into_iter().enumerate() {
+            let at = first + at;
+            let held = match shape {
+                Shape::Nothing => None,
+                Shape::Narrow => {
+                    let variable = self.variable(at, false);
+                    Some(Held::Tagged {
+                        tag: Slot::TAG_OF_A_VALUE,
+                        value: self.builder.use_var(variable),
+                    })
+                }
+                Shape::Low => {
+                    let variable = self.variable(at, true);
+                    let of = self.builder.use_var(variable);
+                    wide = Some(of);
+                    Some(Held::Half { of, high: false })
+                }
+                Shape::High => wide.take().map(|of| Held::Half { of, high: true }),
+            };
+            self.held.push(held);
+        }
+    }
+
+    /// The variable of the slot `at` of the operand stack of the frame: of the 64 bits that start
+    /// there if `wide` is set, and of its 32 bits otherwise.
+    fn variable(&mut self, at: usize, wide: bool) -> Variable {
+        let of = if wide { types::I64 } else { types::I32 };
+        let variables = &mut self.meeting.variables;
+        *variables
+            .entry((at, wide))
+            .or_insert_with(|| self.builder.declare_var(of))
+    }
+}
+
+/// What the slots hold where a way with `met` and one with `ended` meet, which goes to `met`. Every
+/// slot has its 32 bits in a variable, so a wide value of one way and the halves of one of the
+/// other meet as halves.
+fn meet(met: &mut [Shape], ended: &[Shape]) {
+    for (met, ended) in met.iter_mut().zip(ended) {
+        *met = match (*met, *ended) {
+            (one, other) if one == other => one,
+            (Shape::Nothing, _) | (_, Shape::Nothing) => Shape::Nothing,
+            _ => Shape::Narrow,
+        };
+    }
+    // a half of a pair whose other half is none any more
+    for at in 0..met.len() {
+        let before = at.checked_sub(1).map(|before| met[before]);
+        let after = met.get(at + 1).copied();
+        met[at] = match met[at] {
+            Shape::Low if after != Some(Shape::High) => Shape::Narrow,
+            Shape::High if before != Some(Shape::Low) => Shape::Narrow,
+            shape => shape,
+        };
+    }
 }

@@ -163,8 +163,8 @@ What it costs:
   call that is the poll, and only when the poll finds a request.
 - **A `StackFrame` for every call**, with its slots.
 - **No method inside another, if the VM can look into it.** Code of two methods in one piece
-  would need two frames where the VM looks (§8). A small method with no such place is
-  inside the code of its caller, and has no frame (§4.4).
+  would need two frames where the VM looks (§8). A small method is inside the code of its caller
+  as far as it needs no VM, and has no frame (§4.4).
 
 JavaScriptCore and SpiderMonkey start the same way: their first compilers keep the frame of
 their interpreters, for the same reasons.
@@ -225,6 +225,7 @@ The options:
 | `-Xint` | turns it off: everything is interpreted |
 | `-Xcomp` | compiles every method before its first call. It is for tests: the whole suite then runs as compiled code. |
 | `-XX:CompileThreshold=<n>` | how many calls and loop rounds make a method hot: 5,000 unless it says |
+| `-XX:-Inline` | every call is made: no method is inside the code of its caller (§4.4) |
 | `-Xlog:jit` | a line for each method compiled, and at the start the machine it compiles for |
 
 A line of the log tells what became of a method, and the tests read it (§11):
@@ -315,7 +316,7 @@ nothing that tells how to unwind it.
 | Kind | Instructions | What the compiler emits |
 |---|---|---|
 | **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded; the methods of the JDK that the compiler knows (§4.4) | machine instructions, and nothing else |
-| **by a small function of the VM** | `new`, the frame of a call, a cast | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
+| **by a small function of the VM** | `new`, the frame of a call, the question of a cast | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
 | **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, `aastore`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
 | **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
 
@@ -458,48 +459,63 @@ With a collection at every poll, every call goes by the VM, which counts it.
   last bit. No call is made and no frame.
 - **A small method inside its caller.** A call makes a frame and takes it away, which is
   some 150 machine instructions. Where the method of a
-  call is small and has no place where the VM can look at its frame (§2), the code of the
-  caller has the instructions of the method in itself, and no frame is made
-  (`translate/inside.rs`).
+  call is small, the code of the caller has the instructions of the method in itself, and no
+  frame is made (`translate/inside.rs`). `-XX:-Inline` has every call made.
+
+**It is a try, until it writes.** The instructions inside are those that need no VM. Where they
+come to anything else, the code gives up: it makes the call that they stand for, with a frame,
+from its start. That is right as long as they have only read. So a method is planned before any of
+it is written (`translate/plan.rs`), and nothing in a plan can give up after the first write.
+
+```mermaid
+flowchart TD
+    C["a call of a small method"] --> I["its instructions, and those of the methods it calls"]
+    I --> R{"comes to"}
+    R -- "its return" --> A["after the call:<br/>the result is in a register"]
+    R -- "a check that fails, an object of a class<br/>that the call has not met, a cold block" --> G["the call, with a frame, from its start"]
+    G --> A
+```
+
+**Cold blocks.** A block is cold if it ends in a throw, if it names what no instruction has found
+yet, as it never ran, or if it goes on to cold blocks only. What is in it does not matter: it is
+not written, and counts for no size. So a method that checks its argument, and throws with a
+message if it is wrong, is as small as what it does with a right one.
 
 **Which methods are inside their callers.**
 
 | The method | Why |
 |---|---|
-| is one that the code can tell: the one that the interpreter keeps for the constant of an `invokestatic` or of an `invokespecial`, or the one of a class of object that an `invokevirtual` or an `invokeinterface` has met | the first two name their method for good. A call on an object runs what the class of the object says, so the code asks for the class. |
-| is no native method and no `synchronized` one, and has no handler of an exception | those are places where the VM looks at the frame |
-| has 32 bytes of code at the most, in one run of instructions with no branch | no loop, so no poll |
-| has no local but its arguments | its locals are the arguments, where they are on the operand stack of the caller |
-| makes no object, and calls only methods that are such ones themselves, by `invokestatic` or by `invokespecial` | `new` and a call are places where the VM looks. The code has the instructions of such a method too, so that call is none. |
-| writes at the most once, a field or an element, as the last thing before its return, by itself or by a method that it calls | a check that fails then leaves with nothing done |
-
-The instructions of the method count their slots from where the arguments of the call are
-on the operand stack of the caller (`frame::Slots::inside`): its locals are those slots, and
-its operand stack is above them. So each is written by the function that writes it for any
-method, and what it puts is in registers.
-
-A check of the method that fails, a null, an index with no element, a division by zero,
-leaves at the call, with the operand stack of the caller as it was before the call. The
-interpreter makes the call, the method runs in a frame of its own, and throws there: the
-exception has that frame in its stack trace. `invokespecial` leaves the same way for a
-call on null. Every check of one call leaves by one piece of code.
-
-**Methods inside one another.** A method inside calls by `invokestatic` or by
-`invokespecial` only, and only a method that is one to have inside itself. The code has the
-instructions of that method where the call is, with its arguments as its locals, where
-they are on the operand stack of the method that calls. So a constructor has the
-constructor of its superclass inside, down to that of `Object`, and the method of the class
-of a lambda has the method with the body of the lambda.
+| is one that the code can tell: the one that the interpreter keeps for the constant of an `invokestatic` or of an `invokespecial`, or that of each class of object that an `invokevirtual` or an `invokeinterface` has met, if they are one or two | the first two name their method for good. A call on an object runs what the class of the object says, so the code asks for the class. |
+| is no native method and no `synchronized` one | those need a frame |
+| has branches that go forward only | with no loop there is no poll |
+| has, in its blocks that are not cold, only instructions with machine code that calls no function of the VM which looks at a frame: no `new`, no `invokedynamic`, no store of a reference to an array, no monitor | the VM would look for a frame that is not there |
+| calls, in those blocks, only methods that are such ones themselves | their instructions are inside as well |
+| has nothing that can fail after a write | the call would be made again, and write twice |
 
 | | The most |
 |---|---|
-| methods inside one another, for one call of the code | 4 (`MOST_DEEP`) |
-| bytes of code of one method | 32 (`MOST_BYTES`) |
-| bytes of code of the methods of one call, together | 64 (`MOST_BYTES_OF_A_CALL`) |
+| methods inside one another, for one call of the code | 8 (`MOST_DEEP`) |
+| bytes of code of one method, its cold blocks not counted | 80 (`MOST_BYTES`) |
+| bytes of code of the methods of one call, together | 200 (`MOST_BYTES_OF_A_CALL`) |
+| bytes of code that the code of one method has inside, of all its calls | 2,000 (`MOST_BYTES_OF_A_METHOD`) |
 
-A check that fails in any of them leaves at the call of the code, the first of them: the
-interpreter makes that call, and each method runs in a frame of its own. A call on an
-object inside a method is a call, so a method with one is not inside.
+**What cannot fail.** A constructor writes one field after the other, and each write asks for its
+object. But the object is that of the method, which was asked for before the method began. The plan
+follows the arguments of a method through its locals and its operand stack, and knows of each
+whether an instruction has asked for it, and its class where that is known. A read or a write of a
+field of an object that was asked for cannot fail, and a call on an object of a known class runs one
+method with no question. So a constructor of three fields is inside its caller, and so is a chain of
+setters that each return their object.
+
+**Where the values are.** The instructions of the method count their slots from where the
+arguments of the call are on the operand stack of the caller (`frame::Slots::inside`): its locals
+are those slots, and its operand stack is above them. So each is written by the function that
+writes it for any method, and what it puts is in registers. Where a block of the method ends, each
+slot goes to a variable of the code generator, and the next block has it from there. Nothing of a
+method inside gets to a frame.
+
+A method that throws does so in a frame of its own, after the code gave up: the exception has that
+frame in its stack trace, and those of the methods that it called.
 
 **A call on an object.** An `invokevirtual` or an `invokeinterface` runs the method of the
 class of its object. An instruction that has met objects of one class or of two mostly
@@ -510,7 +526,7 @@ what describes an instance has as a number (`Layout::CLASS_AT`):
 ```mermaid
 flowchart TD
     C["a call on an object"] --> O{"the object"}
-    O -- "null: no object" --> L["leave at the call:<br/>the interpreter throws"]
+    O -- "null: no object" --> F
     O -- "an array" --> F
     O -- "an instance" --> K{"its class"}
     K -- "the first class at hand" --> I1["the instructions of<br/>the method of that class"]

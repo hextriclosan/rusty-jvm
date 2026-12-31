@@ -353,7 +353,7 @@ fn is_a_call(op: u8) -> bool {
 
 /// How many slots the instruction at `pc` takes off the operand stack, and how many it puts on
 /// it. `None` if a constant of the instruction does not tell.
-fn moved(code: &[u8], pc: usize, constants: &impl Constants) -> Option<(usize, usize)> {
+pub(super) fn moved(code: &[u8], pc: usize, constants: &impl Constants) -> Option<(usize, usize)> {
     let op = code[pc];
     let constant = || Some(u16::from(*code.get(pc + 1)?) << 8 | u16::from(*code.get(pc + 2)?));
     Some(match op {

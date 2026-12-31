@@ -473,6 +473,24 @@ pub(super) fn methods_of_the_first_classes(
     (methods_to_call(first, chunks), chunks)
 }
 
+/// Whether an instruction has called by `called` on any object.
+pub(super) fn has_met_a_class(called: &MethodRef) -> bool {
+    called.of_the_first_classes()[0].is_some()
+}
+
+/// The method that a call by `called` runs on an instance of the class `class`, if the call has met
+/// that class, and if it is a method that the code can call by itself ([`runs_in_a_frame`]).
+pub(super) fn method_of_the_class(
+    called: &'static MethodRef,
+    class: usize,
+) -> Option<&'static FrameMethod> {
+    let method = called.of_class(ClassKey::Instance(class))?;
+    if !runs_in_a_frame(&method, called.argument_chunks() + 1) {
+        return None;
+    }
+    method.frame_method_of_code().ok()
+}
+
 /// Of `classes`, each with its method, those of instances whose method the code can call by itself
 /// with `chunks` chunks of arguments ([`runs_in_a_frame`]).
 fn methods_to_call(
@@ -1072,47 +1090,39 @@ pub(super) fn class_of_a_cast(refs: &'static Refs, index: u16) -> Option<&'stati
     refs.classes().kept(index)
 }
 
-/// `instanceof` for compiled code, and `checkcast` if `checks` is not zero, of the class
-/// `class`, which the interpreter keeps for the constant of the instruction with the answers
-/// that it found: whether an object of a class is one of `class`.
+/// What [`cast`] returns: the object is one of the class, or it is none, or no answer is kept for
+/// the class of the object.
+pub(super) const IS_ONE: i64 = 1;
+pub(super) const IS_NONE: i64 = 0;
+pub(super) const NOT_TOLD: i64 = 2;
+
+/// Whether the object that `reference` refers to is one of the class `class`, which the interpreter
+/// keeps for the constant of a `checkcast` or an `instanceof` with the answers that it found:
+/// [`IS_ONE`], [`IS_NONE`] or [`NOT_TOLD`]. For null it is what `null_is_one` tells: null can be cast
+/// to every class, and is an instance of none.
 ///
-/// `top` is where the reference to the object is, on top of the operand stack. `instanceof`
-/// puts its answer there, one or zero, and zero for null. `checkcast` leaves the reference
-/// where it is, for an object of the class and for null.
-///
-/// Returns [`GOES_ON`], or [`LEFT`] where the code has to leave: no answer is kept for the
-/// class of the object, or the object cannot be cast. Nothing is written then, and the
-/// interpreter does the instruction: it finds the answer and keeps it, or throws.
+/// It looks at no frame, and changes nothing.
 ///
 /// # Safety
 ///
-/// `top` is where a slot of a frame is: the frame is there for as long as the function runs,
-/// and nothing else reads or writes it. `class` is the class that the code was made with,
-/// which is kept for as long as the VM runs.
-pub(super) unsafe extern "C" fn cast(top: *mut Slot, class: *const ClassRef, checks: u64) -> i64 {
-    // SAFETY: a slot of the frame, and a class that is kept for good, as the caller says.
-    let (reference, class) = unsafe { (top.read().value(), &*class) };
-    let is = match reference {
-        // null is an instance of no class, and can be cast to every class
-        0 => checks != 0,
-        _ => {
-            let kept = HEAP
-                .class_key(reference)
-                .and_then(|of_object| class.is_instance(of_object));
-            let Some(is) = kept else {
-                return LEFT;
-            };
-            is
-        }
+/// `class` is the class that the code was made with, which is kept for as long as the VM runs.
+pub(super) unsafe extern "C" fn cast(
+    reference: u64,
+    class: *const ClassRef,
+    null_is_one: u64,
+) -> i64 {
+    // SAFETY: a class that is kept for good, as the caller says.
+    let class = unsafe { &*class };
+    let kept = match reference as u32 as i32 {
+        0 => Some(null_is_one != 0),
+        reference => HEAP
+            .class_key(reference)
+            .and_then(|of_object| class.is_instance(of_object)),
     };
-    match (checks != 0, is) {
-        (true, true) => GOES_ON,
-        (true, false) => LEFT,
-        (false, is) => {
-            // SAFETY: as above.
-            unsafe { top.write(Slot::Value(i32::from(is))) };
-            GOES_ON
-        }
+    match kept {
+        Some(true) => IS_ONE,
+        Some(false) => IS_NONE,
+        None => NOT_TOLD,
     }
 }
 

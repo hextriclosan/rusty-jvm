@@ -54,6 +54,7 @@ mod known;
 mod loads;
 mod math;
 mod objects;
+pub(super) mod plan;
 mod stack;
 mod static_fields;
 mod stores;
@@ -81,7 +82,10 @@ use cranelift_codegen::ir::{
     types, AbiParam, Block, BlockArg, InstBuilder, MemFlagsData, SigRef, Signature, Value,
 };
 use cranelift_frontend::{FunctionBuilder, Switch};
+use inside::{Inside, Meeting};
 use std::ffi::c_void;
+use std::ops::Deref;
+use std::rc::Rc;
 
 /// What became of a method.
 pub(in crate::vm::jit) struct Translated {
@@ -192,7 +196,7 @@ struct Code<'a, 'b> {
     /// calls the VM at each of its polls, with no look at a flag.
     stress: bool,
     /// The blocks of the method.
-    blocks: &'a Blocks,
+    blocks: TheBlocks<'a>,
     /// Where the code of each block of the method is. A block that the method does not get
     /// to has none.
     of_blocks: Vec<Option<Block>>,
@@ -237,25 +241,35 @@ struct Code<'a, 'b> {
     /// method that the code has in itself, where it calls the method (`inside.rs`). `None`
     /// for the instructions of the method of the code.
     inside: Option<Inside>,
+    /// How the slots of a method inside get from one of its blocks to the next.
+    meeting: Meeting,
+    /// How many bytes of code the code has inside by now, of all its calls.
+    bytes_inside: usize,
+    /// Whether something came up that has no code: none is made of the method then.
+    has_failed: bool,
     /// What a return has to know of the method.
     of_the_method: OfTheMethod,
     /// The code of a method, as the code calls it: `runtime::Entry`.
     of_the_code: SigRef,
 }
 
-/// A call whose method the code has the instructions of, in itself, while they are written.
-struct Inside {
-    /// Where the instruction of the call is.
-    pc: usize,
-    /// How many slots the operand stack has before the call, the arguments among them.
-    depth: usize,
-    /// What the code had of the operand stack in registers before the call. Where an
-    /// instruction of the method leaves, the frame gets this, and is at the call: the
-    /// interpreter makes the call, and the method runs in a frame of its own.
-    held: Vec<Option<Held>>,
-    /// The piece of code that leaves at the call, once a check is written: every check of
-    /// the call leaves by it, as they all leave the same way.
-    leaving: Option<Block>,
+/// The blocks of the method whose instructions are written.
+enum TheBlocks<'a> {
+    /// Of the method of the code.
+    OfTheMethod(&'a Blocks),
+    /// Of a method that the code has inside.
+    OfAMethodInside(Rc<Blocks>),
+}
+
+impl Deref for TheBlocks<'_> {
+    type Target = Blocks;
+
+    fn deref(&self) -> &Blocks {
+        match self {
+            TheBlocks::OfTheMethod(blocks) => blocks,
+            TheBlocks::OfAMethodInside(blocks) => blocks,
+        }
+    }
 }
 
 /// What the code has of one slot of the operand stack in a register.
@@ -516,29 +530,12 @@ impl Code<'_, '_> {
     /// in registers, and is noted to be at the instruction. The code that goes on beside
     /// this still has what it had in registers.
     ///
-    /// An instruction of a method that the code has in itself leaves at the call of that
-    /// method, with the operand stack as it was before the call: the interpreter makes the
-    /// call. Nothing that the method does may be done by then.
     fn leave_at(&mut self, pc: usize, depth: usize) {
-        let (pc, depth) = match &self.inside {
-            Some(call) => {
-                let (pc, depth) = (call.pc, call.depth);
-                for (above_the_bottom, held) in call.held.clone().into_iter().enumerate() {
-                    if let Some(held) = held.filter(|_| above_the_bottom < depth) {
-                        self.write_above_the_bottom(above_the_bottom, held);
-                    }
-                }
-                (pc, depth)
-            }
-            None => {
-                debug_assert!(
-                    !self.has_put,
-                    "the instruction at {pc} leaves after it put a value on the operand stack"
-                );
-                self.write_what_is_held(depth);
-                (pc, depth)
-            }
-        };
+        debug_assert!(
+            !self.has_put,
+            "the instruction at {pc} leaves after it put a value on the operand stack"
+        );
+        self.write_what_is_held(depth);
         let (signature, address) = self.leaves_at;
         let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
@@ -552,12 +549,11 @@ impl Code<'_, '_> {
     /// [`Self::leave_if`] for an instruction with more checks than one: all of them leave
     /// by one piece of code, `leaving`, which is written with the first.
     ///
-    /// The checks of a method that the code has in itself all leave at the call, so one
-    /// piece of code is for every instruction of the method.
+    /// A check of a method that the code has inside does not leave: the code gives up, and
+    /// makes the call of the method (`inside.rs`).
     fn leave_by(&mut self, leaving: &mut Option<Block>, fails: Value, pc: usize, depth: usize) {
-        let of_the_call = self.inside.as_ref().and_then(|call| call.leaving);
         let holds = self.builder.create_block();
-        match leaving.or(of_the_call) {
+        match leaving.or_else(|| self.gives_up()) {
             Some(written) => {
                 self.builder.ins().brif(fails, written, &[], holds, &[]);
             }
@@ -568,9 +564,6 @@ impl Code<'_, '_> {
                 self.builder.switch_to_block(block);
                 self.leave_at(pc, depth);
                 *leaving = Some(block);
-                if let Some(call) = &mut self.inside {
-                    call.leaving = Some(block);
-                }
             }
         }
         self.builder.switch_to_block(holds);
@@ -837,7 +830,7 @@ impl Code<'_, '_> {
     fn branch_to(&mut self, taken: Option<(Value, Block)>, target: usize, from: usize) {
         // the block ends here: the operand stack is in the frame for whichever comes next
         let depth = self.blocks.depth_at(target).expect("a depth at the target");
-        self.write_back(depth);
+        self.end_a_block(depth);
         let first = self.way_to(target, from);
         match taken {
             Some((taken, otherwise)) => self.builder.ins().brif(taken, first, &[], otherwise, &[]),
@@ -853,6 +846,7 @@ impl Code<'_, '_> {
     fn way_to(&mut self, target: usize, from: usize) -> Block {
         let to = self.block_at(target).expect("a block starts at the target");
         if target > from {
+            self.goes_to_inside(target);
             return to;
         }
         if let Some((polls, _)) = self.polls.iter().find(|(_, of)| *of == target) {
@@ -953,18 +947,6 @@ impl Code<'_, '_> {
             .atomic_store(MemFlagsData::new(), word, place);
     }
 
-    /// Where the slot `slot` is: for a function of the VM that reads and writes the slots of
-    /// an instruction itself. The slot is to be in the frame, so whoever asks has written
-    /// the operand stack back.
-    fn place_of(&mut self, slot: usize) -> Value {
-        debug_assert!(
-            self.held(slot).is_none(),
-            "the slot {slot} is in a register"
-        );
-        let at = i64::from(frame::slot_at(slot));
-        self.builder.ins().iadd_imm_s(self.first_slot, at)
-    }
-
     /// Has the function of the VM for `new` make an instance by `layout` for the instruction
     /// at `pc`, which the method runs with an operand stack of `depth` slots, and put the
     /// reference to it on the operand stack of the frame. Returns what the function returns:
@@ -987,20 +969,29 @@ impl Code<'_, '_> {
         self.builder.inst_results(call)[0]
     }
 
-    /// Has the function of the VM for `instanceof`, and for `checkcast` if `checks` is set,
-    /// ask whether the object whose reference is at `place` is one of the class `class`.
-    /// Returns what the function returns: zero if it did what the instruction does, and
-    /// another number if the code has to leave.
-    fn cast(&mut self, checks: bool, place: Value, class: &'static ClassRef) -> Value {
+    /// Has the function of the VM ask whether the object that `reference` refers to, 32 bits, is
+    /// one of the class `class`: `null_is_one` tells it of null. Returns what the function returns:
+    /// [`IS_ONE`], [`IS_NONE`] or [`NOT_TOLD`], 64 bits. The function looks at no frame.
+    fn is_one_of(
+        &mut self,
+        reference: Value,
+        class: &'static ClassRef,
+        null_is_one: bool,
+    ) -> Value {
         let (signature, address) = self.of_casts;
         let function = self.builder.ins().iconst(types::I64, address as i64);
+        let reference = self.builder.ins().uextend(types::I64, reference);
         let class = std::ptr::from_ref(class) as i64;
         let class = self.builder.ins().iconst(types::I64, class);
-        let checks = self.builder.ins().iconst(types::I64, i64::from(checks));
-        let call = self
+        let null_is_one = self
             .builder
             .ins()
-            .call_indirect(signature, function, &[place, class, checks]);
+            .iconst(types::I64, i64::from(null_is_one));
+        let call = self.builder.ins().call_indirect(
+            signature,
+            function,
+            &[reference, class, null_is_one],
+        );
         self.calls_a_function = true;
         self.builder.inst_results(call)[0]
     }
@@ -1257,7 +1248,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             poll: (poll_signature, poll as *const () as usize),
             stop_flag,
             stress: calls_at_every_poll(),
-            blocks,
+            blocks: TheBlocks::OfTheMethod(blocks),
             of_blocks,
             polls: Vec::new(),
             bytecode: code,
@@ -1272,6 +1263,9 @@ pub(in crate::vm::jit) fn translate_to_call(
             held: Vec::new(),
             has_put: false,
             inside: None,
+            meeting: Meeting::default(),
+            bytes_inside: 0,
+            has_failed: false,
             of_the_method,
             of_the_code: step_signature,
         };
@@ -1378,7 +1372,10 @@ pub(in crate::vm::jit) fn translate_to_call(
                 code_of_the_method.builder.ins().jump(next_block, &[]);
             }
         }
-        Ok(())
+        match code_of_the_method.has_failed {
+            true => Err("an instruction of a method inside has no machine code".to_string()),
+            false => Ok(()),
+        }
     })?;
     made.bytes = bytes;
     Ok(Translated {

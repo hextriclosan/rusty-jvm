@@ -72,12 +72,7 @@ pub(super) fn translate(
         return false;
     };
     // a small method that the VM never looks into is no call: the code has its instructions
-    let has_it_inside = match call {
-        Call::Static | Call::Special => inside::translate(code, call, called, pc, depth),
-        Call::Virtual | Call::Interface => {
-            inside::translate_on_an_object(code, call, called, pc, depth)
-        }
-    };
+    let has_it_inside = inside::translate(code, call, called, pc, depth);
     if has_it_inside
         || frames::call(code, call, called, pc, depth)
         || frames::call_on_an_object(code, call, called, pc, depth)

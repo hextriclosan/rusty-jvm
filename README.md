@@ -187,6 +187,7 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xint` | Turn the just-in-time compiler off, which it is by default |
 | `-Xcomp` | With `-Xjit`: compile every method before its first call |
 | `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 5,000 by default |
+| `-XX:-Inline` | With `-Xjit`: make every call, where compiled code has the small methods that it calls in itself |
 | `-Xlog:jit` | With `-Xjit`: log the machine that code is generated for, and what became of every method that is compiled |
 | `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |

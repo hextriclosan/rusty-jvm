@@ -27,6 +27,8 @@ struct Policy {
     on: bool,
     /// How many calls and loop rounds make a method hot. It is 1 at the least.
     threshold: u32,
+    /// Whether the code of a method has the small methods inside that it calls.
+    inline: bool,
 }
 
 impl Policy {
@@ -38,6 +40,8 @@ impl Policy {
     /// - `-XX:CompileThreshold=<n>` sets how many calls and loop rounds make a method hot. A
     ///   threshold of 0 is one of 1: a method cannot be hot before it is called. It does not
     ///   turn the compiler on, and `-Xcomp` goes before it.
+    /// - `-XX:-Inline` has every call made, and `-XX:+Inline` has small methods inside the code
+    ///   of their callers, as it is with neither.
     fn read(jvm_options: &[String], advanced_jvm_options: &[String]) -> Result<Self> {
         let (mut on, mut every_method) = (false, false);
         for option in jvm_options {
@@ -49,10 +53,16 @@ impl Policy {
             }
         }
         let mut threshold = DEFAULT_THRESHOLD;
+        let mut inline = true;
         for option in advanced_jvm_options {
             if let Some(option) = option.strip_prefix("-XX:") {
                 if let Some(value) = option.strip_prefix("CompileThreshold=") {
                     threshold = threshold_of(option, value)?;
+                }
+                match option {
+                    "+Inline" => inline = true,
+                    "-Inline" => inline = false,
+                    _ => {}
                 }
             }
         }
@@ -62,6 +72,7 @@ impl Policy {
         Ok(Self {
             on,
             threshold: threshold.max(1),
+            inline,
         })
     }
 }
@@ -95,6 +106,12 @@ pub(super) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> R
         .map_err(|_| Error::new_execution("The options of the compiler are already set"))?;
     ON.store(policy.on, Ordering::Relaxed);
     Ok(())
+}
+
+/// Whether the code of a method has the small methods inside that it calls. The VM of the unit tests
+/// has no policy, and does as with no option.
+pub(super) fn inlines() -> bool {
+    POLICY.get().is_none_or(|policy| policy.inline)
 }
 
 /// Turns the compiler off, as the VM starts: for a VM that has none to turn on.
@@ -384,6 +401,19 @@ mod tests {
     ) {
         let policy = policy_of(jvm_options, advanced_jvm_options).unwrap();
         assert_eq!(policy.threshold, threshold);
+    }
+
+    #[rstest]
+    #[case::no_option(&[], true)]
+    #[case::off(&["-XX:-Inline"], false)]
+    #[case::the_last_of_two(&["-XX:-Inline", "-XX:+Inline"], true)]
+    #[case::another_option_that_starts_alike(&["-XX:-InlineSynchronizedMethods"], true)]
+    fn should_have_methods_inside_their_callers_by_the_option(
+        #[case] advanced_jvm_options: &[&str],
+        #[case] inline: bool,
+    ) {
+        let policy = policy_of(&["-Xjit"], advanced_jvm_options).unwrap();
+        assert_eq!(policy.inline, inline);
     }
 
     #[rstest]

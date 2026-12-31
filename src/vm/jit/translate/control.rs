@@ -46,7 +46,7 @@ pub(super) fn translate(
 
             let key = code.value_of(code.of_the_stack(depth - 1));
             // the block ends here: the operand stack is in the frame for whichever comes next
-            code.write_back(depth - 1);
+            code.end_a_block(depth - 1);
             let mut switch = Switch::new();
             for (case, offset) in cases {
                 let to = code.way_to(target(offset), pc);
