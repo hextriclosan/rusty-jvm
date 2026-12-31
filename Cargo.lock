@@ -1130,12 +1130,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "murmur3"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd853d0889dbf1fad6095692319333d0291a259e9ba4c5dde5cd4ac753e2f6e8"
-
-[[package]]
 name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1744,7 +1738,6 @@ dependencies = [
  "lru",
  "memmap2",
  "miniz_oxide",
- "murmur3",
  "nix 0.32.0",
  "num-traits",
  "num_enum",
