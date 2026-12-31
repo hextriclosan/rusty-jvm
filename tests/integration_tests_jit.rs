@@ -2273,3 +2273,62 @@ fn should_refuse_a_threshold_that_is_no_number_or_out_of_range(
         );
     }
 }
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_have_the_known_methods_of_the_jdk_in_machine_code() {
+    // The methods that give the bits of a number as another type are no code at all, and
+    // `sqrt`, `floor`, `ceil` and `rint` are one machine instruction each. The fixture runs
+    // them on both zeros, the smallest and the largest numbers, halves, infinities and every
+    // kind of NaN, in loops, in small methods that are inside their callers, and with other
+    // values below on the operand stack. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.KnownMethodsExample";
+    let (_, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "0.0: 0.0 0.0 0.0 0.0 0.0",
+            "-0.0: -0.0 -0.0 -0.0 -0.0 0.0",
+            "4.9E-324: 2.2227587494850775E-162 0.0 1.0 0.0 4.9E-324",
+            "-4.9E-324: NaN -1.0 -0.0 -0.0 4.9E-324",
+            "0.5: 0.7071067811865476 0.0 1.0 0.0 0.5",
+            "-0.5: NaN -1.0 -0.0 -0.0 0.5",
+            "1.5: 1.224744871391589 1.0 2.0 2.0 1.5",
+            "-1.5: NaN -2.0 -1.0 -2.0 1.5",
+            "2.5: 1.5811388300841898 2.0 3.0 2.0 2.5",
+            "-2.5: NaN -3.0 -2.0 -2.0 2.5",
+            "3.5: 1.8708286933869707 3.0 4.0 4.0 3.5",
+            "0.49999999999999994: 0.7071067811865475 0.0 1.0 0.0 0.49999999999999994",
+            "4.503599627370496E15: 6.7108864E7 4.503599627370496E15 4.503599627370496E15 4.503599627370496E15 4.503599627370496E15",
+            "4.5035996273704955E15: 6.710886399999999E7 4.503599627370495E15 4.503599627370496E15 4.503599627370496E15 4.5035996273704955E15",
+            "-4.5035996273704955E15: NaN -4.503599627370496E15 -4.503599627370495E15 -4.503599627370496E15 4.5035996273704955E15",
+            "2.0: 1.4142135623730951 2.0 2.0 2.0 2.0",
+            "2.2250738585072014E-308: 1.4916681462400413E-154 0.0 1.0 0.0 2.2250738585072014E-308",
+            "2.225073858507201E-308: 1.4916681462400412E-154 0.0 1.0 0.0 2.225073858507201E-308",
+            "1.7976931348623157E308: 1.3407807929942596E154 1.7976931348623157E308 1.7976931348623157E308 1.7976931348623157E308 1.7976931348623157E308",
+            "-1.7976931348623157E308: NaN -1.7976931348623157E308 -1.7976931348623157E308 -1.7976931348623157E308 1.7976931348623157E308",
+            "Infinity: Infinity Infinity Infinity Infinity Infinity",
+            "-Infinity: NaN -Infinity -Infinity -Infinity Infinity",
+            "NaN: NaN NaN NaN NaN NaN",
+            "NaN: NaN NaN NaN NaN NaN",
+            "NaN: NaN NaN NaN NaN NaN",
+            "2.147483647E9: 46340.950001051984 2.147483647E9 2.147483647E9 2.147483647E9 2.147483647E9",
+            "0.1: 0.31622776601683794 0.0 1.0 0.0 0.1",
+            "12345.0: 111.1080555135405 12345.0 12345.0 12345.0 12345.0",
+            "bits: 4dc8613f856c2369",
+            "roots: 93268853c2346fdf",
+            "integers: 3328673061edf741",
+            "inside: 610da73389ff0e5f",
+            "nothing else: 7.25",
+            "on the stack: 10.0 1086849027 6.25",
+        ],
+    );
+    if every_method_is_compiled_before_it_runs() {
+        return;
+    }
+    // the interpreter found the methods first: every instruction of this one is machine code
+    // but its return
+    let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+    let method = "nothingElse(DD)D";
+    assert_eq!(by_a_function_of(&compiled, method), 0);
+    assert_made(&compiled, &[(method, 31, 1)]);
+}

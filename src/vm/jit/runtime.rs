@@ -361,6 +361,54 @@ pub(super) fn method_of_a_call(
     runs_in_a_frame(target.method(), chunks).then_some(called)
 }
 
+/// What a static method of the JDK returns that the compiler has machine code for, instead of a
+/// call (`translate/known.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Known {
+    /// The number that it is given, by its bits as a number of another type.
+    SameBits,
+    /// The square root of a `double`.
+    SquareRoot,
+    /// The largest integer that is not above a `double`.
+    Floor,
+    /// The smallest integer that is not below it.
+    Ceil,
+    /// The integer that is the nearest to it.
+    Rint,
+}
+
+/// The methods that the compiler knows, each by its class, its name and its descriptor.
+const KNOWN: [(&str, &str, Known); 12] = [
+    (
+        "java/lang/Double",
+        "doubleToRawLongBits:(D)J",
+        Known::SameBits,
+    ),
+    ("java/lang/Double", "longBitsToDouble:(J)D", Known::SameBits),
+    ("java/lang/Float", "floatToRawIntBits:(F)I", Known::SameBits),
+    ("java/lang/Float", "intBitsToFloat:(I)F", Known::SameBits),
+    ("java/lang/Math", "sqrt:(D)D", Known::SquareRoot),
+    ("java/lang/Math", "floor:(D)D", Known::Floor),
+    ("java/lang/Math", "ceil:(D)D", Known::Ceil),
+    ("java/lang/Math", "rint:(D)D", Known::Rint),
+    ("java/lang/StrictMath", "sqrt:(D)D", Known::SquareRoot),
+    ("java/lang/StrictMath", "floor:(D)D", Known::Floor),
+    ("java/lang/StrictMath", "ceil:(D)D", Known::Ceil),
+    ("java/lang/StrictMath", "rint:(D)D", Known::Rint),
+];
+
+/// The method that an `invokestatic` by the constant at `index` calls, of the class that `refs` is
+/// of, if it is one of the [`KNOWN`]. The interpreter keeps the method for the constant, so its
+/// class is initialized. `None` for a constant that no instruction has called by yet.
+pub(super) fn known_method(refs: &'static Refs, index: u16) -> Option<Known> {
+    let method = refs.methods().kept(index)?.of_static()?.method();
+    let (class_name, name_signature) = (method.class_name(), method.name_signature());
+    KNOWN
+        .iter()
+        .find(|(class, name, _)| *class == class_name && *name == name_signature)
+        .map(|(_, _, known)| *known)
+}
+
 /// What the interpreter keeps for the constant at `index` that an `ldc` loads, of the class
 /// that `refs` is of: the number, or the reference to an object that the VM holds for good.
 /// `None` if the constant was not loaded yet, or is none that is kept.

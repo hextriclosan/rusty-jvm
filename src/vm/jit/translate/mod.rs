@@ -50,6 +50,7 @@ mod extended;
 mod fields;
 pub(in crate::vm::jit) mod frames;
 mod inside;
+mod known;
 mod loads;
 mod math;
 mod objects;
