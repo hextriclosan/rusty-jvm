@@ -16,7 +16,8 @@ use jclassmodel::ParameterInfo;
 use jdescriptor::MethodDescriptor;
 use once_cell::race::OnceBox;
 use once_cell::sync::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Debug)]

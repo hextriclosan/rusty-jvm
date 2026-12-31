@@ -1195,11 +1195,11 @@ take the call out of the VM:
 
 | Step | What it changes | Status |
 |---|---|---|
-| **3.4** The slots of a thread in one piece | The arguments of a call are the first locals of its frame where they are. A call allocates nothing and copies nothing (`stack/slot_stack.rs`). | open ([#1240](https://github.com/hextriclosan/rusty-jvm/pull/1240)) |
-| **3.5** The frames of a thread in one piece | A frame has a fixed layout, and the newest one is told by one pointer: machine code can make a frame and take it away (`stack/frame_stack.rs`). A run of the interpreter takes no memory of its own. | open ([#1242](https://github.com/hextriclosan/rusty-jvm/pull/1242)) |
-| **3.6** Returns in machine code | The code takes its frame away, and hands the value to the code that called. A frame that holds a monitor returns by the VM (`translate/frames.rs`). | open, one pull request with the two below |
-| **3.7** `invokestatic` and `invokespecial` in machine code | The code makes the frame and calls the code of the method. A method with no code goes by the VM. | open |
-| **3.8** `invokevirtual` and `invokeinterface` in machine code | by the first two classes that the instruction has met. A call on an object of a third class goes by the VM, and its return does not. | open |
+| **3.4** The slots of a thread in one piece | The arguments of a call are the first locals of its frame where they are. A call allocates nothing and copies nothing (`stack/slot_stack.rs`). | merged ([#1240](https://github.com/hextriclosan/rusty-jvm/pull/1240)) |
+| **3.5** The frames of a thread in one piece | A frame has a fixed layout, and the newest one is told by one pointer: machine code can make a frame and take it away (`stack/frame_stack.rs`). A run of the interpreter takes no memory of its own. | merged ([#1242](https://github.com/hextriclosan/rusty-jvm/pull/1242)) |
+| **3.6** Returns in machine code | The code takes its frame away, and hands the value to the code that called. A frame that holds a monitor returns by the VM (`translate/frames.rs`). | merged, with the two below ([#1243](https://github.com/hextriclosan/rusty-jvm/pull/1243)) |
+| **3.7** `invokestatic` and `invokespecial` in machine code | The code makes the frame and calls the code of the method. A method with no code goes by the VM. | merged |
+| **3.8** `invokevirtual` and `invokeinterface` in machine code | by the first two classes that the instruction has met. A call on an object of a third class goes by the VM, and its return does not. | merged |
 
 Machine instructions of a call with its return, compiled, in a loop:
 

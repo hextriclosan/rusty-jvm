@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::{HashMap, IndexMap, IndexSet};
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::gc::finalization;
@@ -15,7 +16,6 @@ use crate::vm::method_area::raw_attributes::{DynamicConstant, RawAttributes, Rec
 use crate::vm::stack::stack_frame::ExceptionTable;
 use crate::vm::system_native::dispatcher::is_intrinsic;
 use getset::{CopyGetters, Getters};
-use indexmap::{IndexMap, IndexSet};
 use jclassmodel::attributes::Attributes;
 use jclassmodel::constant_pool::ConstantPoolLookup;
 use jclassmodel::constant_pool::{ConstantPool, ConstantTag};
@@ -27,7 +27,6 @@ use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use parking_lot::ReentrantMutex;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::iter::repeat;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -285,11 +284,11 @@ impl JavaClass {
         interfaces: IndexSet<String>,
     ) -> Self {
         Self::assemble(
-            IndexMap::new(),
-            IndexMap::new(),
-            IndexMap::new(),
+            IndexMap::default(),
+            IndexMap::default(),
+            IndexMap::default(),
             Vec::new(),
-            IndexSet::new(),
+            IndexSet::default(),
             ConstantPool::empty(),
             Attributes::empty(),
             this_class_name,
@@ -311,7 +310,7 @@ impl JavaClass {
         parameter_annotations: Vec<Option<Vec<u8>>>,
         class_name: &str,
     ) -> IndexMap<String, Arc<JavaMethod>> {
-        let mut method_by_signature = IndexMap::new();
+        let mut method_by_signature = IndexMap::default();
 
         let parameter_annotations = parameter_annotations.into_iter().chain(repeat(None));
         for (method, parameter_annotations) in methods.into_iter().zip(parameter_annotations) {
@@ -364,9 +363,9 @@ impl JavaClass {
     }
 
     fn build_fields(fields: Vec<FieldModel>, class_name: &str) -> Result<BuiltFields> {
-        let mut info = IndexMap::new();
-        let mut instance_fields = IndexSet::new();
-        let mut static_values = IndexMap::new();
+        let mut info = IndexMap::default();
+        let mut instance_fields = IndexSet::default();
+        let mut static_values = IndexMap::default();
         let mut static_constants = Vec::new();
         for field in fields {
             let is_static = field.is_static();
@@ -446,7 +445,7 @@ impl JavaClass {
             source_file,
             signature,
             record_components: None,
-            dynamic_constants: HashMap::new(),
+            dynamic_constants: HashMap::default(),
             class_file_version: None,
             invoke_dynamic_runner: InvokeDynamicRunner::default(),
             mirror_clazz_ref: OnceLock::default(),
@@ -913,7 +912,7 @@ mod tests {
     #[test]
     fn should_be_hidden_only_once_it_is_marked() {
         let name = "Shape/0x0000000000000001".to_string();
-        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::default());
         assert!(!class.is_hidden());
 
         class.mark_hidden();
@@ -925,7 +924,12 @@ mod tests {
     #[test]
     fn should_be_the_host_of_its_nest_unless_it_joined_another() {
         let class = |name: &str| {
-            JavaClass::synthetic(name.to_string(), name.to_string(), None, IndexSet::new())
+            JavaClass::synthetic(
+                name.to_string(),
+                name.to_string(),
+                None,
+                IndexSet::default(),
+            )
         };
 
         // a name with a dollar makes no nest
@@ -941,7 +945,7 @@ mod tests {
     #[test]
     fn should_say_that_it_is_initialized_only_once_it_is_told_so() {
         let name = "Shape".to_string();
-        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::default());
         assert!(!class.is_initialized());
 
         class.note_initialized();
@@ -952,14 +956,14 @@ mod tests {
 
         // each class for itself
         let other = "Square".to_string();
-        let other = JavaClass::synthetic(other.clone(), other, None, IndexSet::new());
+        let other = JavaClass::synthetic(other.clone(), other, None, IndexSet::default());
         assert!(!other.is_initialized());
     }
 
     #[test]
     fn should_have_no_method_at_an_index_it_has_none_at() {
         let name = "Shape".to_string();
-        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::new());
+        let class = JavaClass::synthetic(name.clone(), name, None, IndexSet::default());
         // a class of no methods has none at any index, and an index is not below zero
         for index in [0, 1, -1, i64::MAX, i64::MIN] {
             assert!(class.method_by_index(index).is_err(), "index {index}");

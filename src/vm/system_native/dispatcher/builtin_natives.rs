@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::jni::set_pending_internal_error;
 use crate::vm::method_area::lookup::lookup_method;
@@ -7,7 +8,6 @@ use jni_sys::{
     jarray, jboolean, jbyte, jbyteArray, jchar, jcharArray, jclass, jdouble, jfloat, jint,
     jintArray, jlong, jobject, jobjectArray, jshort, jstring, JNIEnv,
 };
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::LazyLock;
 // ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ macro_rules! builtin_natives {
         )*
     ) => {
         static BUILTIN_NATIVE_TABLE: LazyLock<HashMap<String, i64>> = LazyLock::new(|| {
-            let mut table = HashMap::new();
+            let mut table = HashMap::default();
             $(
                 // Group-level attributes (e.g. `#[cfg(windows)]`) gate the whole block.
                 $(#[$gmeta])*

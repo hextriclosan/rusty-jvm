@@ -1,10 +1,10 @@
+use crate::vm::commons::tables::{IndexMap, IndexSet};
 use crate::vm::error::{Error, Result};
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use indexmap::{IndexMap, IndexSet};
 use jdescriptor::TypeDescriptor;
 use std::sync::Arc;
 
@@ -64,11 +64,11 @@ pub(crate) fn lookup_static_method(
 /// error at invoke-time if no concrete implementation exists. The result is
 /// cached by the caller ([`JavaClass::vtable`]).
 pub(crate) fn build_vtable(class_name: &str) -> Result<IndexMap<String, Arc<JavaMethod>>> {
-    let mut sigs: IndexSet<String> = IndexSet::new();
+    let mut sigs: IndexSet<String> = IndexSet::default();
     collect_class_and_interface_method_signatures(class_name, &mut sigs)?;
 
     let interfaces = interfaces_of(class_name);
-    let mut vtable = IndexMap::new();
+    let mut vtable = IndexMap::default();
     for sig in sigs {
         if let Some(method) = lookup_for_instance_implementation(class_name, &sig)
             .or_else(|| method_of_the_interfaces(&interfaces, &sig))
@@ -251,7 +251,7 @@ fn interfaces_of(class_name: &str) -> Vec<Arc<JavaClass>> {
         }
     }
 
-    let mut seen = IndexSet::new();
+    let mut seen = IndexSet::default();
     let mut found = Vec::new();
     let mut klass = CLASSES.get(class_name).ok();
     while let Some(current) = klass {
@@ -320,7 +320,7 @@ fn collect_class_and_interface_method_signatures(
     class_name: &str,
     sigs: &mut IndexSet<String>,
 ) -> Result<()> {
-    let mut visited = IndexSet::new();
+    let mut visited = IndexSet::default();
     collect_class_and_interface_method_signatures_inner(class_name, sigs, &mut visited)
 }
 

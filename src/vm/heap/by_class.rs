@@ -8,10 +8,10 @@
 //! here once it was found, by the [`ClassKey`] of the object, which is at hand with the
 //! object.
 
+use crate::vm::commons::tables::HashMap;
 use crate::vm::heap::java_instance::ClassKey;
 use once_cell::race::OnceBox;
 use parking_lot::RwLock;
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// How many classes of objects have their answer at hand. Nearly every instruction is run on

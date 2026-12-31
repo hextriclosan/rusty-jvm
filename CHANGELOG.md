@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* The VM finds its classes, methods and fields faster, by a hash function that is made for speed: the start of a Minecraft server takes 4% fewer machine instructions with `-Xjit`
 * The identity hash code of an object is above zero, as with HotSpot. Half of them were below, and a program that took the remainder for a place in an array failed
 * A tool as JConsole connects to a program over JMX: with `-Dcom.sun.management.jmxremote.port=<port>` and the options beside it, the VM starts the agent of the JDK. Java serialization works, and remote calls (RMI) with it
 * With `-Xjit`, compiled code calls compiled code with nothing of the VM in between: a call with its return takes about 150 machine instructions, where it took 600. A call on an object does so for the first two classes that it has met

@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::{DashMap, HashMap};
 use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::dynamic_constant;
 use crate::vm::execution_engine::executor::Executor;
@@ -13,9 +14,7 @@ use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::raw_attributes::DynamicConstant;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
-use dashmap::DashMap;
 use jclassmodel::constant_pool::{ConstantPoolLookup, ConstantTag};
-use std::collections::HashMap;
 use std::sync::RwLock;
 
 type CPoolIndex = u16;
@@ -140,7 +139,7 @@ impl LdcResolutionManager {
         let mut cache = self.cache.write()?;
         let kept = cache
             .entry(current_class_name.to_string())
-            .or_insert_with(HashMap::new)
+            .or_insert_with(HashMap::default)
             .entry(cpoolindex)
             .or_insert(value);
         Ok(kept.clone())
@@ -252,7 +251,7 @@ impl LdcResolutionManager {
         self.cache
             .write()?
             .entry(current_class_name.to_string())
-            .or_insert_with(HashMap::new)
+            .or_insert_with(HashMap::default)
             .insert(
                 cpoolindex,
                 i64_to_vec(result)

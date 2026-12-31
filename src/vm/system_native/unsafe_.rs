@@ -1,3 +1,4 @@
+use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
 use crate::vm::exception::pending_helpers::set_pending_internal_error;
 use crate::vm::execution_engine::static_init::StaticInit;
@@ -15,7 +16,6 @@ use crate::vm::system_native::object_offset::offset_utils::{
 };
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use crate::vm::threads;
-use dashmap::DashMap;
 use jdescriptor::TypeDescriptor;
 use std::alloc::{alloc, dealloc, Layout};
 use std::ptr;
@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Sizes of live off-heap blocks from `Unsafe.allocateMemory0`, keyed by address. `dealloc` needs
 /// the original `Layout`, but `freeMemory0` only receives the address, so we remember the size here.
-static ALLOCATIONS: LazyLock<DashMap<i64, usize>> = LazyLock::new(DashMap::new);
+static ALLOCATIONS: LazyLock<DashMap<i64, usize>> = LazyLock::new(DashMap::default);
 
 enum PutValue {
     I64(i64),

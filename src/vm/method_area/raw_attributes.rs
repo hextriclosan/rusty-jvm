@@ -6,8 +6,8 @@
 //! the class file, by a walk over its constant pool, its fields, its methods and its own
 //! attributes that looks at nothing else.
 
+use crate::vm::commons::tables::HashMap;
 use crate::vm::error::{Error, Result};
-use std::collections::HashMap;
 
 const PARAMETER_ANNOTATIONS: usize = 0;
 const RECORD: usize = 1;
@@ -417,7 +417,7 @@ mod tests {
                 },
             ),
         ];
-        assert_eq!(HashMap::from(constants), found.dynamic_constants);
+        assert_eq!(HashMap::from_iter(constants), found.dynamic_constants);
         assert!(found.parameter_annotations.is_empty());
     }
 
