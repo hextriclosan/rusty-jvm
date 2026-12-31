@@ -1175,7 +1175,8 @@ pub(super) const NOT_TOLD: i64 = 2;
 /// [`IS_ONE`], [`IS_NONE`] or [`NOT_TOLD`]. For null it is what `null_is_one` tells: null can be cast
 /// to every class, and is an instance of none.
 ///
-/// It looks at no frame, and changes nothing.
+/// It looks at no frame, and changes nothing but the place of the class in the answers for compiled
+/// code (`ClassRef::answers`): the code finds the answer there the next time.
 ///
 /// # Safety
 ///
@@ -1190,8 +1191,8 @@ pub(super) unsafe extern "C" fn cast(
     let kept = match reference as u32 as i32 {
         0 => Some(null_is_one != 0),
         reference => HEAP
-            .class_key(reference)
-            .and_then(|of_object| class.is_instance(of_object)),
+            .class_key_and_what_describes(reference)
+            .and_then(|(of, described_at)| class.is_instance_for_compiled_code(of, described_at)),
     };
     match kept {
         Some(true) => IS_ONE,

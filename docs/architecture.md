@@ -405,10 +405,13 @@ the heap may be collected to make room, makes the instance and puts the referenc
 the operand stack. Where there is no room the code leaves, and the interpreter throws the
 `OutOfMemoryError`.
 
-`checkcast` and `instanceof` call `runtime::cast` with the class that the interpreter keeps
-for their constant. The interpreter keeps with it each answer that it found: whether an
-object of a class is one of that class. The function looks the answer up by the class of the
-object. Where none is kept yet, and where an object cannot be cast, the code leaves, and the
+`checkcast` and `instanceof` go by the class that the interpreter keeps for their constant. The
+interpreter keeps with it each answer that it found: whether an object of a class is one of
+that class. Compiled code looks into a table of 32 answers beside them (`Answers` in
+`method_area/class_refs.rs`), by the address of what describes the object, which is one for
+each class. A place has that address, with the answer in its last bit. If the place has another
+class, the code calls `runtime::cast`, which looks the answer up by the class of the object and
+writes the place. Where no answer is kept yet, and where an object cannot be cast, the code leaves, and the
 interpreter finds the answer and keeps it, or throws the `ClassCastException`.
 
 `invokestatic` and `invokespecial` of a method that the interpreter keeps for their constant

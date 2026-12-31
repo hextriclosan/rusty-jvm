@@ -321,7 +321,7 @@ nothing that tells how to unwind it.
 | Kind | Instructions | What the compiler emits |
 |---|---|---|
 | **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded; the methods of the JDK that the compiler knows (§4.4) | machine instructions, and nothing else |
-| **by a small function of the VM** | `new`, the frame of a call, the question of a cast | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
+| **by a small function of the VM** | `new`, the frame of a call, a cast of an object whose class has no place in the table of answers | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
 | **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, `aastore`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
 | **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
 
@@ -1295,7 +1295,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 822 million now. A tick has to take less than 50 ms for a server to
+counted too: 770 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1305,7 +1305,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | calls on objects of many classes by the code | 81 → 71 ms | merged ([#1256](https://github.com/hextriclosan/rusty-jvm/pull/1256)) |
 | compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | merged ([#1258](https://github.com/hextriclosan/rusty-jvm/pull/1258)) |
 | an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | open ([#1259](https://github.com/hextriclosan/rusty-jvm/pull/1259)) |
-| one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | in work |
+| one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | open ([#1260](https://github.com/hextriclosan/rusty-jvm/pull/1260)) |
+| casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | in work |
 | calls that cost less, and more methods inside: those that make objects or call others | | next |
 | natives that many calls go to, as `Object.getClass`, in machine code | | next |
 | the pauses of the collector: a third of a second each, up to a tenth of the time | | next |

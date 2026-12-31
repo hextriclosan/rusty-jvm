@@ -272,6 +272,16 @@ impl Heap {
         self.objects.get(reference).map(HeapValue::class_key)
     }
 
+    /// [`Self::class_key`], with where what describes the object is, which tells its class as well:
+    /// compiled code goes by that.
+    pub(crate) fn class_key_and_what_describes(
+        &self,
+        reference: i32,
+    ) -> Option<(ClassKey, usize)> {
+        let object = self.objects.get(reference)?;
+        Some((object.class_key(), object.described_at()))
+    }
+
     pub fn get_instance_name(&self, objectref: i32) -> Result<String> {
         if let Some(object) = self.objects.get(objectref) {
             match object {

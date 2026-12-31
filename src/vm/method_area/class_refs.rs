@@ -24,6 +24,7 @@ use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::java_instance::{ArrayType, ClassKey};
 use crate::vm::heap::layout::Layout;
 use once_cell::race::{OnceBox, OnceRef};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// What the constants of one class that name a class were found to mean. There is one of these
@@ -104,6 +105,37 @@ pub(crate) struct ClassRef {
     /// Whether an object is one of the class, as `checkcast` and `instanceof` ask, by the class
     /// of the object.
     of_objects: ByClass,
+    /// The same for compiled code, once a method with such an instruction was compiled.
+    for_compiled_code: OnceBox<Answers>,
+}
+
+/// How many places [`Answers`] has: a power of two.
+pub(crate) const PLACES_OF_ANSWERS: usize = 32;
+
+/// How many of the last bits of the address of what describes an object say nothing of its place in
+/// [`Answers`]: the allocator gives addresses that are a multiple of sixteen.
+pub(crate) const BITS_BELOW_A_PLACE: u32 = 4;
+
+/// Whether an object is one of a class, by what describes the object: the address of its `Layout`,
+/// or of its `ArrayType`, with one added if it is one of the class. The address tells the
+/// place, by its last bits. Two classes with the same bits take the place from each other:
+/// whoever finds another class there asks the VM. A place that was not written is zero, which is no
+/// address.
+#[derive(Debug, Default)]
+pub(crate) struct Answers([AtomicU64; PLACES_OF_ANSWERS]);
+
+impl Answers {
+    /// Keeps `is` for the objects that `described_at` describes.
+    fn keep(&self, described_at: usize, is: bool) {
+        debug_assert_eq!(described_at & 1, 0);
+        let place = (described_at >> BITS_BELOW_A_PLACE) % PLACES_OF_ANSWERS;
+        self.0[place].store(described_at as u64 | u64::from(is), Ordering::Relaxed);
+    }
+
+    /// Where the places are, 64 bits each.
+    pub(crate) fn places(&self) -> *const AtomicU64 {
+        self.0.as_ptr()
+    }
 }
 
 impl ClassRef {
@@ -115,6 +147,7 @@ impl ClassRef {
             of_arrays: OnceRef::new(),
             as_array: OnceRef::new(),
             of_objects: ByClass::new(),
+            for_compiled_code: OnceBox::new(),
         }
     }
 
@@ -159,11 +192,60 @@ impl ClassRef {
     pub(crate) fn keep_is_instance(&self, of_object: ClassKey, is: bool) {
         self.of_objects.keep(of_object, is);
     }
+
+    /// The answers for compiled code, which are there for as long as the constant is.
+    pub(crate) fn answers(&self) -> &Answers {
+        self.for_compiled_code.get_or_init(Box::default)
+    }
+
+    /// [`Self::is_instance`] for an object that `described_at` describes, with the answer kept for
+    /// compiled code too.
+    pub(crate) fn is_instance_for_compiled_code(
+        &self,
+        of_object: ClassKey,
+        described_at: usize,
+    ) -> Option<bool> {
+        let is = self.is_instance(of_object)?;
+        self.answers().keep(described_at, is);
+        Some(is)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_keep_the_answers_for_compiled_code_by_what_describes_an_object() {
+        let class = ClassRef::new("Shape".to_string());
+        // addresses of three places, and one that shares the place of the first
+        let step = 1 << BITS_BELOW_A_PLACE;
+        let [one, other, unknown] = [1, 2, 3].map(|place| 0x7000 + place * step);
+        let shares = one + PLACES_OF_ANSWERS * step;
+        let key = ClassKey::Instance;
+        class.keep_is_instance(key(1), true);
+        class.keep_is_instance(key(2), false);
+        class.keep_is_instance(key(4), false);
+        let there = |described_at: usize| {
+            let place = (described_at >> BITS_BELOW_A_PLACE) % PLACES_OF_ANSWERS;
+            class.answers().0[place].load(Ordering::Relaxed)
+        };
+        assert_eq!(there(one), 0);
+
+        let ask = |id, at| class.is_instance_for_compiled_code(key(id), at);
+        assert_eq!(ask(1, one), Some(true));
+        assert_eq!(ask(2, other), Some(false));
+        assert_eq!(there(one), one as u64 + 1);
+        assert_eq!(there(other), other as u64);
+        // no answer is kept for this class, and none is written
+        assert_eq!(ask(3, unknown), None);
+        assert_eq!(there(unknown), 0);
+        // the last to be asked has the place
+        assert_eq!(ask(4, shares), Some(false));
+        assert_eq!(there(one), shares as u64);
+        assert_eq!(ask(1, one), Some(true));
+        assert_eq!(there(one), one as u64 + 1);
+    }
     use crate::vm::heap::layout::testing::layout;
 
     fn class_ref() -> ClassRef {

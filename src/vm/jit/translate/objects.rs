@@ -1,5 +1,5 @@
-//! Objects, by a function: `new` of a class whose layout the interpreter keeps, and
-//! `checkcast` and `instanceof`. Their handlers are in
+//! Objects: `new` of a class whose layout the interpreter keeps, by a function, and `checkcast`
+//! and `instanceof`. Their handlers are in
 //! `execution_engine/ops_reference_processor.rs`.
 //!
 //! The interpreter keeps the layout of a class with the constant that names the class, once
@@ -15,9 +15,11 @@
 //!
 //! Whether an object is one of a class is what the class of the object tells, and the
 //! interpreter keeps each answer that it finds with the constant that names the class
-//! (`ClassRef`). For `checkcast` and `instanceof` the code asks a function of the VM with
-//! that class (`runtime::cast`), which looks the answer up by the class of the object, and looks
-//! at no frame. Where no answer is kept yet, and where an object cannot be cast, the code leaves,
+//! (`ClassRef`). For `checkcast` and `instanceof` the code looks into a table of answers for
+//! compiled code (`class_refs::Answers`), by the address of what describes the object, which is one
+//! for each class. If the class of the object has no place there, the code asks a function of the VM
+//! (`runtime::cast`), which looks the answer up by the class, writes it to the table, and looks at no
+//! frame. Where no answer is kept yet, and where an object cannot be cast, the code leaves,
 //! and the interpreter does the instruction: it finds the answer and keeps it, or throws the
 //! `ClassCastException` with its message. An instruction whose constant no instruction
 //! has read yet goes by the handler.
@@ -57,7 +59,7 @@ pub(super) fn translate(
     };
     let top = code.of_the_stack(top);
     let reference = code.value_of(top);
-    let is_one = code.is_one_of(reference, class, op == CHECKCAST);
+    let is_one = code.is_one_of(reference, class, op == CHECKCAST, (pc, depth));
     // the interpreter finds an answer that is not kept, and throws for a cast that is wrong
     let fails = match op {
         CHECKCAST => code
