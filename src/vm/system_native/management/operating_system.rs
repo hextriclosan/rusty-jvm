@@ -187,7 +187,11 @@ mod tests {
         let free = get_free_memory_size0(0).unwrap();
         assert!(0 < free && free <= total, "{free} of {total}");
         assert!(get_committed_virtual_memory_size0(0).unwrap() > 0);
-        assert!(get_process_cpu_time0(0).unwrap() > 0);
+        // Windows counts the time by its ticks, and this process may be younger than one of them
+        let start = std::time::Instant::now();
+        while get_process_cpu_time0(0).unwrap() == 0 {
+            assert!(start.elapsed().as_secs() < 60, "the time stands still");
+        }
         for load in [get_process_cpu_load0(0), get_cpu_load0(0)] {
             assert!((0.0..=1.0).contains(&load.unwrap()));
         }
