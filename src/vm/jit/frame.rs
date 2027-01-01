@@ -53,6 +53,11 @@ impl Slots {
         self.first_local - self.of_the_frame
     }
 
+    /// Which slot of the frame the first local of the method is.
+    pub(super) fn first_of_the_method(self) -> usize {
+        self.first_local
+    }
+
     /// The slots of the `count` locals from the local `index` on, by the first of them.
     /// `None` if the method has no such locals: code that names one is not what a compiler
     /// of Java makes, and no machine code is made of it.

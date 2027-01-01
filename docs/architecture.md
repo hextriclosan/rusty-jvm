@@ -399,11 +399,12 @@ takes, and for an element of two bytes of its sign. It leaves where one of these
 that the interpreter does the instruction, and throws the exception with its message.
 `aastore` stays with the handler, which asks whether what it stores fits the array.
 
-`new` of a class that is initialized calls `runtime::new_instance` with the layout that the
-interpreter keeps for the class. The function writes to the frame where the method is, as
-the heap may be collected to make room, makes the instance and puts the reference to it on
-the operand stack. Where there is no room the code leaves, and the interpreter throws the
-`OutOfMemoryError`.
+`new` of a class that is initialized calls `runtime::instance_if_there_is_room` with the layout
+that the interpreter keeps for the class. The function makes the instance and returns the
+reference to it, and looks at no frame. If the heap has no room, the code calls
+`runtime::new_instance`, which writes to the frame where the method is, as the heap is
+collected to make room. Where there is no room then either, the code leaves, and the interpreter
+throws the `OutOfMemoryError`.
 
 `checkcast` and `instanceof` go by the class that the interpreter keeps for their constant. The
 interpreter keeps with it each answer that it found: whether an object of a class is one of

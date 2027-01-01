@@ -19,6 +19,8 @@
 //! return (`left_to_the_vm`), and most of a new frame is a copy of what its method keeps
 //! (`FrameMethod::FRAME_AT_ITS_START_AT`).
 
+use super::inside::{MethodInside, MOST_SLOTS};
+use super::plan::MOST_DEEP;
 use super::{frame, Call, Code, Held};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::thread_stack::MACHINE_STACK_SHIFT;
@@ -31,6 +33,8 @@ use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::FrameMethod;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, Block, InstBuilder, Value};
+use cranelift_frontend::FunctionBuilder;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The most locals beside its arguments that a method has for its frame to be made here: each is
 /// cleared by an instruction of its own.
@@ -91,6 +95,11 @@ impl Code<'_, '_> {
         let frames = self.load(types::I64, self.context, WAY.frames_at);
         let next = self.load(types::I64, frames, WAY.next_at);
         (frames, next)
+    }
+
+    /// Takes the frames away that [`make`] made, by what it returned.
+    pub(super) fn take_the_frames_away(&mut self, frames: Value, next: Value) {
+        self.store(next, frames, WAY.next_at);
     }
 }
 
@@ -286,6 +295,104 @@ pub(super) fn told_to_call(
         .map(move |(its, method)| (met.told_by, its, std::ptr::from_ref(method) as usize))
 }
 
+/// Hashes what tells the methods of [`told_to_call`], in any order: which method the most classes have
+/// can change with each class.
+pub(super) fn hash_told_to_call(called: &'static MethodRef, into: &mut impl Hasher) {
+    let told = told_to_call(called).map(|told| {
+        let mut hasher = DefaultHasher::new();
+        told.hash(&mut hasher);
+        hasher.finish()
+    });
+    told.fold(0, |all, one| all ^ one).hash(into);
+}
+
+/// Writes where the code is entered whether the stacks have no room for the frames of methods inside,
+/// as many as the code ever makes at once (`inside.rs`): not zero then, or if the slots of the frame
+/// are not in the memory of the thread. `first_slot` is where the first slot of the frame is.
+pub(super) fn has_no_room_for_frames(
+    builder: &mut FunctionBuilder<'_>,
+    [context, first_slot, stop_flag]: [Value; 3],
+) -> Value {
+    let flags = Code::flags();
+    let write = builder.ins();
+    let frames = write.load(types::I64, flags, context, WAY.frames_at);
+    let next = builder.ins().load(types::I64, flags, frames, WAY.next_at);
+    let own_slots = WAY.own_slots_at - WAY.bytes_of_a_frame;
+    let own_slots = builder.ins().load(types::I64, flags, next, own_slots);
+    let has_own = builder.ins().icmp_imm_s(IntCC::NotEqual, own_slots, 0);
+    let most = MOST_DEEP * WAY.bytes_of_a_frame as usize + MOST_SLOTS * Slot::BYTES;
+    let place = builder.ins().iadd(next, first_slot);
+    let place = builder.ins().iadd_imm_s(place, most as i64);
+    let machine_stack = builder.ins().get_stack_pointer(types::I64);
+    let shift = i64::from(MACHINE_STACK_SHIFT);
+    let machine_stack = builder.ins().ushr_imm_u(machine_stack, shift);
+    let place = builder.ins().isub(place, machine_stack);
+    // the limit that holds also while the thread is asked to stop: the code can run for long
+    let limit = WAY.usual_limit_at;
+    let limit = builder.ins().load(types::I64, flags, stop_flag, limit);
+    let past = builder.ins().icmp(IntCC::SignedGreaterThan, place, limit);
+    builder.ins().bor(past, has_own)
+}
+
+/// Writes the frames of `methods`, each called by the one before it and the first by the method of
+/// the code: each is past its call, but for the last. Their slots are written. Returns where the
+/// frames of the run are told, and where the next frame went before.
+pub(super) fn make(code: &mut Code<'_, '_>, methods: &[MethodInside]) -> (Value, Value) {
+    let (frames, next) = code.frames_and_the_next();
+    let bytes = WAY.bytes_of_a_frame;
+    let mut first_of_the_caller = 0;
+    for (number, inside) in methods.iter().enumerate() {
+        let own = number as i32 * bytes;
+        let top = inside.first_local - first_of_the_caller;
+        is_past_a_call(
+            code,
+            (next, own - bytes),
+            (inside.called_at, inside.goes_on_at, top),
+        );
+        let first_slot = i64::from(frame::slot_at(inside.first_local));
+        let slots = code.builder.ins().iadd_imm_s(code.first_slot, first_slot);
+        starts(code, inside.method, (next, own), slots);
+        let number = code.number(types::I8, number + 1);
+        code.store(number, next, own + WAY.inside_at);
+        first_of_the_caller = inside.first_local;
+    }
+    let bytes = i64::from(bytes) * methods.len() as i64;
+    let after = code.builder.ins().iadd_imm_s(next, bytes);
+    code.store(after, frames, WAY.next_at);
+    (frames, next)
+}
+
+/// Writes to the frame that is `at` bytes after `frames` that it is past the call at `pc`, and goes on
+/// at `next_pc`: the arguments are gone, and the operand stack ends at the slot `top` of the frame.
+fn is_past_a_call(
+    code: &mut Code<'_, '_>,
+    (frames, at): (Value, i32),
+    (pc, next_pc, top): (usize, usize, usize),
+) {
+    let place = code.number(types::I64, next_pc);
+    code.store(place, frames, at + WAY.pc_at);
+    let place = code.number(types::I64, pc | pc << 32);
+    code.store(place, frames, at + WAY.bci_at);
+    let top = code.number(types::I32, top);
+    code.store(top, frames, at + WAY.top_at);
+}
+
+/// Writes a frame of `method` at its start, `at` bytes after `frames`, with its slots at `slots`. It
+/// owns nothing, as the place of it says already.
+fn starts(
+    code: &mut Code<'_, '_>,
+    method: &'static FrameMethod,
+    (frames, at): (Value, i32),
+    slots: Value,
+) {
+    let method = code.number(types::I64, std::ptr::from_ref(method) as usize);
+    for word in (0..FrameMethod::BYTES_THAT_ARE_COPIED as i32).step_by(16) {
+        let words = code.load(types::I128, method, WAY.frame_at_its_start_at + word);
+        code.store(words, frames, at + word);
+    }
+    code.store(slots, frames, at + WAY.slots_at);
+}
+
 /// Whether the code makes the frames of its calls: not with a collection at every poll, where the
 /// VM counts each call.
 fn can_make_calls(code: &Code<'_, '_>) -> bool {
@@ -365,18 +472,9 @@ fn call_of(
 
     // the caller is past the call, with the place of the call noted, and the arguments are gone
     let next_pc = pc + bytes;
-    let place = code.number(types::I64, next_pc);
-    code.store(place, caller, WAY.pc_at);
-    let place = code.number(types::I64, pc | pc << 32);
-    code.store(place, caller, WAY.bci_at);
-    let top = code.number(types::I32, first_argument);
-    code.store(top, caller, WAY.top_at);
-    // the frame of the method, at its start. It owns nothing, as the place of it says already
-    for at in (0..FrameMethod::BYTES_THAT_ARE_COPIED as i32).step_by(16) {
-        let words = code.load(types::I128, the_method, WAY.frame_at_its_start_at + at);
-        code.store(words, next, at);
-    }
-    code.store(slots, next, WAY.slots_at);
+    let top = first_argument - code.slots.first_of_the_method();
+    is_past_a_call(code, (caller, 0), (pc, next_pc, top));
+    starts(code, method, (next, 0), slots);
     let none = code.number(types::I64, 0);
     for local in 0..to_clear {
         code.store(none, slots, frame::slot_at(chunks + local));

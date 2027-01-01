@@ -490,17 +490,36 @@ With a collection at every poll, every call goes by the VM, which counts it.
   call is small, the code of the caller has the instructions of the method in itself, and no
   frame is made (`translate/inside.rs`). `-XX:-Inline` has every call made.
 
-**It is a try, until it writes.** The instructions inside are those that need no VM. Where they
-come to anything else, the code gives up: it makes the call that they stand for, with a frame,
-from its start. That is right as long as they have only read. So a method is planned before any of
-it is written (`translate/plan.rs`), and nothing in a plan can give up after the first write.
+**It is a try, until it writes.** A method inside has no frame, and the VM cannot see it. Where its
+instructions come to what fails, the code gives up: it makes the call that they stand for, with a
+frame, from its start. That is right as long as they have only read.
+
+**After that, its frame is made where it is needed.** The locals and the operand stack of the method
+are in the slots where a frame of it has them. So the code can make the frame at any instruction:
+it writes the slots that it has in registers, and the start of the frame, and does the same for each
+method that this one is inside of. A method is planned before any of it is written
+(`translate/plan.rs`), and the plan tells where a frame is made:
+
+| Where | What the code does |
+|---|---|
+| a check fails after a write, or a block that is cold comes after one | makes the frames and leaves. The interpreter goes on in the newest frame |
+| a call of a method that is not inside, a store of a reference to an array, a new array | makes the frames, does the instruction as in any code, and takes the frames away. What it has in registers stays there |
+| a `new` | calls a function of the VM that looks at no frame (`runtime::instance_if_there_is_room`). Only if the heap has no room does it make the frames, for the collector |
+
+Code that can make frames asks once, where it is entered, whether the two stacks have room for as
+many as it ever makes at once (`frames::has_no_room_for_frames`). If not, it makes each call as if
+no method were inside.
 
 ```mermaid
 flowchart TD
     C["a call of a small method"] --> I["its instructions, and those of the methods it calls"]
     I --> R{"comes to"}
     R -- "its return" --> A["after the call:<br/>the result is in a register"]
-    R -- "a check that fails, an object of a class<br/>that the call has not met, a cold block" --> G["the call, with a frame, from its start"]
+    R -- "a check that fails, an object of a class<br/>that the call has not met, a cold block" --> W{"has it written<br/>anything?"}
+    W -- "no" --> G["the call, with a frame, from its start"]
+    W -- "yes" --> L["its frame, and the code leaves:<br/>the interpreter goes on in it"]
+    R -- "an instruction that needs a frame" --> F["its frame, the instruction,<br/>and the frame is taken away"]
+    F --> I
     G --> A
 ```
 
@@ -516,15 +535,16 @@ message if it is wrong, is as small as what it does with a right one.
 | is one that the code can tell: the one that the interpreter keeps for the constant of an `invokestatic` or of an `invokespecial`, or that of each class of object that an `invokevirtual` or an `invokeinterface` has met, if they are one or two | the first two name their method for good. A call on an object runs what the class of the object says, so the code asks for the class. |
 | is no native method and no `synchronized` one | those need a frame |
 | has branches that go forward only | with no loop there is no poll |
-| has, in its blocks that are not cold, only instructions with machine code that calls no function of the VM which looks at a frame: no `new`, no `invokedynamic`, no store of a reference to an array, no monitor | the VM would look for a frame that is not there |
-| calls, in those blocks, only methods that are such ones themselves | their instructions are inside as well |
-| has nothing that can fail after a write | the call would be made again, and write twice |
+| has no `invokedynamic` and no monitor in its blocks that are not cold | they are left to the code of the method |
+| needs few frames on any way through it | each costs about a third of a call, and the call has one for all of them |
 
 | | The most |
 |---|---|
 | methods inside one another, for one call of the code | 8 (`MOST_DEEP`) |
 | bytes of code of one method, its cold blocks not counted | 80 (`MOST_BYTES`) |
-| bytes of code of the methods of one call, together | 200 (`MOST_BYTES_OF_A_CALL`) |
+| bytes of code of the methods of one call, together. A method that is too much for it is called, in a frame | 200 (`MOST_BYTES_OF_A_CALL`) |
+| frames that are made on one way through the methods of one call | 2 (`MOST_FRAMES`) |
+| methods that are looked at for one call, also those that are not to have inside | 32 (`MOST_LOOKED_AT`) |
 | bytes of code that the code of one method has inside, of all its calls | 2,000 (`MOST_BYTES_OF_A_METHOD`) |
 
 **What cannot fail.** A constructor writes one field after the other, and each write asks for its
@@ -539,11 +559,10 @@ setters that each return their object.
 arguments of the call are on the operand stack of the caller (`frame::Slots::inside`): its locals
 are those slots, and its operand stack is above them. So each is written by the function that
 writes it for any method, and what it puts is in registers. Where a block of the method ends, each
-slot goes to a variable of the code generator, and the next block has it from there. Nothing of a
-method inside gets to a frame.
+slot goes to a variable of the code generator, and the next block has it from there.
 
-A method that throws does so in a frame of its own, after the code gave up: the exception has that
-frame in its stack trace, and those of the methods that it called.
+A method that throws does so in a frame of its own, after the code gave up or left: the exception
+has that frame in its stack trace, and those of the methods that it called.
 
 **A call on an object.** An `invokevirtual` or an `invokeinterface` runs the method of the
 class of its object. An instruction that has met objects of one class or of two mostly
@@ -1318,7 +1337,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 620 million now. A tick has to take less than 50 ms for a server to
+counted too: 580 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1331,8 +1350,9 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | merged ([#1260](https://github.com/hextriclosan/rusty-jvm/pull/1260)) |
 | casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | merged ([#1261](https://github.com/hextriclosan/rusty-jvm/pull/1261)) |
 | `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | merged ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
-| calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | in work |
-| more methods inside: those that make objects or call others | | next |
+| calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | merged ([#1266](https://github.com/hextriclosan/rusty-jvm/pull/1266)) |
+| frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | in work |
+| calls that the VM makes for compiled code: on objects of many methods, and of lambdas | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
 

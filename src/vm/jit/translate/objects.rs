@@ -5,10 +5,11 @@
 //! The interpreter keeps the layout of a class with the constant that names the class, once
 //! the class is initialized (`ClassRefs`): from then on there is nothing to do before the
 //! instance is made. The code calls a function of the VM with that layout
-//! (`runtime::new_instance`), which makes room on the heap, collecting it if it has to,
-//! makes the instance and puts the reference to it on the operand stack.
+//! (`runtime::instance_if_there_is_room`), which makes the instance and returns the reference
+//! to it, and looks at no frame. If the heap has no room, the code calls another one
+//! (`runtime::new_instance`), with everything in the frame: it collects the heap first.
 //!
-//! Where there is no room, the code leaves with the frame as it was before the instruction,
+//! Where there is no room then either, the code leaves with the frame as it was before the instruction,
 //! and the interpreter does the instruction, and throws the `OutOfMemoryError`. A class
 //! that is not initialized when the method is compiled goes by the handler, which
 //! initializes it at the moment the interpreter does.
@@ -24,11 +25,13 @@
 //! `ClassCastException` with its message. An instruction whose constant no instruction
 //! has read yet goes by the handler.
 
+use super::plan::Returns;
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
+use crate::vm::heap::layout::Layout;
 use crate::vm::jit::runtime::{class_of_a_cast, layout_of_new, IS_ONE, NOT_TOLD};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, InstBuilder};
+use cranelift_codegen::ir::{types, BlockArg, InstBuilder};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is one of this file whose class is kept. Returns
@@ -48,9 +51,7 @@ pub(super) fn translate(
         let Some(layout) = code.refs.and_then(|refs| layout_of_new(refs, index)) else {
             return false;
         };
-        let left = code.instance(layout, pc, depth);
-        code.leave_if(left, pc, depth);
-        code.note_a_new_instance(code.of_the_stack(depth), layout.words());
+        code.new_instance(layout, pc, depth);
         return true;
     }
     let kept = code.refs.and_then(|refs| class_of_a_cast(refs, index));
@@ -77,6 +78,59 @@ pub(super) fn translate(
         code.put_value(top, is_one);
     }
     true
+}
+
+impl Code<'_, '_> {
+    /// Writes a `new` of the class with the layout `layout`, for the instruction at `pc`, which the
+    /// method runs with an operand stack of `depth` slots.
+    fn new_instance(&mut self, layout: &'static Layout, pc: usize, depth: usize) {
+        let (held, known) = (self.held.clone(), self.known.clone());
+        let done = self.builder.create_block();
+        let made = self.builder.append_block_param(done, types::I32);
+        // with a collection at every poll, every instance is made with the frame there
+        if !self.stress {
+            let (signature, address) = self.of_new_with_no_frame;
+            let function = self.builder.ins().iconst(types::I64, address as i64);
+            let of_class = std::ptr::from_ref(layout) as i64;
+            let of_class = self.builder.ins().iconst(types::I64, of_class);
+            let nothing = self.builder.ins().iconst(types::I64, 0);
+            let arguments = [self.context, of_class, nothing];
+            let call = self
+                .builder
+                .ins()
+                .call_indirect(signature, function, &arguments);
+            let reference = self.builder.inst_results(call)[0];
+            let reference = self.builder.ins().ireduce(types::I32, reference);
+            let collects = self.builder.create_block();
+            self.builder.set_cold_block(collects);
+            let reference_is_there = [BlockArg::Value(reference)];
+            self.builder
+                .ins()
+                .brif(reference, done, &reference_is_there, collects, &[]);
+            self.builder.switch_to_block(collects);
+        }
+
+        let top = self.of_the_stack(depth);
+        let makes = |code: &mut Self| {
+            let left = code.instance(layout, pc, depth);
+            code.leave_if(left, pc, depth);
+        };
+        match self.inside.is_some() {
+            true => self.in_a_frame(Returns::Reference, depth, 0, makes),
+            false => {
+                makes(self);
+                self.known.forget_the_slot(top);
+            }
+        }
+        let reference = self.value_of(top);
+        let reference = [BlockArg::Value(reference)];
+        self.builder.ins().jump(done, &reference);
+
+        self.builder.switch_to_block(done);
+        (self.held, self.known) = (held, known);
+        self.put_reference(top, made);
+        self.known.note_an_instance(made, layout.words());
+    }
 }
 
 #[cfg(test)]

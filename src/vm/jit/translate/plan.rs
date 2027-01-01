@@ -1,26 +1,27 @@
 //! What a method is like that the code of its callers has inside, as it is found before anything of
-//! it is written (`inside.rs`): which of its blocks are written, what it calls, and whether the
-//! code can give up on it.
+//! it is written (`inside.rs`): which of its blocks are written, what it calls, where the code can
+//! give up on it, and where it needs its frame.
 //!
 //! The plan goes over the instructions once. Every branch of such a method goes forward, so each
 //! block comes after all that go to it, and what is known at its start is what every way to it
 //! agrees on.
 
 use super::known::known;
-use super::waits_for_what_is_not_found;
+use super::{frames, waits_for_what_is_not_found};
 use crate::vm::execution_engine::bytecode::{go_on_from, instruction_length};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{moved, Blocks, Constants};
 use crate::vm::jit::runtime::{
-    class_of_a_cast, has_met_a_class, is_get_class, loaded_constant, method_of_a_call,
+    class_of_a_cast, has_met_a_class, is_get_class, layout_of_new, loaded_constant,
     method_of_the_class, method_to_have_inside, methods_of_objects, notes_a_finalizer, ToldBy,
 };
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::stack_frame::FrameMethod;
 use cranelift_codegen::ir::{types, Type};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -30,13 +31,22 @@ const MOST_BYTES: usize = 80;
 
 /// How many methods the code has inside one another at the most, for one call: the method of
 /// the call, a method that it calls, and so on.
-const MOST_DEEP: usize = 8;
+pub(super) const MOST_DEEP: usize = 8;
 
 /// How many bytes of code the methods of one call have at the most, all of them together, their
 /// cold blocks not counted.
 const MOST_BYTES_OF_A_CALL: usize = 200;
 
-/// What is known of an argument of a method inside.
+/// How many frames the code makes at the most on one way through the methods of one call, for the
+/// calls and the other instructions that need one. Each costs a third of a call. Where more are
+/// needed, the call is made, with one frame for all of them.
+const MOST_FRAMES: usize = 2;
+
+/// How many methods are looked at for one call at the most, those that are not to have inside among
+/// them. A method that calls many others, each of which calls many, has no end of them.
+const MOST_LOOKED_AT: usize = 32;
+
+/// What is known of an object that a method inside has: an argument, or one that it made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Fact {
     /// Whether it refers to an object for sure: a read or a write of a field of it cannot fail.
@@ -46,7 +56,8 @@ pub(super) struct Fact {
 }
 
 /// What a slot of a method inside holds, as the plan follows it: the argument of that number,
-/// counted in slots, or anything else.
+/// counted in slots, the object that the method made by the `new` of that number, counted after the
+/// arguments, or anything else.
 type Slot = Option<usize>;
 
 /// What the plan knows where an instruction runs.
@@ -54,10 +65,13 @@ type Slot = Option<usize>;
 struct State {
     /// The locals of the method, and its operand stack after them.
     slots: Vec<Slot>,
-    /// Of each argument, what is known by now.
+    /// Of each argument and of each object that the method makes, what is known by now.
     facts: Vec<Fact>,
-    /// Whether anything was written on a way to here.
+    /// Whether anything was written on a way to here, or called: the call cannot be made again
+    /// from its start.
     written: bool,
+    /// How many frames were made on a way to here, at the most.
+    frames: usize,
 }
 
 impl State {
@@ -73,6 +87,7 @@ impl State {
             fact.class = fact.class.filter(|class| other.class == Some(*class));
         }
         self.written |= other.written;
+        self.frames = self.frames.max(other.frames);
     }
 
     fn pop(&mut self, count: usize) {
@@ -108,19 +123,39 @@ pub(super) struct Plan {
     /// How many slots its arguments take.
     pub(super) arguments: usize,
     pub(super) blocks: Rc<Blocks>,
-    /// Of each block, whether its instructions are written. The code gives up where it comes to
-    /// any other block.
-    pub(super) written: Vec<bool>,
+    /// What is written of each block.
+    pub(super) written: Vec<Part>,
     /// The calls of the method that are written as what they call, by the instruction.
     pub(super) calls: HashMap<usize, Within>,
+    /// The instructions that are done in a frame of the method, which the code makes for them, with
+    /// what each leaves on the operand stack.
+    pub(super) in_a_frame: BTreeMap<usize, Returns>,
+    /// The instructions where the code leaves if a check fails, with the frame of the method made,
+    /// as something is written by then.
+    pub(super) leaves: BTreeSet<usize>,
     /// How many bytes of code are written, with those of the methods that the method calls.
     pub(super) bytes: usize,
     /// Whether the code can give up.
     pub(super) gives_up: bool,
-    /// Whether it writes what the program has.
+    /// Whether the code makes the frame of the method anywhere, or that of one it calls.
+    makes_frames: bool,
+    /// Whether it writes what the program has, or calls what can.
     writes: bool,
+    /// How many frames are made on the way to a return, at the most, with those before the call.
+    frames: usize,
     /// The argument that the method returns, if it returns the same one on every way.
     returns: Slot,
+}
+
+/// What is written of a block of a method inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Part {
+    /// Nothing: the code gives up where it comes to the block.
+    Nothing,
+    /// Its instructions.
+    All,
+    /// That the code leaves at its start, with the frame of the method made.
+    ItsLeave,
 }
 
 impl Plan {
@@ -133,12 +168,51 @@ impl Plan {
                 within.hash(into);
             }
         }
+        for pc in self.in_a_frame.keys() {
+            pc.hash(into);
+            if let Some(called) = self.called_on_an_object(*pc) {
+                frames::hash_told_to_call(called, into);
+            }
+        }
+    }
+
+    /// The constant that the instruction at `pc` calls by on an object, if it does.
+    fn called_on_an_object(&self, pc: usize) -> Option<&'static MethodRef> {
+        let code = self.method.code();
+        let (INVOKEVIRTUAL | INVOKEINTERFACE) = code[pc] else {
+            return None;
+        };
+        let index = u16::from_be_bytes([code[pc + 1], code[pc + 2]]);
+        self.method.refs()?.methods().kept(index)
+    }
+
+    /// How many frames the code has at the most beside that of the method it is the code of, where
+    /// it makes those of this method and of what the method calls, and where their slots end, if
+    /// the first local of the method is the slot `first` of the frame.
+    fn room(&self, first: usize) -> (usize, usize) {
+        let bottom = first + self.method.locals();
+        let own = (1, bottom + self.method.operand_stack_slots());
+        let of_calls = self.calls.iter().map(|(pc, within)| {
+            let depth = self.blocks.depth_at(*pc).unwrap_or_default();
+            let (frames, slots) = within.room(bottom + depth);
+            (frames + 1, slots)
+        });
+        of_calls.fold(own, |(frames, slots), (more, further)| {
+            (frames.max(more), slots.max(further))
+        })
     }
 }
 
 /// How a call of a method inside is written.
 pub(super) struct Within {
     pub(super) asks: Asks,
+    /// Whether the code makes the call in a frame for an object that has none of the methods of the
+    /// plan. Otherwise it gives up for one.
+    pub(super) calls_for_others: bool,
+    /// What each slot of the arguments holds.
+    pub(super) arguments: Vec<Argument>,
+    /// How many frames are made on the way to after the call, at the most, as [`Plan::frames`].
+    frames: usize,
     /// The methods that it can run: one, or several, each with what tells it.
     pub(super) plans: Vec<(u64, Plan)>,
 }
@@ -147,12 +221,62 @@ impl Within {
     /// Hashes what the call is written as: another plan of the same call, made when the
     /// interpreter has met more, has another hash.
     pub(super) fn hash(&self, into: &mut impl Hasher) {
-        self.asks.hash(into);
+        (self.asks, self.calls_for_others).hash(into);
         for (told, plan) in &self.plans {
             told.hash(into);
             plan.hash(into);
         }
     }
+
+    /// Whether the code makes a frame anywhere in the call.
+    pub(super) fn makes_frames(&self) -> bool {
+        self.calls_for_others || self.plans.iter().any(|(_, plan)| plan.makes_frames)
+    }
+
+    /// [`Plan::room`] of the methods of a call, for which the operand stack is as deep as up to the
+    /// slot `top`.
+    pub(super) fn room(&self, top: usize) -> (usize, usize) {
+        let first = top - self.arguments.len();
+        let of_plans = self.plans.iter().map(|(_, plan)| plan.room(first));
+        of_plans.fold((0, top), |(frames, slots), (more, further)| {
+            (frames.max(more), slots.max(further))
+        })
+    }
+}
+
+/// What a slot of the arguments of a call holds, as the descriptor of the method says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Argument {
+    /// 32 bits that are no reference.
+    Value,
+    Reference,
+    /// The first half of a `long` or of a `double`, and the second.
+    Low,
+    High,
+}
+
+/// What the arguments are of a call of a method with the name and the descriptor `signature`, which
+/// is called on an object if `on_an_object` is set.
+fn arguments_by(signature: &str, on_an_object: bool) -> Option<Vec<Argument>> {
+    let (_, descriptor) = signature.split_once('(')?;
+    let (mut descriptor, _) = descriptor.split_once(')')?;
+    let mut arguments = Vec::new();
+    arguments.extend(on_an_object.then_some(Argument::Reference));
+    while let Some(first) = descriptor.chars().next() {
+        let of_one = descriptor.trim_start_matches('[');
+        let is_an_array = of_one.len() < descriptor.len();
+        let length = match of_one.starts_with('L') {
+            true => of_one.find(';')? + 1,
+            false => 1,
+        };
+        match first {
+            _ if is_an_array || first == 'L' => arguments.push(Argument::Reference),
+            'J' | 'D' => arguments.extend([Argument::Low, Argument::High]),
+            _ => arguments.push(Argument::Value),
+        }
+        descriptor = of_one.get(length..)?;
+    }
+    Some(arguments)
 }
 
 /// What the code asks of the object of a call before it goes on with a method inside.
@@ -162,7 +286,7 @@ pub(super) enum Asks {
     Nothing,
     /// Whether it is null.
     ForNull,
-    /// Which method it has. The code gives up for an object that has none of those of the plan.
+    /// Which method it has.
     ForTheMethod(ToldBy),
 }
 
@@ -174,17 +298,50 @@ thread_local! {
         std::cell::RefCell::default();
 }
 
-/// Plans `method`, whose arguments `facts` tells of, one for each slot, as the method number
-/// `deep` of those inside one another. `None` if the method is not one to have inside.
-pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) -> Option<Plan> {
+/// Where a call is that is planned: what the code has done by then, and what it may still do.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Before<'a> {
+    /// How many methods the call is inside of.
+    deep: usize,
+    /// How many bytes of code the methods of the call may have, all of them together.
+    bytes: usize,
+    /// As the [`State`] has them.
+    written: bool,
+    frames: usize,
+    /// How many methods were looked at by now.
+    looked_at: &'a Cell<usize>,
+}
+
+impl<'a> Before<'a> {
+    /// Before a call of the method of the code, for which `looked_at` methods were looked at.
+    pub(super) fn a_call(looked_at: &'a Cell<usize>) -> Self {
+        Before {
+            deep: 0,
+            bytes: MOST_BYTES_OF_A_CALL,
+            written: false,
+            frames: 0,
+            looked_at,
+        }
+    }
+}
+
+/// Plans `method`, whose arguments `facts` tells of, one for each slot, for a call at `before`.
+/// `None` if the method is not one to have inside.
+fn plan(method: &'static FrameMethod, facts: &[Fact], before: Before) -> Option<Plan> {
     #[cfg(test)]
     if IS_CALLED.with_borrow(|called| called.contains(&(std::ptr::from_ref(method) as usize))) {
         return None;
     }
+    let looked_at = before.looked_at.get();
+    before.looked_at.set(looked_at + 1);
     let bytecode = method.code();
     // the cold blocks count for nothing, but there is an end to what is looked at
     let too_long = bytecode.len() > 8 * MOST_BYTES;
-    if deep > MOST_DEEP || method.locals() < facts.len() || too_long {
+    if looked_at >= MOST_LOOKED_AT
+        || before.deep >= MOST_DEEP
+        || method.locals() < facts.len()
+        || too_long
+    {
         return None;
     }
     let refs = method.refs()?;
@@ -193,34 +350,54 @@ pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) ->
     if cold.first() != Some(&false) {
         return None;
     }
+    let not_cold = blocks
+        .blocks()
+        .iter()
+        .zip(&cold)
+        .filter(|(_, cold)| !**cold);
+    let own: usize = not_cold.map(|(block, _)| block.end - block.start).sum();
+    if own > MOST_BYTES || own > before.bytes {
+        return None;
+    }
 
     let mut plan = Plan {
         method,
         arguments: facts.len(),
         blocks: Rc::clone(&blocks),
-        written: vec![false; blocks.blocks().len()],
+        written: vec![Part::Nothing; blocks.blocks().len()],
         calls: HashMap::new(),
-        bytes: 0,
-        gives_up: notes_a_finalizer(method),
+        in_a_frame: BTreeMap::new(),
+        leaves: BTreeSet::new(),
+        bytes: own,
+        gives_up: false,
+        makes_frames: false,
         writes: false,
+        frames: before.frames,
         returns: None,
     };
     let mut starts: Vec<Option<State>> = vec![None; blocks.blocks().len()];
     let mut slots: Vec<Slot> = (0..facts.len()).map(Some).collect();
     slots.resize(method.locals(), None);
-    starts[0] = Some(State {
+    let mut facts = facts.to_vec();
+    let instances = instances_made(bytecode);
+    facts.resize(facts.len() + instances.len(), Fact::default());
+    let at_the_start = State {
         slots,
-        facts: facts.to_vec(),
-        written: false,
-    });
+        facts,
+        written: before.written,
+        frames: before.frames,
+    };
+    if notes_a_finalizer(method) {
+        plan.can_fail(0, &at_the_start);
+    }
+    starts[0] = Some(at_the_start);
     let mut returned: Option<Slot> = None;
 
     for (number, block) in blocks.blocks().iter().enumerate() {
         let Some(mut state) = starts[number].take() else {
             continue;
         };
-        plan.written[number] = true;
-        plan.bytes += block.end - block.start;
+        plan.written[number] = Part::All;
         let (mut pc, mut last) = (block.start, block.start);
         while pc < block.end {
             let length = instruction_length(bytecode, pc)?;
@@ -228,7 +405,8 @@ pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) ->
                 plan: &mut plan,
                 state: &mut state,
                 refs,
-                deep,
+                before,
+                instances: &instances,
             };
             run.instruction(pc)?;
             (last, pc) = (pc, pc + length);
@@ -238,8 +416,11 @@ pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) ->
                 ARETURN => state.below_the_top(0),
                 _ => None,
             };
+            // what the method made itself is nothing that its caller knows
+            let of_this_way = of_this_way.filter(|slot| *slot < plan.arguments);
             let same = returned.is_none_or(|returned| returned == of_this_way);
             returned = Some(of_this_way.filter(|_| same));
+            plan.frames = plan.frames.max(state.frames);
             continue;
         }
         let (taken, _) = moved(bytecode, last, &Found(refs)).unwrap_or_default();
@@ -252,9 +433,15 @@ pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) ->
                 .number_of_block_at(target)
                 .filter(|_| target > last)?;
             if cold[to] {
-                // the call is made again from the start: nothing may be written by then
-                plan.gives_up = true;
-                return (!state.written).then_some(());
+                // the call is made again from the start, if nothing is written by then
+                match state.written {
+                    true => {
+                        plan.written[to] = Part::ItsLeave;
+                        plan.makes_frames = true;
+                    }
+                    false => plan.gives_up = true,
+                }
+                return Some(());
             }
             match &mut starts[to] {
                 Some(met) => met.meet(&state),
@@ -264,14 +451,20 @@ pub(super) fn plan(method: &'static FrameMethod, facts: &[Fact], deep: usize) ->
         })?;
     }
     plan.returns = returned?;
-    let own: usize = blocks
-        .blocks()
-        .iter()
-        .zip(&plan.written)
-        .filter(|(_, written)| **written)
-        .map(|(block, _)| block.end - block.start)
-        .sum();
-    (own <= MOST_BYTES && plan.bytes <= MOST_BYTES_OF_A_CALL).then_some(plan)
+    Some(plan)
+}
+
+/// Where the code `bytecode` has a `new`.
+fn instances_made(bytecode: &[u8]) -> Vec<usize> {
+    let mut instances = Vec::new();
+    let mut pc = 0;
+    while let Some(length) = instruction_length(bytecode, pc) {
+        if bytecode[pc] == NEW {
+            instances.push(pc);
+        }
+        pc += length;
+    }
+    instances
 }
 
 /// The blocks of `method`: by what the interpreter has found of its constants, and where an
@@ -290,16 +483,17 @@ fn blocks_of(method: &'static FrameMethod, refs: &'static Refs) -> Option<Blocks
 }
 
 /// Plans the call by `called` of a method that is known whatever the object is: an `invokestatic`,
-/// or an `invokespecial` if `special` is set. `facts` tells of its arguments, and `deep` is as for
+/// or an `invokespecial` if `special` is set. `facts` tells of its arguments, and `before` is as for
 /// [`plan`].
 pub(super) fn plan_a_call(
     called: &'static MethodRef,
     special: bool,
     facts: &[Fact],
-    deep: usize,
+    before: Before<'_>,
 ) -> Option<Within> {
     let (method, chunks) = method_to_have_inside(called, special)?;
-    if chunks != facts.len() {
+    let arguments = arguments_by(called.signature(), special)?;
+    if chunks != facts.len() || chunks != arguments.len() {
         return None;
     }
     let asks = match special && !facts[0].checked {
@@ -310,9 +504,12 @@ pub(super) fn plan_a_call(
     if special {
         facts[0].checked = true;
     }
-    let plan = plan(method, &facts, deep)?;
+    let plan = plan(method, &facts, before)?;
     Some(Within {
         asks,
+        calls_for_others: false,
+        arguments,
+        frames: plan.frames,
         plans: vec![(0, plan)],
     })
 }
@@ -321,16 +518,17 @@ pub(super) fn plan_a_call(
 const MOST_METHODS: usize = 2;
 
 /// Plans the call by `called` on an object, as [`plan_a_call`]: with the instructions of the methods
-/// that it has run, those that the most classes have first. If `all` is set, only a call all of
-/// whose methods are to have inside is planned: otherwise the code gives up for the others.
+/// that it has run, those that the most classes have first. For any other object the code gives up, if
+/// the call is one of the method of the code. In a method inside it does so only if the call has met
+/// no other object, and makes the call in a frame otherwise.
 pub(super) fn plan_on_an_object(
     called: &'static MethodRef,
     facts: &[Fact],
-    all: bool,
-    deep: usize,
+    before: Before<'_>,
 ) -> Option<Within> {
     let met = methods_of_objects(called);
-    if met.chunks != facts.len() || (all && !(met.all && met.methods.len() <= MOST_METHODS)) {
+    let arguments = arguments_by(called.signature(), true)?;
+    if met.chunks != facts.len() || met.chunks != arguments.len() {
         return None;
     }
     let told_by = met.told_by;
@@ -338,15 +536,26 @@ pub(super) fn plan_on_an_object(
     let plans: Vec<_> = (met.methods.into_iter())
         .filter_map(|(told, method)| {
             let class = (told_by == ToldBy::TheClass).then_some(told as usize);
-            Some((told, plan_for_an_object(method, class, facts, deep)?))
+            Some((told, plan_for_an_object(method, class, facts, before)?))
         })
         .take(MOST_METHODS)
         .collect();
-    if plans.is_empty() || (all && plans.len() < count) {
+    if plans.is_empty() {
         return None;
     }
+    let is_inside = before.deep > 0;
+    let has_others = is_inside && !(met.all && plans.len() == count);
+    // the call for an object of another method is made in the frames of those that it is inside of
+    let of_others = before.frames + if has_others { before.deep } else { 0 };
+    if of_others > MOST_FRAMES {
+        return None;
+    }
+    let frames = plans.iter().map(|(_, plan)| plan.frames);
     Some(Within {
         asks: Asks::ForTheMethod(told_by),
+        calls_for_others: has_others || before.written,
+        arguments,
+        frames: frames.fold(of_others, usize::max),
         plans,
     })
 }
@@ -356,14 +565,28 @@ fn plan_for_an_object(
     method: &'static FrameMethod,
     class: Option<usize>,
     facts: &[Fact],
-    deep: usize,
+    before: Before<'_>,
 ) -> Option<Plan> {
     let mut facts = facts.to_vec();
     *facts.first_mut()? = Fact {
         checked: true,
         class,
     };
-    plan(method, &facts, deep)
+    plan(method, &facts, before)
+}
+
+impl Plan {
+    /// Notes that a check of the instruction at `pc` can fail, which the method comes to with
+    /// `state`: the code gives up then, or leaves in a frame of the method if something is written.
+    fn can_fail(&mut self, pc: usize, state: &State) {
+        match state.written {
+            true => {
+                self.leaves.insert(pc);
+                self.makes_frames = true;
+            }
+            false => self.gives_up = true,
+        }
+    }
 }
 
 /// The instructions of a method while they are planned.
@@ -371,7 +594,9 @@ struct Run<'a> {
     plan: &'a mut Plan,
     state: &'a mut State,
     refs: &'static Refs,
-    deep: usize,
+    before: Before<'a>,
+    /// Where the method has a `new`.
+    instances: &'a [usize],
 }
 
 impl Run<'_> {
@@ -402,7 +627,21 @@ impl Run<'_> {
                 return Some(());
             }
             NOP..=SIPUSH | POP..=SWAP | I2L..=DCMPG => {}
-            IDIV | LDIV | IREM | LREM => self.can_give_up()?,
+            NEW => {
+                let layout = layout_of_new(self.refs, index()?)?;
+                let number = self.instances.iter().position(|at| *at == pc)?;
+                let made = self.plan.arguments + number;
+                state.facts[made] = Fact {
+                    checked: true,
+                    class: Some(layout.klass_id()),
+                };
+                state.slots.push(Some(made));
+                // where the heap has no room, it is collected with the frame of the method there
+                self.plan.makes_frames = true;
+                return Some(());
+            }
+            NEWARRAY | ANEWARRAY => self.in_a_frame(pc, Returns::Reference)?,
+            IDIV | LDIV | IREM | LREM => self.can_fail(pc),
             IADD..=LXOR => {}
             LDC => {
                 let index = u16::from(*bytecode.get(pc + 1)?);
@@ -422,22 +661,23 @@ impl Run<'_> {
                 self.refs.fields().get(index()?)?;
                 let object = state.below_the_top(taken.checked_sub(1)?);
                 if !state.fact(object).checked {
-                    self.can_give_up()?;
+                    self.can_fail(pc);
                     self.state.is_checked(object);
                 }
                 if op == PUTFIELD {
                     self.writes();
                 }
             }
-            IALOAD..=SALOAD | ARRAYLENGTH => self.can_give_up()?,
+            IALOAD..=SALOAD | ARRAYLENGTH => self.can_fail(pc),
             // the store of a reference asks whether the array takes it, and goes by the handler
-            IASTORE..=SASTORE if op != AASTORE => {
-                self.can_give_up()?;
+            AASTORE => self.in_a_frame(pc, Returns::Nothing)?,
+            IASTORE..=SASTORE => {
+                self.can_fail(pc);
                 self.writes();
             }
             CHECKCAST | INSTANCEOF => {
                 class_of_a_cast(self.refs, index()?)?;
-                self.can_give_up()?;
+                self.can_fail(pc);
                 if op == CHECKCAST {
                     return Some(());
                 }
@@ -478,20 +718,16 @@ impl Run<'_> {
     fn call(&mut self, pc: usize, op: u8, index: u16) -> Option<()> {
         let special = op == INVOKESPECIAL;
         let on_an_object = matches!(op, INVOKEVIRTUAL | INVOKEINTERFACE);
-        let known = (op == INVOKESTATIC).then(|| known(Some(self.refs), index));
-        let called = match on_an_object || known.flatten().is_some() {
-            true => self.refs.methods().kept(index)?,
-            false => method_of_a_call(self.refs, index, special)?,
-        };
+        let called = self.refs.methods().kept(index)?;
         let chunks = called.argument_chunks() + usize::from(op != INVOKESTATIC);
         let returns = Returns::by(called.signature())?;
-        if known.flatten().is_some() {
+        if op == INVOKESTATIC && known(Some(self.refs), index).is_some() {
             self.state.pop(chunks);
             self.state.push(returns.slots());
             return Some(());
         }
         if op == INVOKEVIRTUAL && is_get_class(called) {
-            self.can_give_up()?;
+            self.can_fail(pc);
             self.state.pop(chunks);
             self.state.push(returns.slots());
             return Some(());
@@ -503,63 +739,106 @@ impl Run<'_> {
             .iter()
             .map(|slot| self.state.fact(*slot))
             .collect();
-        let within = match on_an_object {
-            false => plan_a_call(called, special, &facts, self.deep + 1)?,
-            true => self.on_an_object(called, &facts)?,
+        let before = Before {
+            deep: self.before.deep + 1,
+            bytes: self.before.bytes.saturating_sub(self.plan.bytes),
+            written: self.state.written,
+            frames: self.state.frames,
+            looked_at: self.before.looked_at,
         };
-        // the question that the call starts with, and what is asked inside
-        if within.asks != Asks::Nothing || within.plans.iter().any(|(_, plan)| plan.gives_up) {
-            self.can_give_up()?;
-        }
-        if within.plans.iter().any(|(_, plan)| plan.writes) {
-            self.writes();
+        let within = match on_an_object {
+            false => plan_a_call(called, special, &facts, before),
+            true => self.on_an_object(called, &facts, before),
+        };
+        let mut returned = None;
+        match within {
+            Some(within) => {
+                returned = self.have_inside(pc, &within, &arguments);
+                self.plan.calls.insert(pc, within);
+            }
+            None => self.in_a_frame(pc, returns)?,
         }
         if op != INVOKESTATIC {
             self.state.is_checked(arguments[0]);
         }
-        let of_one_class = within.asks == Asks::ForTheMethod(ToldBy::TheClass);
-        if let ([(class, _)], true, Some(Some(argument))) =
-            (&within.plans[..], of_one_class, arguments.first())
-        {
-            // the code goes on for an object of this class only
-            self.state.facts[*argument].class = Some(*class as usize);
-        }
-        self.plan.bytes += within
-            .plans
-            .iter()
-            .map(|(_, plan)| plan.bytes)
-            .sum::<usize>();
-        let first = within.plans[0].1.returns;
-        let same = within.plans.iter().all(|(_, plan)| plan.returns == first);
-        let returned = first.filter(|_| same).and_then(|slot| arguments[slot]);
         self.state.pop(chunks);
         match returns {
             Returns::Reference => self.state.slots.push(returned),
             _ => self.state.push(returns.slots()),
         }
-        self.plan.calls.insert(pc, within);
         Some(())
     }
 
+    /// Takes the call `within` at `pc` into the plan, of a method that is inside as well. Returns
+    /// what it returns, if it is one of its `arguments`.
+    fn have_inside(&mut self, pc: usize, within: &Within, arguments: &[Slot]) -> Slot {
+        // the question that the call starts with, and what is asked inside
+        match within.asks {
+            Asks::Nothing => {}
+            Asks::ForTheMethod(_) if within.calls_for_others => self.writes(),
+            _ => self.can_fail(pc),
+        }
+        let plans = || within.plans.iter().map(|(_, plan)| plan);
+        self.plan.gives_up |= plans().any(|plan| plan.gives_up);
+        self.plan.makes_frames |= within.makes_frames();
+        self.plan.bytes += plans().map(|plan| plan.bytes).sum::<usize>();
+        if plans().any(|plan| plan.writes) {
+            self.writes();
+        }
+        self.state.frames = self.state.frames.max(within.frames);
+
+        let of_one_class = within.asks == Asks::ForTheMethod(ToldBy::TheClass);
+        let goes_on_for_it_only = of_one_class && !within.calls_for_others;
+        if let ([(class, _)], true, Some(Some(argument))) =
+            (&within.plans[..], goes_on_for_it_only, arguments.first())
+        {
+            self.state.facts[*argument].class = Some(*class as usize);
+        }
+        let first = within.plans[0].1.returns;
+        let same = plans().all(|plan| plan.returns == first);
+        let all = same && !within.calls_for_others;
+        first.filter(|_| all).and_then(|slot| arguments[slot])
+    }
+
     /// Plans a call on an object by `called`. If the class of the object is known, it runs the one
-    /// method, and otherwise those that the call has met, all of them methods to have inside.
-    fn on_an_object(&self, called: &'static MethodRef, facts: &[Fact]) -> Option<Within> {
-        let deep = self.deep + 1;
+    /// method, and otherwise those that the call has met.
+    fn on_an_object(
+        &self,
+        called: &'static MethodRef,
+        facts: &[Fact],
+        before: Before<'_>,
+    ) -> Option<Within> {
         let Some(class) = facts[0].class else {
-            return plan_on_an_object(called, facts, true, deep);
+            return plan_on_an_object(called, facts, before);
         };
         let method = method_of_the_class(called, class)?;
-        let plan = plan_for_an_object(method, Some(class), facts, deep)?;
+        let plan = plan_for_an_object(method, Some(class), facts, before)?;
         Some(Within {
             asks: Asks::Nothing,
+            calls_for_others: false,
+            arguments: arguments_by(called.signature(), true)?,
+            frames: plan.frames,
             plans: vec![(0, plan)],
         })
     }
 
-    /// Notes that the code can give up at the instruction: `None` if something is written by then.
-    fn can_give_up(&mut self) -> Option<()> {
-        self.plan.gives_up = true;
-        (!self.state.written).then_some(())
+    /// Has the instruction at `pc` done in a frame of the method, which leaves `returns` on the
+    /// operand stack. `None` if the code makes more frames on this way than the call is worth.
+    fn in_a_frame(&mut self, pc: usize, returns: Returns) -> Option<()> {
+        // the frames of the methods that this one is inside of are made with it
+        self.state.frames += self.before.deep + 1;
+        if self.state.frames > MOST_FRAMES {
+            return None;
+        }
+        self.plan.in_a_frame.insert(pc, returns);
+        self.plan.makes_frames = true;
+        self.writes();
+        Some(())
+    }
+
+    /// Notes that a check of the instruction at `pc` can fail.
+    fn can_fail(&mut self, pc: usize) {
+        self.plan.can_fail(pc, self.state);
     }
 
     fn writes(&mut self) {
@@ -644,7 +923,7 @@ pub(super) fn stores_to(bytecode: &[u8], pc: usize, local: usize) -> bool {
 }
 
 /// What a method returns, by its descriptor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Returns {
     /// Nothing: it is `void`.
     Nothing,
@@ -714,5 +993,28 @@ impl Constants for Found {
 
     fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Argument::{High, Low, Reference, Value};
+    use super::*;
+
+    #[test]
+    fn should_tell_what_each_slot_of_the_arguments_holds() {
+        let of = |signature: &str, on_an_object| arguments_by(signature, on_an_object);
+        assert_eq!(of("none:()V", false), Some(vec![]));
+        assert_eq!(of("none:()V", true), Some(vec![Reference]));
+        assert_eq!(
+            of("all:(ZLjava/lang/String;J[I[[Ljava/lang/Object;DF)J", true),
+            Some(vec![
+                Reference, Value, Reference, Low, High, Reference, Reference, Low, High, Value
+            ])
+        );
+        assert_eq!(of("[J:([J)V", false), Some(vec![Reference]));
+        // what is no descriptor
+        assert_eq!(of("none", false), None);
+        assert_eq!(of("cut:(Ljava/lang/String)V", false), None);
     }
 }
