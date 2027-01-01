@@ -18,7 +18,7 @@ graph TD
     HEAP["heap<br/>(object & array storage)"]
     EE["execution_engine<br/>(bytecode interpreter)"]
     STACK["stack<br/>(operand stack / frames)"]
-    JIT["jit<br/>(the just-in-time compiler, in work:<br/>counts calls and loop rounds,<br/>compiles a hot method)"]
+    JIT["jit<br/>(the just-in-time compiler:<br/>counts calls and loop rounds,<br/>compiles a hot method)"]
     JNI["jni<br/>(JNI ABI bridge)"]
     SN["system_native<br/>(native method impls)"]
     PROPS["properties<br/>(system props / classpath)"]
@@ -348,8 +348,8 @@ asks nothing about the log at an instruction.
 Two things that an instruction does to a frame are told to the just-in-time compiler, by the
 door of its folder (`vm/jit/mod.rs`): a frame that starts is a call of its method
 (`StackFrames::new_frame`), and a branch that goes backward is a round of a loop
-(`StackFrame::advance_pc`). With `-Xjit` each adds one to the count that the method keeps,
-and a method whose count gets to the threshold is hot. Without `-Xjit` each is the test of
+(`StackFrame::advance_pc`). Each adds one to the count that the method keeps,
+and a method whose count gets to the threshold is hot. With `-Xint` each is the test of
 one flag. [jit.md](jit.md) has the design and the plan.
 
 A method that gets hot is compiled. Its code is cut into blocks (`vm/jit/blocks.rs`): the

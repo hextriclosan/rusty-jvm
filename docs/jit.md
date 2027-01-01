@@ -44,7 +44,7 @@ Green is the interpreter, red is the compiler.
 |---|---|
 | **1 rule** | whenever the VM looks at a frame, the frame is right (§2) |
 | **1 folder** | all of the compiler is in `src/vm/jit/` (§5) |
-| **2 options** | `-Xjit` turns the compiler on, `-Xint` turns it off (§3) |
+| **on by default** | `-Xint` turns the compiler off (§3) |
 | **4 ways to run a work** | the performance tests run each work on this VM and on OpenJDK, with and without the compiler of each (§7) |
 
 The words of this document:
@@ -219,15 +219,15 @@ stateDiagram-v2
   before it was compiled again is kept too: a frame can be in it.
 - **Not compiling.** A method with `jsr` or `ret`, or one whose operand stack the compiler
   cannot follow, stays interpreted. `reference_locals.rs` treats such code the same way.
-- **Trying itself.** When the compiler is turned on, it compiles one small function and runs
-  it. On a machine that does not run generated code, the VM says so and interprets.
+- **Trying itself.** As the VM starts, the compiler compiles one small function and runs it. On a
+  machine that does not run generated code, the VM interprets. It says so if `-Xjit` asked.
 
 The options:
 
 | Option | |
 |---|---|
-| `-Xjit` | turns the compiler on: hot methods run as compiled code |
-| `-Xint` | turns it off: everything is interpreted |
+| `-Xint` | turns the compiler off: everything is interpreted |
+| `-Xjit` | turns it on, as it is with no option: of use after an `-Xint` |
 | `-Xcomp` | compiles every method before its first call. It is for tests: the whole suite then runs as compiled code. |
 | `-XX:CompileThreshold=<n>` | how many calls and loop rounds make a method hot: 5,000 unless it says |
 | `-XX:-Inline` | every call is made: no method is inside the code of its caller (§4.4) |
@@ -246,10 +246,9 @@ that is not compiled has a line with the reason: `[jit] Sum.old()V: not compiled
 subroutine at 12`. A method that is compiled again has one more line, which starts with
 `again`: `[jit] again Sum.sum(I)J: 5 blocks, …`.
 
-**Which is the default.** Until the last phase of the plan the VM interprets, and `-Xjit` is
-the one way to turn the compiler on. The last phase turns that round: the compiler is on,
-and `-Xint` is the way to turn it off (§10, phase 5). `-Xcomp` and the threshold say how the
-compiler works when it is on. They do not turn it on.
+**Which is the default.** The compiler is on, and `-Xint` is the way to turn it off. The later
+of `-Xint` and `-Xjit` counts. `-Xcomp` and the threshold say how the compiler works when it is
+on. They do not turn it on again after an `-Xint`.
 
 `-Xjit` is the name OpenJ9 has for the option. The others are HotSpot's.
 
@@ -818,7 +817,7 @@ The performance tests run the same works four ways and print one table.
 flowchart LR
     W["a work<br/>loop, field, call …"]
     W --> A["rusty-jvm<br/>-Xint"]
-    W --> B["rusty-jvm<br/>-Xjit"]
+    W --> B["rusty-jvm<br/>no option"]
     W --> C["OpenJDK<br/>-Xint"]
     W --> D["OpenJDK<br/>no option"]
     A & B & C & D --> T["one table:<br/>the time of one round,<br/>four ways"]
@@ -831,7 +830,7 @@ flowchart LR
 
 | | Interpreted | Compiled |
 |---|---|---|
-| **rusty-jvm** | `-Xint` | `-Xjit` |
+| **rusty-jvm** | `-Xint` | no option |
 | **OpenJDK**, the `java` of `JAVA_HOME` | `-Xint` | no option |
 
 **The works.** Each is a loop around one thing a program does:
@@ -1097,7 +1096,7 @@ Four things keep `main` right while the compiler is half built:
 
 | | |
 |---|---|
-| the compiler is off without `-Xjit` | a program that does not ask for it runs as it does today |
+| the compiler is off without `-Xjit`, until 5.1 | a program that does not ask for it runs as it did before |
 | whatever has no machine code goes by the handler | the compiler is complete from 1.2 on, and after every pull request that follows |
 | the four runs of §11 | a change passes them before it is merged |
 | the feature and its door (§5) | the VM builds, and passes its tests, with no compiler in it |
@@ -1367,7 +1366,7 @@ not pay for a compiler it has no use for.
 
 | Pull request | What it changes | Unit tests | Functional tests |
 |---|---|---|---|
-| **5.1** The switch | The compiler is on with no option, and `-Xint` turns it off. `-Xjit` is still taken, and changes nothing. CI turns round in the same pull request: the suites run with the compiler by default, and one job runs them with `-Xint`. The interpreter is what compiled code leaves to: it has to stay right by itself. | what `policy.rs` says with no option, with `-Xint`, with `-Xjit` | a fixture run with no option: `-Xlog:jit` tells of compiled methods. With `-Xint` it tells of none. |
+| **5.1** The switch | In work. The compiler is on with no option, and `-Xint` turns it off. `-Xjit` is still taken, and changes nothing. CI turns round in the same pull request: the suites run with the compiler by default, and one job runs them with `-Xint`. The interpreter is what compiled code leaves to: it has to stay right by itself. | what `policy.rs` says with no option, with `-Xint`, with `-Xjit` | a fixture run with no option: `-Xlog:jit` tells of compiled methods. With `-Xint` it tells of none. |
 | **5.2** The documents | Part II of this document goes, with the two notes that name the parts. Part I tells in the present tense what is there: the listing of §4.3 is what the compiler prints, and §7 has the table the tests print. Why Cranelift, the table of §6, becomes a decision in [design-decisions.md](design-decisions.md). In the README the compiler leaves the roadmap. | none: it has no code | none: it has no code |
 
 **Done when:** a program run with no option runs its hot methods compiled, and this document
@@ -1431,17 +1430,18 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    T["the integration suites<br/>as they are"] --> D["no option:<br/>interpreted, as today"]
-    T --> X["-Xjit -Xcomp:<br/>every method compiled<br/>before it has run"]
-    T --> N["-Xjit, a threshold of 2:<br/>every method compiled<br/>after it has run"]
+    T["the integration suites<br/>as they are"] --> D["no option:<br/>what gets hot is compiled"]
+    T --> I["-Xint:<br/>interpreted"]
+    T --> X["-Xcomp:<br/>every method compiled<br/>before it has run"]
+    T --> N["a threshold of 2:<br/>every method compiled<br/>after it has run"]
     X --> XS["the same,<br/>with GC stress"]
     N --> NS["the same,<br/>with GC stress"]
     P["the performance tests<br/>of §7"] --> PT["a table in the summary<br/>of the run"]
 
     classDef now fill:#dff3e4,stroke:#1e8449,color:#000
     classDef new fill:#fde2e2,stroke:#c0392b,color:#000
-    class T,D now
-    class X,N,XS,NS,P,PT new
+    class T,I now
+    class D,X,N,XS,NS,P,PT new
 ```
 
 - **The same tests, run more ways.** The suites that are there today know nothing of the
@@ -1450,6 +1450,9 @@ flowchart TD
   on: at night, and when the workflow is started by hand, as it has the GC stress job. They
   are the job `test-with-the-compiler`, four times. Started by hand with `-f only=compiler`,
   the workflow runs the checks of a pull request and these four, and none of its other jobs.
+- **On the other systems.** The suites run with no option on each platform, and at night also with
+  `-Xcomp` and with a threshold of 2 on Windows and macOS. At night one run has the compiler off
+  (`-Xint`): the interpreter does whatever compiled code leaves, and has to be right by itself.
 - **The tests of the compiler itself** say how the compiler works for each VM they start.
   Where the options of a run say it for every VM, a test that tells what a threshold does has
   nothing to tell, and leaves.

@@ -25,6 +25,8 @@ const MAX_THRESHOLD: i64 = 1_073_741_823;
 struct Policy {
     /// Whether the compiler is on.
     on: bool,
+    /// Whether an option asked for it. Without one it is on where there is one.
+    asked: bool,
     /// How many calls and loop rounds make a method hot. It is 1 at the least.
     threshold: u32,
     /// Whether the code of a method has the small methods inside that it calls.
@@ -35,7 +37,8 @@ impl Policy {
     /// What `jvm_options` and `advanced_jvm_options` ask for. The last of a kind counts, as on
     /// HotSpot.
     ///
-    /// - `-Xjit` turns the compiler on and `-Xint` turns it off: the later of the two counts.
+    /// - The compiler is on with no option. `-Xint` turns it off and `-Xjit` turns it on: the
+    ///   later of the two counts.
     /// - `-Xcomp` makes a method hot at its first call. It does not turn the compiler on.
     /// - `-XX:CompileThreshold=<n>` sets how many calls and loop rounds make a method hot. A
     ///   threshold of 0 is one of 1: a method cannot be hot before it is called. It does not
@@ -43,11 +46,11 @@ impl Policy {
     /// - `-XX:-Inline` has every call made, and `-XX:+Inline` has small methods inside the code
     ///   of their callers, as it is with neither.
     fn read(jvm_options: &[String], advanced_jvm_options: &[String]) -> Result<Self> {
-        let (mut on, mut every_method) = (false, false);
+        let (mut on, mut asked, mut every_method) = (true, false, false);
         for option in jvm_options {
             match option.as_str() {
-                "-Xjit" => on = true,
-                "-Xint" => on = false,
+                "-Xjit" => (on, asked) = (true, true),
+                "-Xint" => (on, asked) = (false, false),
                 "-Xcomp" => every_method = true,
                 _ => {}
             }
@@ -71,6 +74,7 @@ impl Policy {
         }
         Ok(Self {
             on,
+            asked,
             threshold: threshold.max(1),
             inline,
         })
@@ -104,8 +108,14 @@ pub(super) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> R
     POLICY
         .set(policy)
         .map_err(|_| Error::new_execution("The options of the compiler are already set"))?;
-    ON.store(policy.on, Ordering::Relaxed);
+    // the unit tests count on a VM that compiles nothing by itself
+    ON.store(policy.on && !cfg!(test), Ordering::Relaxed);
     Ok(())
+}
+
+/// Whether an option asked for the compiler, and none after it turned it off.
+pub(super) fn was_asked_for() -> bool {
+    POLICY.get().is_some_and(|policy| policy.asked)
 }
 
 /// Whether the code of a method has the small methods inside that it calls. The VM of the unit tests
@@ -131,8 +141,8 @@ pub(super) fn on() -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// Whether the compiler is on for the unit test that this thread runs. The VM of the unit
-    /// tests is started with no option, and a test that turned its compiler on would turn it
+    /// Whether the compiler is on for the unit test that this thread runs. It is off in the VM of
+    /// the unit tests, and a test that turned its compiler on would turn it
     /// on for the tests of the other threads.
     static ON_FOR_THIS_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -146,8 +156,8 @@ pub(crate) fn turn_on_for_this_test() {
 }
 
 /// Counts a call or a loop round of `method`, with the compiler on, and has the method compiled
-/// when that makes it hot. It is out of line: until the compiler is the default, a program that
-/// gets here asked for it.
+/// when that makes it hot. It is out of line: the code of a hot method counts nothing, so what
+/// gets here is what the interpreter runs.
 #[cold]
 pub(super) fn count(method: &FrameMethod) {
     let Some(policy) = POLICY.get() else {
@@ -362,17 +372,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::no_option(&[], false)]
+    #[case::no_option(&[], true)]
     #[case::jit(&["-Xjit"], true)]
     #[case::int(&["-Xint"], false)]
     #[case::int_after_jit(&["-Xjit", "-Xint"], false)]
     #[case::jit_after_int(&["-Xint", "-Xjit"], true)]
     #[case::the_last_of_many(&["-Xjit", "-Xint", "-Xmx64m", "-Xjit", "-Xlog:jit"], true)]
-    #[case::comp_alone(&["-Xcomp"], false)]
+    #[case::comp_alone(&["-Xcomp"], true)]
     #[case::comp_with_jit(&["-Xcomp", "-Xjit"], true)]
     #[case::comp_after_int(&["-Xjit", "-Xint", "-Xcomp"], false)]
-    #[case::the_log_alone(&["-Xlog:jit"], false)]
-    #[case::other_options(&["-Xmx64m", "-Xss1m", "-Xjitter", "-Xinterpreted"], false)]
+    #[case::the_log_alone(&["-Xlog:jit"], true)]
+    #[case::other_options(&["-Xmx64m", "-Xss1m", "-Xjitter", "-Xinterpreted"], true)]
     fn should_turn_the_compiler_on_and_off_by_its_options(
         #[case] jvm_options: &[&str],
         #[case] on: bool,
@@ -381,10 +391,23 @@ mod tests {
     }
 
     #[rstest]
+    #[case::no_option(&[], false)]
+    #[case::jit(&["-Xjit"], true)]
+    #[case::int_after_jit(&["-Xjit", "-Xint"], false)]
+    #[case::jit_after_int(&["-Xint", "-Xjit"], true)]
+    #[case::only_told_how_to_work(&["-Xcomp", "-Xlog:jit"], false)]
+    fn should_tell_whether_an_option_asked_for_the_compiler(
+        #[case] jvm_options: &[&str],
+        #[case] asked: bool,
+    ) {
+        assert_eq!(policy_of(jvm_options, &[]).unwrap().asked, asked);
+    }
+
+    #[rstest]
     #[case::no_option(&[], &[], 5_000)]
     #[case::jit_alone(&["-Xjit"], &[], 5_000)]
     #[case::set(&["-Xjit"], &["-XX:CompileThreshold=2"], 2)]
-    #[case::set_with_the_compiler_off(&[], &["-XX:CompileThreshold=2"], 2)]
+    #[case::set_with_the_compiler_off(&["-Xint"], &["-XX:CompileThreshold=2"], 2)]
     #[case::the_last_of_two(&["-Xjit"], &["-XX:CompileThreshold=2", "-XX:CompileThreshold=70"], 70)]
     #[case::among_others(&["-Xjit"], &["-XX:+GCStressAtSafepoints", "-XX:CompileThreshold=5", "-XX:-UseG1GC"], 5)]
     #[case::the_largest(&["-Xjit"], &["-XX:CompileThreshold=1073741823"], 1_073_741_823)]
@@ -445,7 +468,7 @@ mod tests {
     ) {
         // also with the compiler off, and when a right one comes after it: HotSpot reads every
         // option
-        for jvm_options in [&["-Xjit"][..], &[]] {
+        for jvm_options in [&["-Xint"][..], &[]] {
             let error = policy_of(jvm_options, &[option, "-XX:CompileThreshold=5"]).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
