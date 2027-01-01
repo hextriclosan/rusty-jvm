@@ -70,8 +70,8 @@ use super::policy;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
     instance_if_there_is_room, layout_of_new, leaves_at, leaves_inside_at, new_instance,
-    overfull_flag, poll, return_, step, step_that_waits, waits_for_a_constant, way_to_an_object,
-    Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT, ON,
+    overfull_flag, poll, return_, step, step_that_waits, store_a_reference, waits_for_a_constant,
+    way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -257,6 +257,8 @@ struct Code<'a, 'b> {
     of_new_with_no_frame: (SigRef, usize),
     /// `runtime::cast`, as the code calls it.
     of_casts: (SigRef, usize),
+    /// `runtime::store_a_reference`, as the code calls it.
+    of_stores: (SigRef, usize),
     /// The functions of the VM for a call, as the code calls them: one for each [`Call`].
     of_calls: [(SigRef, usize); 4],
     /// Where the code goes by the number of a block, or leaves if the number is of none:
@@ -1434,6 +1436,8 @@ pub(in crate::vm::jit) fn translate_to_call(
         let of_new_with_no_frame = (field_signature, with_no_frame);
         // a cast: the place of the reference, the class, and which of the two it is
         let of_casts = (field_signature, cast as *const () as usize);
+        // a store of a reference in an array: the array, the index and the reference
+        let of_stores = (field_signature, store_a_reference as *const () as usize);
         // a call: what `step` gets, with the constant of the method where `step` has the
         // next pc. In the order of `Call`.
         let of_calls = [
@@ -1486,6 +1490,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             of_new,
             of_new_with_no_frame,
             of_casts,
+            of_stores,
             of_calls,
             dispatch,
             to_an_object: way_to_an_object(),

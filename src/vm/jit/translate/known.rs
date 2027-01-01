@@ -5,16 +5,18 @@
 //! |---|---|
 //! | `Double.doubleToRawLongBits`, `Double.longBitsToDouble`, `Float.floatToRawIntBits`, `Float.intBitsToFloat` | none: a slot has a number by its bits, so what is returned is what was given |
 //! | `sqrt`, `floor`, `ceil` and `rint` of `Math` and of `StrictMath` | the instruction that the processor has for it. IEEE 754 tells the result to the last bit, so it is that of the Java code of the JDK. |
+//! | `Thread.currentThread` | a load: what the code is given has it (`runtime::CURRENT_THREAD_AT`) |
+//! | `System.identityHashCode` | arithmetic: the hash code is the number of the object, mixed (`object::hash_of_the_number`) |
 //! | `Object.getClass` | two loads: what describes the object, and the `Class` object that it keeps for its class. The first time that an object of a class is asked, the code leaves, and the interpreter makes the call, which keeps it. |
 //!
 //! Each of the others is a static method that throws nothing and looks at no frame. So a method that
 //! calls one can still be inside the code of its caller (`inside.rs`).
 
 use super::Code;
-use crate::vm::jit::runtime::{known_method, Known};
+use crate::vm::jit::runtime::{known_method, Known, CURRENT_THREAD_AT};
 use crate::vm::method_area::java_class::Refs;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, InstBuilder};
+use cranelift_codegen::ir::{types, InstBuilder, Value};
 
 /// The method that an `invokestatic` by the constant at `index` of a class with the constants
 /// `refs` calls, if it is one that the compiler knows.
@@ -42,14 +44,30 @@ pub(super) fn get_class(code: &mut Code<'_, '_>, pc: usize, depth: usize) {
 /// Writes what the method `known` does, for a call with an operand stack of `depth` slots: what it
 /// returns takes the place of its argument.
 pub(super) fn translate(code: &mut Code<'_, '_>, known: Known, depth: usize) {
-    if known == Known::SameBits {
-        return;
+    match known {
+        Known::SameBits => return,
+        Known::CurrentThread => {
+            let (context, at) = (code.context, CURRENT_THREAD_AT);
+            let thread = code
+                .builder
+                .ins()
+                .load(types::I32, Code::flags(), context, at);
+            let top = code.of_the_stack(depth);
+            return code.put_reference(top, thread);
+        }
+        Known::IdentityHash => {
+            let top = code.of_the_stack(depth - 1);
+            let object = code.value_of(top);
+            let hash = hash_of(code, object);
+            return code.put_value(top, hash);
+        }
+        _ => {}
     }
     let argument = code.of_the_stack(depth - 2);
     let number = code.double_of(argument);
     let write = code.builder.ins();
     let result = match known {
-        Known::SameBits => number,
+        Known::SameBits | Known::CurrentThread | Known::IdentityHash => number,
         Known::SquareRoot => write.sqrt(number),
         Known::Floor => write.floor(number),
         Known::Ceil => write.ceil(number),
@@ -57,6 +75,24 @@ pub(super) fn translate(code: &mut Code<'_, '_>, known: Known, depth: usize) {
         Known::Rint => write.nearest(number),
     };
     code.put_double(argument, result);
+}
+
+/// What `object::hash_of_the_number` makes of `number`, step by step.
+fn hash_of(code: &mut Code<'_, '_>, number: Value) -> Value {
+    const BITS: i64 = i32::MAX as i64;
+    let mut hash = code.builder.ins().band_imm_u(number, BITS);
+    for (shift, factor) in [(16, 0x85eb_ca6b_u32), (13, 0xc2b2_ae35)] {
+        let high = code.builder.ins().ushr_imm_u(hash, shift);
+        hash = code.builder.ins().bxor(hash, high);
+        let factor = code
+            .builder
+            .ins()
+            .iconst(types::I32, i64::from(factor as i32));
+        hash = code.builder.ins().imul(hash, factor);
+        hash = code.builder.ins().band_imm_u(hash, BITS);
+    }
+    let high = code.builder.ins().ushr_imm_u(hash, 16);
+    code.builder.ins().bxor(hash, high)
 }
 
 #[cfg(test)]

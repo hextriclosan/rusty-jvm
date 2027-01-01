@@ -2596,6 +2596,31 @@ fn should_refuse_a_threshold_that_is_no_number_or_out_of_range(
 
 #[test]
 #[cfg(feature = "jit")]
+fn should_answer_natives_and_store_references_in_compiled_code() {
+    // Compiled code has the thread that runs at hand, makes the identity hash code of an object by
+    // itself, and has an object stored in an array that is known to take its class. The fixture
+    // asks five threads for themselves, takes the hash codes of objects with a method of their own
+    // for it and without one, and of null, looks into maps by both, and stores in arrays what they
+    // take and what they refuse. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.NativesInHotLoopsExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "threads: 15000, not the main one: true",
+            "hash codes: 51000, above zero: 24000, thrown: 3000",
+            "own: 3556653, -7, by the super class: true, plain: true",
+            "maps: 500, 500, 3340",
+            "stores: 63578",
+            "stored: 936, refused: 778 java.lang.String, outside: 686, no array: 600",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn should_have_the_known_methods_of_the_jdk_in_machine_code() {
     // The methods that give the bits of a number as another type are no code at all, and
     // `sqrt`, `floor`, `ceil` and `rint` are one machine instruction each. The fixture runs

@@ -24,17 +24,23 @@
 //!
 //! The length of an array is the bytes of its elements by the bytes of one.
 //!
-//! `aastore` stays with the handler: it asks whether what it stores fits the type of the
-//! elements of the array.
+//! `aastore` calls a function of the VM, which asks the type of the array whether it takes an
+//! object of the class. The type keeps the answers of the interpreter: where it has none for the
+//! class yet, and where the answer is no, the code leaves as above.
 
 use super::Code;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
+use crate::vm::jit::runtime::IS_STORED;
+use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, InstBuilder, MemFlagsData};
 
 /// Writes the machine code of the instruction `op` at `pc`, for an operand stack of `depth`
 /// slots, if it is one of this file. Returns whether it is.
 pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize) -> bool {
+    if op == AASTORE {
+        return store_a_reference(code, pc, depth);
+    }
     // how far below the top the reference to the array is, how many bytes an element takes
     // that the instruction loads or stores, and what the element is on the operand stack
     let (from_the_top, bytes, kind, stores) = match op {
@@ -114,11 +120,37 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize
     true
 }
 
+/// Writes an `aastore` at `pc`, for an operand stack of `depth` slots. Returns whether it did.
+fn store_a_reference(code: &mut Code<'_, '_>, pc: usize, depth: usize) -> bool {
+    let Some(below) = depth.checked_sub(3) else {
+        return false;
+    };
+    let array = code.of_the_stack(below);
+    let operands = [array, array + 1, array + 2].map(|slot| {
+        let value = code.value_of(slot);
+        code.builder.ins().uextend(types::I64, value)
+    });
+    let (signature, address) = code.of_stores;
+    let function = code.builder.ins().iconst(types::I64, address as i64);
+    let call = code
+        .builder
+        .ins()
+        .call_indirect(signature, function, &operands);
+    code.calls_a_function = true;
+    let stored = code.builder.inst_results(call)[0];
+    let is_not = code
+        .builder
+        .ins()
+        .icmp_imm_s(IntCC::NotEqual, stored, IS_STORED);
+    code.leave_if(is_not, pc, depth);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use crate::vm::execution_engine::opcode::*;
     use crate::vm::heap::heap::HEAP;
-    use crate::vm::heap::java_instance::Element;
+    use crate::vm::heap::java_instance::{ArrayType, Element};
     use crate::vm::jit::both_ways::BothWays;
     use crate::vm::stack::slot::Slot;
     use crate::vm::stack::stack_frame::StackFrame;
@@ -366,9 +398,50 @@ mod tests {
     }
 
     #[test]
-    fn should_leave_the_store_of_a_reference_to_the_handler() {
-        // it asks whether what it stores fits the type of the elements of the array
-        let made = BothWays::of(&[ALOAD_0, ILOAD_1, ALOAD_2, AASTORE, RETURN]).made;
-        assert_eq!((made.in_machine_code, made.by_the_handler), (3, 2));
+    fn should_store_a_reference_that_the_array_is_known_to_take() {
+        let both_ways = BothWays::of(&[ICONST_5, ALOAD_0, ILOAD_1, ALOAD_2, AASTORE, RETURN]);
+        let made = both_ways.made;
+        let by_functions = (made.by_a_function, made.by_the_handler);
+        assert_eq!((made.in_machine_code, by_functions), (4, (1, 1)));
+        let value = HEAP.create_array("[I", 1);
+        let storing = |array: i32, index: i32, value: i32| {
+            move |frame: &mut StackFrame| {
+                at(array, index)(frame);
+                frame.set_local(2, Slot::Ref(value));
+            }
+        };
+
+        // an `Object[]` takes everything, and every array takes null
+        let (anything, rows) = (
+            array_of("[Ljava/lang/Object;", &[0; 3]),
+            array_of("[[I", &[7; 3]),
+        );
+        for (array, value) in [(anything, value), (rows, 0)] {
+            let (pc, _, stack) = both_ways.run_the_code(storing(array, 1, value));
+            assert_eq!((pc, stack), (5, vec![Slot::Value(5)]));
+            assert_eq!(element(array, 1), Element::Narrow(value));
+            assert_eq!(element(array, 0), element(array, 2));
+        }
+
+        // nothing is kept of the class of the value yet: the interpreter does the store
+        let before_it = |array: i32, index: i32, value: i32| {
+            let of_the_store = [Slot::Ref(array), Slot::Value(index), Slot::Ref(value)];
+            let (pc, _, stack) = both_ways.run_the_code(storing(array, index, value));
+            assert_eq!(pc, 4, "{array} {index} {value}");
+            assert_eq!(stack, [&[Slot::Value(5)], &of_the_store[..]].concat());
+        };
+        before_it(rows, 0, value);
+        let class = HEAP.class_key(value).unwrap();
+        ArrayType::of("[[I").keep_takes(class, true);
+        let (pc, ..) = both_ways.run_the_code(storing(rows, 0, value));
+        assert_eq!((pc, element(rows, 0)), (5, Element::Narrow(value)));
+
+        // no array, no such element, and an object that the array does not take
+        ArrayType::of("[[J").keep_takes(class, false);
+        let others = array_of("[[J", &[0; 3]);
+        for (array, index) in [(0, 0), (anything, -1), (anything, 3), (others, 0)] {
+            before_it(array, index, value);
+        }
+        assert_eq!(element(others, 0), Element::Narrow(0));
     }
 }

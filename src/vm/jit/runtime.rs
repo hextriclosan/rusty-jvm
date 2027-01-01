@@ -28,6 +28,7 @@ use crate::vm::safepoint::Safepoint;
 use crate::vm::stack::frame_stack::HEIGHT_OF_A_FRAME;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::{FrameMethod, PlacesOfFrames, StackFrame, StackFrames};
+use crate::vm::system_native::object::hash_of_the_number;
 use std::any::Any;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -165,6 +166,9 @@ struct Context<'r, 'a> {
     /// The safepoint whose flag the code looks at where it polls.
     safepoint: &'r Safepoint,
     frames: &'r mut StackFrames,
+    /// The `java.lang.Thread` of the thread that runs the code. It is the same one for as long as
+    /// the thread runs.
+    current_thread: i32,
     last_value: &'r mut Vec<i32>,
     span: &'r mut Option<EnteredSpan>,
     /// The error that ended the run, if an instruction ended it: the code then leaves, and
@@ -380,6 +384,31 @@ impl Context<'_, '_> {
         }
         runs_in_a_frame(&method, chunks).then_some(method)
     }
+
+    /// Makes the call `called` of `Object.hashCode` if it is one, on an object whose class has no
+    /// method of its own for it: the native only tells a number made of the reference. The frame
+    /// is at the call, and then at the instruction after it, `next_pc`. Returns whether it did.
+    fn returns_the_identity_hash(&mut self, called: &MethodRef, next_pc: u64) -> bool {
+        if called.signature() != "hashCode:()I" {
+            return false;
+        }
+        let Some(frame) = self.frames.last_mut() else {
+            return false;
+        };
+        let reference = frame.value_below_the_top(1).unwrap_or(0);
+        let is_the_native = HEAP
+            .class_key(reference)
+            .and_then(|class| called.of_class(class))
+            .is_some_and(|method| method.is_native() && method.class_name() == "java/lang/Object");
+        if is_the_native {
+            let _: i32 = frame.pop();
+            frame.set_pc(next_pc as usize);
+            return frame
+                .push(Slot::Value(hash_of_the_number(reference)))
+                .is_ok();
+        }
+        false
+    }
 }
 
 /// How the code of a method is entered for a call of compiled code, and what tells whether
@@ -440,10 +469,14 @@ pub(super) enum Known {
     Ceil,
     /// The integer that is the nearest to it.
     Rint,
+    /// The thread that runs.
+    CurrentThread,
+    /// The hash code of an object that has none of its own.
+    IdentityHash,
 }
 
 /// The methods that the compiler knows, each by its class, its name and its descriptor.
-const KNOWN: [(&str, &str, Known); 12] = [
+const KNOWN: [(&str, &str, Known); 14] = [
     (
         "java/lang/Double",
         "doubleToRawLongBits:(D)J",
@@ -460,7 +493,21 @@ const KNOWN: [(&str, &str, Known); 12] = [
     ("java/lang/StrictMath", "floor:(D)D", Known::Floor),
     ("java/lang/StrictMath", "ceil:(D)D", Known::Ceil),
     ("java/lang/StrictMath", "rint:(D)D", Known::Rint),
+    (
+        "java/lang/Thread",
+        "currentThread:()Ljava/lang/Thread;",
+        Known::CurrentThread,
+    ),
+    (
+        "java/lang/System",
+        "identityHashCode:(Ljava/lang/Object;)I",
+        Known::IdentityHash,
+    ),
 ];
+
+/// Where the code finds the thread that runs, from the pointer it is given first.
+pub(super) const CURRENT_THREAD_AT: i32 =
+    std::mem::offset_of!(Context<'_, '_>, current_thread) as i32;
 
 /// The method that an `invokestatic` by the constant at `index` calls, of the class that `refs` is
 /// of, if it is one of the [`KNOWN`]. The interpreter keeps the method for the constant, so its
@@ -775,6 +822,7 @@ unsafe fn call_on_an_object(
                 let call = CallOfCode::OnAnObject(&method);
                 of_the_code.frame_of_a_call((pc, depth, next_pc), called, call)
             }
+            None if of_the_code.returns_the_identity_hash(called, next_pc) => return ON,
             // by the handler, which gets the context as the code hands it on: no reference
             // to it is held here any more
             None => return step(context, pc, depth, next_pc),
@@ -944,6 +992,8 @@ pub(super) fn enter(
         run,
         safepoint,
         frames,
+        // a thread has one before it runs Java. Only the code of a unit test runs with none
+        current_thread: JavaThread::current_thread().unwrap_or(0),
         last_value,
         span,
         failed: None,
@@ -1220,6 +1270,26 @@ pub(super) fn class_of_a_cast(refs: &'static Refs, index: u16) -> Option<&'stati
 pub(super) const IS_ONE: i64 = 1;
 pub(super) const IS_NONE: i64 = 0;
 pub(super) const NOT_TOLD: i64 = 2;
+
+/// What [`store_a_reference`] gives the code when the array has the element.
+pub(super) const IS_STORED: i64 = 1;
+
+/// Stores `value` in the element at `index` of `array`, for an `aastore` of compiled code: null, or
+/// an object of a class of which the type of the array has kept that it takes it. Returns
+/// [`IS_STORED`] if it did, and 0 where the interpreter has to do the instruction: it throws, or
+/// finds whether the array takes an object of the class, and keeps that.
+pub(super) extern "C" fn store_a_reference(array: u64, index: u64, value: u64) -> i64 {
+    let (array, index, value) = (array as i32, index as i32, value as i32);
+    let takes = |of_array: &ArrayType| {
+        value == 0
+            || of_array.takes_any_object()
+            || HEAP
+                .class_key(value)
+                .and_then(|class| of_array.takes(class))
+                .unwrap_or(false)
+    };
+    i64::from(HEAP.store_a_reference_if(array, index, value, takes))
+}
 
 /// Whether the object that `reference` refers to is one of the class `class`, which the interpreter
 /// keeps for the constant of a `checkcast` or an `instanceof` with the answers that it found:

@@ -48,7 +48,9 @@ pub(crate) fn identity_hashcode(obj_ref: i32) -> Result<i32> {
 /// The number of an object, which has 31 bits, mixed within these bits: numbers that follow one
 /// another then give hash codes that are far apart. Each step can be taken back, so two numbers
 /// never give the same, and none but zero gives zero. The steps are those that MurmurHash3 ends with.
-fn hash_of_the_number(number: i32) -> i32 {
+///
+/// Compiled code takes the same steps (`jit/translate/known.rs`).
+pub(crate) fn hash_of_the_number(number: i32) -> i32 {
     const BITS: u32 = i32::MAX as u32;
     let mut hash = number as u32 & BITS;
     hash ^= hash >> 16;

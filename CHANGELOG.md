@@ -4,6 +4,7 @@
 * `java.net.http.HttpClient` works on Linux and macOS, and so does `javac` by `javax.tools`: a class of a module of the JDK has the class loader of its module, also if the VM found it itself
 * A `FileChannel` reads into and writes from many buffers at once
 * A class in the unnamed package can be called `B`, `C`, `D`, `F`, `I`, `J`, `S`, `V` or `Z`, as an obfuscator calls it. The VM took such a name for a primitive type
+* Compiled code answers `Thread.currentThread` and the identity hash code of an object by itself, in 28 and 49 machine instructions, where they took 684 and 778. A store of an object in an array takes 161, where it took 366
 * `Files.move` and `Files.copy` from one path to another work on Windows
 * A ZIP file can be written as a file system. `Deflater` and `Inflater` are whole: they can be reset, take direct buffers, other levels and dictionaries, and give their checksums. They compress to the same bytes as those of the JDK, and a stream that is wrong throws a `DataFormatException`
 * The just-in-time compiler is on by default: a method that gets hot is compiled to machine code. `-Xint` turns it off
