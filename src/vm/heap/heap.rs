@@ -552,6 +552,25 @@ impl Heap {
         }
     }
 
+    /// Stores the reference `value` in the element at `index` of the array `arrayref` if there is
+    /// such an element and `takes` says that the type of the array takes it, with one look at the
+    /// array. Returns whether it did.
+    #[cfg_attr(optimized, inline(always))]
+    pub(crate) fn store_a_reference_if(
+        &self,
+        arrayref: i32,
+        index: i32,
+        value: i32,
+        takes: impl FnOnce(&'static ArrayType) -> bool,
+    ) -> bool {
+        match self.objects.get(arrayref) {
+            Some(Arr(array)) if array.has_element(index) && takes(array.array_type()) => {
+                array.set_element(index, u64::from(value as u32)).is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn set_array_value(
         &self,
         arrayref: i32,

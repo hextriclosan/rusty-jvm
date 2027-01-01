@@ -320,8 +320,8 @@ nothing that tells how to unwind it.
 | Kind | Instructions | What the compiler emits |
 |---|---|---|
 | **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded; the methods of the JDK that the compiler knows (§4.4) | machine instructions, and nothing else |
-| **by a small function of the VM** | `new`, the frame of a call, a cast of an object whose class has no place in the table of answers | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
-| **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, `aastore`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
+| **by a small function of the VM** | `new`, the frame of a call, a cast of an object whose class has no place in the table of answers, the store of a reference in an array | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
+| **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
 | **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
 
 The third row is what makes the compiler complete: it can compile every method, and what it
@@ -483,7 +483,14 @@ With a collection at every poll, every call goes by the VM, which counts it.
   are no code at all, as a slot has a number by its bits. `sqrt`, `floor`, `ceil` and `rint`
   of `Math` and of `StrictMath` are one instruction each, whose result IEEE 754 tells to the
   last bit. `Object.getClass` is final, so the code knows it whatever the object is: what
-  describes the object keeps the `Class` object of its class. No call is made and no frame.
+  describes the object keeps the `Class` object of its class. `Thread.currentThread` is one load,
+  as what the code is given has the thread, and `System.identityHashCode` is arithmetic on the
+  number of the object. No call is made and no frame. Where an object is asked for its hash code
+  and its class has no method of its own for that, the function of the VM for the call gives the
+  same number.
+- **The store of a reference in an array** is a call of a small function. It asks the type of the
+  array, which keeps the classes that the interpreter found it to take. Where nothing is kept of
+  the class, and where the store throws, the code leaves, and the interpreter does it.
 - **A small method inside its caller.** A call makes a frame and takes it away, which is
   some 75 machine instructions. Where the method of a
   call is small, the code of the caller has the instructions of the method in itself, and no
@@ -1350,7 +1357,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | merged ([#1261](https://github.com/hextriclosan/rusty-jvm/pull/1261)) |
 | `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | merged ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
 | calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | merged ([#1266](https://github.com/hextriclosan/rusty-jvm/pull/1266)) |
-| frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | in work |
+| frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | merged ([#1268](https://github.com/hextriclosan/rusty-jvm/pull/1268)) |
+| `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | the tick is not measured yet. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | in work |
 | calls that the VM makes for compiled code: on objects of many methods, and of lambdas | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
@@ -1366,7 +1374,7 @@ not pay for a compiler it has no use for.
 
 | Pull request | What it changes | Unit tests | Functional tests |
 |---|---|---|---|
-| **5.1** The switch | In work. The compiler is on with no option, and `-Xint` turns it off. `-Xjit` is still taken, and changes nothing. CI turns round in the same pull request: the suites run with the compiler by default, and one job runs them with `-Xint`. The interpreter is what compiled code leaves to: it has to stay right by itself. | what `policy.rs` says with no option, with `-Xint`, with `-Xjit` | a fixture run with no option: `-Xlog:jit` tells of compiled methods. With `-Xint` it tells of none. |
+| **5.1** The switch | Merged ([#1270](https://github.com/hextriclosan/rusty-jvm/pull/1270)). The compiler is on with no option, and `-Xint` turns it off. `-Xjit` is still taken, and changes nothing. CI turns round in the same pull request: the suites run with the compiler by default, and one job runs them with `-Xint`. The interpreter is what compiled code leaves to: it has to stay right by itself. | what `policy.rs` says with no option, with `-Xint`, with `-Xjit` | a fixture run with no option: `-Xlog:jit` tells of compiled methods. With `-Xint` it tells of none. |
 | **5.2** The documents | Part II of this document goes, with the two notes that name the parts. Part I tells in the present tense what is there: the listing of §4.3 is what the compiler prints, and §7 has the table the tests print. Why Cranelift, the table of §6, becomes a decision in [design-decisions.md](design-decisions.md). In the README the compiler leaves the roadmap. | none: it has no code | none: it has no code |
 
 **Done when:** a program run with no option runs its hot methods compiled, and this document

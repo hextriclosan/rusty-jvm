@@ -669,8 +669,6 @@ impl Run<'_> {
                 }
             }
             IALOAD..=SALOAD | ARRAYLENGTH => self.can_fail(pc),
-            // the store of a reference asks whether the array takes it, and goes by the handler
-            AASTORE => self.in_a_frame(pc, Returns::Nothing)?,
             IASTORE..=SASTORE => {
                 self.can_fail(pc);
                 self.writes();

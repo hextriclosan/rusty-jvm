@@ -573,7 +573,6 @@ fn write_a_block(code: &mut Code<'_, '_>, plan: &Plan, (start, end): (usize, usi
                         (Some((call, called)), _) => {
                             called.argument_chunks() + usize::from(call != Call::Static)
                         }
-                        (None, AASTORE) => 3,
                         // the length of an array
                         _ => 1,
                     };
