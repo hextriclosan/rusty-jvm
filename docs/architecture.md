@@ -795,14 +795,20 @@ Java that runs while a `StackOverflowError` is made. The layout of a frame is fi
 **A run of the interpreter has a segment of its own** (`Engine::execute`). The loop of a
 thread is one run, and the VM starts more of them inside it: for a class initializer, for a
 method that reflection calls before `java.lang.invoke` is in use, for the method of an access
-through a var handle, for a callback of native code. The segment is four numbers: where its frames
-and their slots start, right after those of the run below, and the account of the Java stack. So a
+through a var handle, for a callback of native code. The segment is a few numbers: where its frames
+and their slots start, right after those of the run below, and where the Java stack ends. So a
 run allocates nothing either (`StackFrames::new_segment`).
 
 ```text
  frames:  | run of main | run of a class initializer |            room            |
  slots:   | run of main | run of a class initializer |            room            |
 ```
+
+**How full the Java stack is** nobody counts. A frame takes of it what it takes of the two pieces of
+memory: eleven words, and a word for each slot that it does not share with its caller. So the place
+of the next frame and the end of the slots of the newest one, added up, tell how far up the stack is
+(`thread_stack::place_on_stack`), and a frame that would get past the end raises the
+`StackOverflowError`.
 
 A run that ends with an error leaves frames on its segment. They are popped, with their
 monitors released, before the next run starts there.

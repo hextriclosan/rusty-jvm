@@ -946,15 +946,15 @@ fn run_the_calls_by_code(
     set_up: impl Fn(&mut StackFrame),
 ) -> (Ended, usize) {
     let mut frames = StackFrames::new_segment();
-    let used_before = frames.stack_used();
+    let height_before = frames.height();
     set_up(frames.new_frame_of(method, &[], &[]).unwrap());
     let called_before = CALLED.with(|called| called.get());
     let (ended, _) = with_the_compiler(&mut frames);
     let called = CALLED.with(|called| called.get()) - called_before;
     if ended.is_ok() {
-        // each frame was taken away again, and its charge with it
+        // each frame was taken away again
         assert!(frames.is_empty());
-        assert_eq!(frames.stack_used(), used_before);
+        assert_eq!(frames.height(), height_before);
     }
     (ended, called)
 }

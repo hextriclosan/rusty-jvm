@@ -2570,3 +2570,58 @@ fn should_have_the_known_methods_of_the_jdk_in_machine_code() {
     assert_eq!(by_a_function_of(&compiled, method), 0);
     assert_made(&compiled, &[(method, 31, 1)]);
 }
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_return_from_calls_of_compiled_code_to_a_frame_that_tells_where_it_is() {
+    // The code of a method leaves what it returns where its arguments were, and tells its caller by a
+    // number that the frame is gone. The fixture has methods that return each kind of value with
+    // others below it on the operand stack, exceptions at instructions after a call that returned,
+    // whose line and handler are not those of the call, methods that get a monitor and hand it
+    // back, and objects that only the frames of a recursion hold. The three ways write what the
+    // reference JVM writes.
+    const CLASS: &str = "samples.jit.ReturnsToCompiledCodeExample";
+    run_three_ways_with(
+        &["-XX:-Inline"],
+        CLASS,
+        &[
+            "values: 5298507053966885116 8.889777777777778E7 10000 399980000",
+            "references: 168890 20000",
+            "thrown after a call: 3 116000",
+            "caught between calls: 40 80 409823040",
+            "monitors: 800120200 false false",
+            "made while calls are there: 20951040",
+            "down: 63000",
+            "at samples.jit.ReturnsToCompiledCodeExample.down(ReturnsToCompiledCodeExample.java:208)",
+            "at samples.jit.ReturnsToCompiledCodeExample.down(ReturnsToCompiledCodeExample.java:211)",
+            "at samples.jit.ReturnsToCompiledCodeExample.down(ReturnsToCompiledCodeExample.java:211)",
+            "at samples.jit.ReturnsToCompiledCodeExample.down(ReturnsToCompiledCodeExample.java:211)",
+            "at samples.jit.ReturnsToCompiledCodeExample.trace(ReturnsToCompiledCodeExample.java:223)",
+            "at samples.jit.ReturnsToCompiledCodeExample.main(ReturnsToCompiledCodeExample.java:22)",
+        ],
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_go_as_deep_as_the_stack_allows_by_calls_of_compiled_code() {
+    // A call of compiled code compares one number with one limit, for the Java stack, the machine
+    // stack, and a thread that is asked to stop. The fixture goes past the end of the stack of
+    // threads of three sizes and goes on after it, uses most of a stack, and has a thread that only
+    // calls, with no loop, while another thread collects all the time and has to stop it. The three
+    // ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.RecursionInCompiledCodeExample";
+    run_three_ways(
+        CLASS,
+        &[
+            "warm: 333000",
+            "past the end: true, after it: 500500",
+            "past the end: true, after it: 500500",
+            "past the end: true, after it: 500500",
+            "deep: 800020000 177888895",
+            "small: true 5050",
+            "while others collect: 196418",
+            "trees: 245730",
+        ],
+    );
+}

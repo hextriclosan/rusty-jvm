@@ -393,7 +393,7 @@ The listing is a sketch of what is aimed at, not what the code generator printed
 
 Compiled code calls compiled code, and nothing of the VM runs in between
 (`translate/frames.rs`). The code of the caller makes the frame of the callee and calls its code on
-the machine stack. The code of the callee takes its frame away at its return, puts the value on the
+the machine stack. The code of the callee takes its frame away at its return, leaves the value on the
 operand stack of the caller, and returns.
 
 ```mermaid
@@ -421,13 +421,34 @@ beside it, `runtime::return_`), which does the same with all that the interprete
 
 | In the way of a call | In the way of a return |
 |---|---|
-| the thread is asked to stop, or the heap is overfull | the frame holds a monitor |
-| no room for the frame: on the Java stack, on the machine stack, or in the memory of the thread for frames and slots | the frame is the first one of a run |
-| the callee has no code yet | the slots of the frame are not in the memory of the thread |
+| the thread is asked to stop, or has to look at the heap | the frame has had a monitor |
+| no room for the frame, or not much: on the Java stack or on the machine stack | the frame is the first one of a run |
+| the callee has no code yet, or the slots of the caller are not in the memory of the thread | the slots of the frame are not in the memory of the thread |
 | the object of the call is null | the method is the constructor of `Object`, which notes an object with a finalizer |
 | the class of the object is not one of the first two that the instruction met | |
 
 With a collection at every poll, every call goes by the VM, which counts it.
+
+**What makes a call cheap.** A call with its return takes about 75 machine instructions.
+
+- **One comparison for the first two rows.** The place where the next frame goes, the end of its
+  slots and an eighth of what the machine stack has used are added up, which is one number for how
+  far up the thread is on both stacks. The safepoint of the thread has the limit of it
+  (`Safepoint::limit_of_calls`), beside the flag of a poll. A thread that is asked to stop, or whose
+  objects made the heap overfull, gets a limit that every call is past. The limit allows as much
+  as is safe for either stack (`thread_stack::limit_of_calls_by_code`), so a very deep recursion goes by
+  the VM for the last part of its way: the VM asks for each stack by itself.
+- **A frame is a copy.** A method keeps the first eight words of a frame of it, as they are when it is
+  called (`FrameMethod::FRAME_AT_ITS_START_AT`). The code copies them by four loads and four stores,
+  and writes only where the slots are. A place with no frame in it says that it owns no slots and no
+  monitors, so the code does not write that.
+- **One flag for the return.** What is in the way of a return is noted in the frame when it happens
+  (`left_to_the_vm`).
+- **The value is there already.** The first locals of the callee are where the arguments were, on top
+  of the operand stack of the caller. So the code of the callee writes what it returns to its own first
+  slots, and tells how many they are by what it returns on the machine stack (`runtime::RETURNED`). The
+  frame of the caller is not touched: its code knows how deep its operand stack is. Where the loop of
+  the interpreter entered the code, it tells the frame (`StackFrame::got_back_from_a_call`).
 
 - **A callee with no code.** The caller leaves, and the loop interprets the callee. When it
   returns, the loop enters the caller again after the call.
@@ -443,8 +464,9 @@ With a collection at every poll, every call goes by the VM, which counts it.
   for the constant of the instruction when the caller is compiled. `invokestatic` keeps it
   once its class is initialized. A call by a constant that no instruction has read yet goes
   by the handler, for every one of the four instructions.
-- **The poll.** A call looks at the two flags of a poll (§4.5), so a recursion with no loop stops
-  for the VM too. A call that the VM makes is counted as the interpreter counts an instruction.
+- **The poll.** The limit of a call is out of reach when a poll is due (see above), so a recursion with
+  no loop stops for the VM too. A call that the VM makes is counted as the interpreter counts an
+  instruction.
 - **`invokevirtual` and `invokeinterface`.** The method is the one that the interpreter
   keeps for the constant of the instruction and the class of the object
   ([architecture.md](architecture.md) §5.1). The code asks the object for its class, and calls the
@@ -454,9 +476,9 @@ With a collection at every poll, every call goes by the VM, which counts it.
   a native method or a `synchronized` one. The code does not leave for it. Where the
   instruction has met one class or two, the code asks the object for its class first, and
   makes no call for a small method of such a class (see below).
-- **The machine stack.** The check for room that `Engine::execute` makes is made at a call
-  of compiled code too. A call with no room leaves: the loop then runs the callee with no
-  machine frame, up to the limit of the Java stack.
+- **The machine stack.** The check for room that `Engine::execute` makes is made by the VM at a call
+  that is past the limit. A call with no room leaves: the loop then runs the callee with no
+  machine frame, up to the end of the Java stack.
 - **A method of the JDK that the compiler knows.** Some static methods are what the processor
   does by itself (`translate/known.rs`). `Double.doubleToRawLongBits` and the three beside it
   are no code at all, as a slot has a number by its bits. `sqrt`, `floor`, `ceil` and `rint`
@@ -464,7 +486,7 @@ With a collection at every poll, every call goes by the VM, which counts it.
   last bit. `Object.getClass` is final, so the code knows it whatever the object is: what
   describes the object keeps the `Class` object of its class. No call is made and no frame.
 - **A small method inside its caller.** A call makes a frame and takes it away, which is
-  some 150 machine instructions. Where the method of a
+  some 75 machine instructions. Where the method of a
   call is small, the code of the caller has the instructions of the method in itself, and no
   frame is made (`translate/inside.rs`). `-XX:-Inline` has every call made.
 
@@ -1296,7 +1318,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 720 million now. A tick has to take less than 50 ms for a server to
+counted too: 620 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1306,12 +1328,13 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | calls on objects of many classes by the code | 81 → 71 ms | merged ([#1256](https://github.com/hextriclosan/rusty-jvm/pull/1256)) |
 | compiling again for the classes that calls met later (§3) | 71 → 70 ms, and 5% fewer machine instructions | merged ([#1258](https://github.com/hextriclosan/rusty-jvm/pull/1258)) |
 | an object is found once (§4.6) | 70 → 60 ms, and 17% fewer machine instructions | merged ([#1259](https://github.com/hextriclosan/rusty-jvm/pull/1259)) |
-| one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | open ([#1260](https://github.com/hextriclosan/rusty-jvm/pull/1260)) |
-| casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | open ([#1261](https://github.com/hextriclosan/rusty-jvm/pull/1261)) |
-| `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | open ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
-| calls that cost less, and more methods inside: those that make objects or call others | | next |
+| one load from a reference to its object | 60 → 54 ms, and 9% fewer machine instructions | merged ([#1260](https://github.com/hextriclosan/rusty-jvm/pull/1260)) |
+| casts and `instanceof` answered by the code (§4.4) | 55 → 53 ms, and 7% fewer machine instructions | merged ([#1261](https://github.com/hextriclosan/rusty-jvm/pull/1261)) |
+| `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | merged ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
+| calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | in work |
+| more methods inside: those that make objects or call others | | next |
 | other natives that many calls go to | | next |
-| the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | in work |
+| the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
 
 Locals in registers (4.2) were tried, and changed nothing for the start of a server. They come
 back when the calls are cheaper, by the same measure.

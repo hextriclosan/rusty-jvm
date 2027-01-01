@@ -81,6 +81,9 @@ pub(crate) struct JavaThread {
     /// The size of this thread's Java stack, or zero for `-Xss`'s. See
     /// `execution_engine::thread_stack`.
     stack_size: Cell<usize>,
+    /// Where the Java stack of this thread ends, in the numbers of `thread_stack::end_of_stack`, or
+    /// zero until the thread runs Java.
+    stack_end: Cell<usize>,
     /// How far down this thread's OS stack an interpreter run may start, or zero where that stack
     /// is not known. See `execution_engine::thread_stack`.
     native_stack_limit: Cell<usize>,
@@ -125,6 +128,7 @@ thread_local! {
         safepoint: Safepoint::new(),
         temp_roots: RefCell::new(Vec::new()),
         stack_size: Cell::new(0),
+        stack_end: Cell::new(0),
         native_stack_limit: Cell::new(0),
         raising_stack_overflow: Cell::new(false),
         raising_out_of_memory: Cell::new(false),
@@ -278,10 +282,47 @@ impl JavaThread {
         JAVA_THREAD.with(|t| {
             t.stack_size.set(size);
             t.native_stack_limit.set(native_stack_limit);
+            t.tell_the_ends_of_the_stacks();
         });
     }
 
+    /// Notes where the stacks of this thread end, once it has memory for its frames: for the runs
+    /// of the interpreter, and for the calls of compiled code.
+    fn tell_the_ends_of_the_stacks(&self) {
+        let (Some(frames), Some(slots)) = (self.frames.get(), self.slots.get()) else {
+            return;
+        };
+        let start = thread_stack::place_on_stack(frames.start(), slots.room().start());
+        let java_stack = self.java_stack();
+        self.stack_end
+            .set(thread_stack::end_of_stack(start, java_stack));
+        let for_code = java_stack.min(frames.bytes()).min(slots.bytes());
+        let limit =
+            thread_stack::limit_of_calls_by_code(start, for_code, self.native_stack_limit.get());
+        self.safepoint.set_limit_of_calls(limit);
+    }
+
+    /// The size of the Java stack of this thread.
+    fn java_stack(&self) -> usize {
+        match self.stack_size.get() {
+            0 => thread_stack::stack_size(),
+            size => size,
+        }
+    }
+
+    /// Where the current thread's Java stack ends, in the numbers of `thread_stack::end_of_stack`.
+    /// The thread has run Java.
+    pub(crate) fn stack_end() -> usize {
+        JAVA_THREAD.with(|t| t.stack_end.get())
+    }
+
+    /// Has the VM make the next calls of the current thread ([`Safepoint::let_no_code_call`]).
+    pub(crate) fn let_no_code_call() {
+        JAVA_THREAD.with(|t| t.safepoint.let_no_code_call());
+    }
+
     /// The size of the current thread's Java stack, or zero for `-Xss`'s.
+    #[cfg(test)]
     pub(crate) fn stack_size() -> usize {
         JAVA_THREAD.with(|t| t.stack_size.get())
     }
@@ -292,31 +333,27 @@ impl JavaThread {
     }
 
     /// What a run of the interpreter that starts asks of its thread, in one look at it: where its
-    /// frames go, where their slots go, and what the frames on the thread's Java stack take of it.
-    /// The newest run tells all three.
-    pub(crate) fn what_a_run_starts_with() -> (Frames, Room, usize) {
+    /// frames go, and where their slots go. The newest run tells both.
+    pub(crate) fn what_a_run_starts_with() -> (Frames, Room) {
         JAVA_THREAD.with(|t| {
             if let Some(&segment) = t.stack_frames.borrow().last() {
                 // SAFETY: as for `with_frames`: the segment is only read, while its interpreter is
                 // paused in the call that starts a new one.
                 let segment = unsafe { &*segment };
-                return (
-                    segment.frames_above(),
-                    segment.room_above(),
-                    segment.stack_used(),
-                );
+                return (segment.frames_above(), segment.room_above());
             }
-            let java_stack = match t.stack_size.get() {
-                0 => thread_stack::stack_size(),
-                size => size,
-            };
+            if let (Some(frames), Some(slots)) = (t.frames.get(), t.slots.get()) {
+                return (frames.all(), slots.room());
+            }
+            let java_stack = t.java_stack();
             let frames = t
                 .frames
                 .get_or_init(|| FrameStack::for_java_stack(java_stack));
             let slots = t
                 .slots
                 .get_or_init(|| SlotStack::for_java_stack(java_stack));
-            (frames.all(), slots.room(), 0)
+            t.tell_the_ends_of_the_stacks();
+            (frames.all(), slots.room())
         })
     }
 

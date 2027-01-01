@@ -39,6 +39,11 @@ impl SlotStack {
         Self { first, slots }
     }
 
+    /// How much Java stack there are slots for.
+    pub(crate) fn bytes(&self) -> usize {
+        self.slots * Slot::BYTES
+    }
+
     fn layout(slots: usize) -> Layout {
         Layout::array::<Slot>(slots).expect("the number of slots is bounded")
     }
@@ -68,14 +73,16 @@ pub(crate) struct Room {
 }
 
 impl Room {
-    /// Where its end is told, which compiled code reads.
-    pub(crate) const END_AT: usize = std::mem::offset_of!(Room, to);
-
     /// No room: every frame has its slots in a piece of its own.
     pub(crate) const NONE: Room = Room {
         from: NonNull::dangling().as_ptr(),
         to: NonNull::dangling().as_ptr(),
     };
+
+    /// Where it ends: one past its last slot.
+    pub(crate) fn end(&self) -> *mut Slot {
+        self.to
+    }
 
     /// Where it starts.
     pub(crate) fn start(&self) -> *mut Slot {

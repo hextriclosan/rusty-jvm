@@ -66,6 +66,8 @@ impl Heap {
         let used = self.used.fetch_add(size, Ordering::Relaxed) + size;
         if used > self.capacity.load(Ordering::Relaxed) {
             self.overfull.store(true, Ordering::Relaxed);
+            // this thread looks at it at its next poll, also if it only makes calls
+            JavaThread::let_no_code_call();
         }
         JavaThread::hold_in_flight(reference);
         reference

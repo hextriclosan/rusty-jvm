@@ -42,16 +42,28 @@ use tracing::span::EnteredSpan;
 /// tell which.
 pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, *const u8, u64) -> i64;
 
-/// What the code of a method returns when it has taken the frame of the method away and handed the
-/// value to the frame below.
-pub(super) const RETURNED: i64 = ON;
+/// What the code of a method returns when it has taken the frame of the method away, less the number
+/// of slots that it returned. Those are where the first locals of the method were, which is on top
+/// of the operand stack of the frame below. That frame is not told: the code that made the call
+/// knows how deep its operand stack is, and [`enter`] tells the frame otherwise.
+pub(super) const RETURNED: i64 = -2;
+
+/// How many slots the code of a method has returned, by what it returned: `None` if it left in
+/// another way.
+fn slots_returned(gone: i64) -> Option<u32> {
+    (gone <= RETURNED).then(|| (RETURNED - gone) as u32)
+}
 
 /// Where compiled code finds the frames, and what it needs of them.
 pub(super) struct WayToTheFrames {
-    /// In the context: where the frames of the run are, and how far down the machine stack a call
-    /// may go.
+    /// In the context: where the frames of the run are.
     pub(super) frames_at: i32,
-    pub(super) machine_stack_limit_at: i32,
+    /// From the flag that asks the thread to stop: how far up its stacks a call may go.
+    pub(super) limit_of_calls_at: i32,
+    /// In a method: where what tells of its code is, null until there is any, and the start of a
+    /// frame of it.
+    pub(super) compiled_at: i32,
+    pub(super) frame_at_its_start_at: i32,
     /// In what tells of the code of a method: where the code starts.
     pub(super) entry_at: i32,
     of_frames: PlacesOfFrames,
@@ -67,7 +79,9 @@ impl std::ops::Deref for WayToTheFrames {
 
 pub(super) const WAY_TO_THE_FRAMES: WayToTheFrames = WayToTheFrames {
     frames_at: std::mem::offset_of!(Context<'_, '_>, frames) as i32,
-    machine_stack_limit_at: std::mem::offset_of!(Context<'_, '_>, machine_stack_limit) as i32,
+    limit_of_calls_at: Safepoint::LIMIT_OF_CALLS_AT as i32,
+    compiled_at: FrameMethod::COMPILED_AT as i32,
+    frame_at_its_start_at: FrameMethod::FRAME_AT_ITS_START_AT as i32,
     entry_at: std::mem::offset_of!(Compiled, entry) as i32,
     of_frames: StackFrames::PLACES,
 };
@@ -144,9 +158,6 @@ impl Compiled {
 /// What a run has for the code it enters, and what the code hands back to [`step`]. Generated
 /// code reads of it where the frames are, and the limit of the machine stack.
 struct Context<'r, 'a> {
-    /// How far down the machine stack a call of code by code may go, or zero where that is not
-    /// known. A call that would go further is made by the VM, which asks again.
-    machine_stack_limit: usize,
     run: &'r mut Run<'a>,
     /// The safepoint whose flag the code looks at where it polls.
     safepoint: &'r Safepoint,
@@ -172,6 +183,8 @@ impl Context<'_, '_> {
         };
         frame.set_pc(pc as usize);
         frame.set_operand_stack_depth(depth as usize);
+        // the code that a call returned to does not take the place of the call off the frame
+        frame.reset_ex_pc();
         true
     }
 
@@ -814,7 +827,7 @@ unsafe fn enter_for_a_call(context: *mut c_void, entered: Option<Entered>, next_
     // code hands it to `step`, as every code does.
     let gone =
         unsafe { (entered.entry)(context, entered.slots, entered.stop_flag, entered.block) };
-    if gone == RETURNED {
+    if slots_returned(gone).is_some() {
         return ON;
     }
     // SAFETY: as in `step`: the code that had the context has returned.
@@ -918,7 +931,6 @@ pub(super) fn enter(
     #[cfg(test)]
     ENTERED.with(|entered| entered.set(entered.get() + 1));
     let mut context = Context {
-        machine_stack_limit: JavaThread::native_stack_limit(),
         run,
         safepoint,
         frames,
@@ -944,10 +956,10 @@ pub(super) fn enter(
             block,
         )
     };
-    if gone == RETURNED {
+    if let Some(slots) = slots_returned(gone) {
         // a call returned to the frame that is on top now: the loop can enter its code there
         if let Some(caller) = context.frames.last_mut() {
-            caller.note_way_in();
+            caller.got_back_from_a_call(slots);
         }
     }
     if let Some(panic) = context.panicked {

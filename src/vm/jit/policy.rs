@@ -281,11 +281,9 @@ impl OfMethod {
         unsafe { self.code.load(Ordering::Acquire).as_ref() }
     }
 
-    /// Where the pointer to the newest code of the method is, which is null until there is any: for
-    /// compiled code, which calls the method by it. It stays there for as long as the VM runs.
-    pub(super) fn where_the_code_is(&self) -> *const AtomicPtr<Compiled> {
-        &raw const self.code
-    }
+    /// Where the pointer to the newest code of the method is, in bytes from the start of this: for
+    /// compiled code, which calls the method by it. It is null until there is any.
+    pub(crate) const CODE_AT: usize = std::mem::offset_of!(OfMethod, code);
 
     /// Keeps `compiled` as the newest code of the method, and starts the count of its waits
     /// anew. The code that the method had before stays where it is, with what tells of it:

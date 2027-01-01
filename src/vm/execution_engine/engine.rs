@@ -21,6 +21,7 @@ use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::safepoint;
 use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_frames_util::StackFramesUtil;
+use crate::vm::HEAP;
 use std::fmt;
 use tracing::span::EnteredSpan;
 use tracing::{span, trace, Level};
@@ -526,7 +527,11 @@ impl<'a> Run<'a> {
         JavaThread::safepoint().poll();
         // between two instructions every reference of the thread is in a frame or a temporary
         // root scope, which makes this a place to collect at
-        gc::poll()
+        gc::poll()?;
+        if !HEAP.is_overfull() {
+            JavaThread::safepoint().let_code_call();
+        }
+        Ok(())
     }
 
     /// What is done with the error of an instruction. A Java exception that no frame of a
