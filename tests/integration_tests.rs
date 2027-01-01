@@ -7390,6 +7390,29 @@ Second stream result size: 5000
 }
 
 #[test]
+fn should_compress_and_expand_streams() {
+    // `Deflater` and `Inflater`: used again after a reset, from and to arrays and direct buffers,
+    // each level and strategy, a dictionary, a flush, the checksums, and why a stream is wrong.
+    // How small a stream gets is not compared, as it is not the same in each zlib
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.zlib.compressionstreams.CompressionStreamsExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
+fn should_read_and_write_a_zip_file_as_a_file_system() {
+    // A ZIP file is made, changed and read through `FileSystems.newFileSystem`, and read again
+    // as a `ZipFile`. The file system uses one `Deflater` for its files, and resets it
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.zlib.zipfilesystem.ZipFileSystemExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_create_and_use_perf_counter() {
     assert_success(
         "samples.perf.userperfcounterexample.UserPerfCounterExample",

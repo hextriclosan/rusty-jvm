@@ -5,7 +5,6 @@ use crate::vm::error::ErrorKind::{
 use iana_time_zone::GetTimezoneError;
 use jdescriptor::DescriptorError;
 use jimage_rs::error::JImageError;
-use miniz_oxide::MZError;
 use num_enum::TryFromPrimitiveError;
 use rand::rngs::SysError;
 use std::array::TryFromSliceError;
@@ -205,12 +204,6 @@ impl From<TryFromIntError> for Error {
 impl From<NulError> for Error {
     fn from(value: NulError) -> Self {
         Error::new_execution(&format!("NulError: {value}"))
-    }
-}
-
-impl From<MZError> for Error {
-    fn from(error: MZError) -> Self {
-        Error::new_execution(&format!("MZError: {error:?}"))
     }
 }
 

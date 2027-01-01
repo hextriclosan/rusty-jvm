@@ -51,7 +51,9 @@ path-absolutize = "4.0.0"
 bitflags = "2.11.1"
 foldhash = "0.2.0"
 dashmap = { version = "6.1.0", features = ["serde"] }
-miniz_oxide = "0.9.1"
+# zlib itself, which the JDK has too: another one compresses to other bytes. `static` builds it
+# from the source in the crate, where a zlib of the system can be another one again
+libz-sys = { version = "1.1", default-features = false, features = ["libc", "static"] }
 crc32fast = "1.5.0"
 adler2 = "2.0.1"
 strum = { version = "0.28.0", features = ["derive"] }
