@@ -3,7 +3,7 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::primitives_helper::PRIMITIVE_CODE_BY_TYPE;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_value::StackValue;
 use jdescriptor::{MethodDescriptor, TypeDescriptor};
@@ -198,9 +198,11 @@ pub fn get_handle(fd_ref: i32) -> Result<i64> {
     Ok(vec_to_i64(&raw))
 }
 
+/// The descriptor of the type that the VM has under the name `type_name`.
 pub fn decorate(type_name: String) -> String {
-    if PRIMITIVE_TYPE_BY_CODE.contains_key(type_name.as_str()) // primitive type B, C, D, F, I, J, S, Z, V
-        || type_name.starts_with('[') // an array class's name is its descriptor: [I, [[I, [Ljava/lang/String;
+    if let Some(code) = PRIMITIVE_CODE_BY_TYPE.get(type_name.as_str()) {
+        code.to_string() // `I` for `int`
+    } else if type_name.starts_with('[') // an array class's name is its descriptor: [I, [[I, [Ljava/lang/String;
         || (type_name.starts_with('L') && type_name.ends_with(';'))
     // already decorated type Ljava/lang/String;
     {
@@ -422,7 +424,8 @@ mod tests {
 
     #[test]
     fn should_decorate_class_names_into_descriptors() {
-        assert_eq!(decorate("J".to_string()), "J");
+        assert_eq!(decorate("long".to_string()), "J");
+        assert_eq!(decorate("J".to_string()), "LJ;");
         assert_eq!(decorate("[I".to_string()), "[I");
         assert_eq!(decorate("[[I".to_string()), "[[I");
         assert_eq!(

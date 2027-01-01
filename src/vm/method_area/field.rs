@@ -5,6 +5,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::layout::{chunks, to_word, Kind};
 use crate::vm::helper::{clazz_ref, default_value};
 use crate::vm::method_area::asking_loader::for_class;
+use crate::vm::method_area::primitives_helper::name_of_type;
 use getset::{CopyGetters, Getters};
 use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
@@ -171,7 +172,7 @@ impl FieldInfo {
 
         let name_ref = StringPoolHelper::get_string(&self.name)?;
         let descr = self.type_descriptor.to_string();
-        let type_ref = clazz_ref(&descr)?;
+        let type_ref = clazz_ref(name_of_type(&descr))?;
 
         let modifiers = self.flags as i32;
         let trusted_final = 0; // we don't support this yet

@@ -3,6 +3,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::java_instance::ArrayType;
 use crate::vm::helper::undecorate;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::primitives_helper::name_of_type;
 
 pub(crate) struct InstanceChecker {}
 
@@ -52,7 +53,12 @@ impl InstanceChecker {
 
     fn try_unwrap_arrays<'a>(first: &'a str, second: &'a str) -> (&'a str, &'a str) {
         if first.starts_with('[') && second.starts_with('[') {
-            Self::try_unwrap_arrays(&first[1..], &second[1..])
+            let (mut first, mut second) = (&first[1..], &second[1..]);
+            while first.starts_with('[') && second.starts_with('[') {
+                (first, second) = (&first[1..], &second[1..]);
+            }
+            // the types of elements are descriptors, where `I` is no class of this name
+            (name_of_type(first), name_of_type(second))
         } else {
             // `undecorate` also checks for the trailing ';', so a class that merely starts
             // with 'L' (e.g. `Lamp` in the unnamed package) keeps its name

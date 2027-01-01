@@ -525,6 +525,24 @@ class LampCheck$Light cannot be cast to class LampCheck$Lamp (LampCheck$Light an
 }
 
 #[test]
+fn should_tell_a_class_named_by_one_letter_from_a_primitive_type() {
+    // Classes called `B`, `I` or `V`, as descriptors call `byte`, `int` and `void`: an object,
+    // arrays, reflection, method handles and exceptions of them, next to the primitive types
+    let args = ["-cp", "one_letter_names"];
+    let reference = utils::run_reference_jvm(&args, "OneLetterNamesExample");
+    utils::assert_with_all_args(
+        &args,
+        "OneLetterNamesExample",
+        &[],
+        &reference.stdout,
+        &reference.stderr,
+        ExecutionResult::Success,
+        0,
+        HashMap::default(),
+    );
+}
+
+#[test]
 fn should_support_arrays_with_longs() {
     assert_success("samples.arrays.array.longs.ArrayLong", "233646220932000\n");
 }

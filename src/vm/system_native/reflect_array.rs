@@ -99,7 +99,7 @@ pub(crate) fn multi_new_array(component_type_clazz_ref: i32, dimensions_ref: i32
 }
 
 /// The name of the type of arrays with `dimensions` dimensions whose innermost elements are of
-/// the class `component_class_name`, as the VM names a class: a primitive type by its letter,
+/// the class `component_class_name`, as the VM names a class: a primitive type as Java does,
 /// and a class of arrays by its descriptor. `None` for `void`, and for a type that would have
 /// more dimensions than an array can have, with those of the component.
 fn type_of_arrays(component_class_name: &str, dimensions: usize) -> Option<String> {
@@ -134,9 +134,9 @@ mod tests {
 
     #[test]
     fn should_name_the_type_of_arrays_of_a_component_type() {
-        // a primitive type by its letter, a class by its name
-        assert_eq!(type_of_arrays("I", 1).as_deref(), Some("[I"));
-        assert_eq!(type_of_arrays("J", 3).as_deref(), Some("[[[J"));
+        // a primitive type as Java does, a class by its name
+        assert_eq!(type_of_arrays("int", 1).as_deref(), Some("[I"));
+        assert_eq!(type_of_arrays("long", 3).as_deref(), Some("[[[J"));
         assert_eq!(
             type_of_arrays("java/lang/String", 2).as_deref(),
             Some("[[Ljava/lang/String;")
@@ -151,8 +151,8 @@ mod tests {
 
     #[test]
     fn should_name_no_type_of_arrays_of_void() {
-        assert_eq!(type_of_arrays("V", 1), None);
-        assert_eq!(type_of_arrays("V", 4), None);
+        assert_eq!(type_of_arrays("void", 1), None);
+        assert_eq!(type_of_arrays("void", 4), None);
         // a class whose name only starts like it
         assert_eq!(type_of_arrays("Void", 1).as_deref(), Some("[LVoid;"));
         assert_eq!(
@@ -163,10 +163,10 @@ mod tests {
 
     #[test]
     fn should_name_no_type_of_more_dimensions_than_an_array_can_have() {
-        let name = type_of_arrays("I", 255).unwrap();
+        let name = type_of_arrays("int", 255).unwrap();
         assert_eq!(name.len(), 256);
         assert!(name.bytes().take(255).all(|byte| byte == b'[') && name.ends_with('I'));
-        assert_eq!(type_of_arrays("I", 256), None);
+        assert_eq!(type_of_arrays("int", 256), None);
 
         // with those of the component type
         let of_254 = format!("{}Ljava/lang/String;", "[".repeat(254));

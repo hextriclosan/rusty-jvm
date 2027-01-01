@@ -9,7 +9,7 @@ use crate::vm::helper::{clazz_ref, klass, vec_to_i64};
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::primitives_helper::is_primitive_type;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use tracing::trace;
@@ -272,10 +272,10 @@ fn class_of_loader(internal_name: &str, loader_ref: i32) -> Result<i32> {
 
 /// The mirror of the class `internal_name` if the VM has loaded it, or null.
 ///
-/// The VM has the classes of the primitive types by their letters, `I` for `int`, but no loader
+/// The VM has the classes of the primitive types by their names, as `int`, but no loader
 /// has a class of such a name.
 fn loaded_class(internal_name: &str) -> Result<i32> {
-    let primitive = PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name);
+    let primitive = is_primitive_type(internal_name);
     if primitive || !CLASSES.is_loaded(internal_name) {
         return Ok(0);
     }

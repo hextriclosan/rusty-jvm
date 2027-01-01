@@ -2,9 +2,10 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks, undecorate};
+use crate::vm::helper::{clazz_ref, receiver_only_chunks, ref_arg_chunks};
 use crate::vm::method_area::asking_loader::for_class;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::primitives_helper::name_of_type;
 use crate::vm::method_area::reference_locals::ReferenceLocals;
 use crate::vm::stack::stack_frame::{ExceptionTable, FrameMethod};
 use crate::vm::system_native::dispatcher::native_call::NativeCall;
@@ -285,13 +286,13 @@ impl JavaMethod {
             .parameter_types()
             .iter()
             .map(|t| t.to_string())
-            .map(|t| clazz_ref(undecorate(&t)))
+            .map(|t| clazz_ref(name_of_type(&t)))
             .collect::<Result<Vec<_>>>()?;
         let parameter_type_refs =
             HEAP.create_array_with_values("[Ljava/lang/Class;", &parameter_type_clazz_refs);
 
         let return_type = self.method_descriptor.return_type().to_string();
-        let return_type_ref = clazz_ref(&return_type)?;
+        let return_type_ref = clazz_ref(name_of_type(&return_type))?;
 
         let exception_type_clazz_refs = self
             .exceptions
@@ -367,7 +368,7 @@ impl JavaMethod {
             .parameter_types()
             .iter()
             .map(|t| t.to_string())
-            .map(|t| clazz_ref(undecorate(&t)))
+            .map(|t| clazz_ref(name_of_type(&t)))
             .collect::<Result<Vec<_>>>()?;
         let parameter_type_refs =
             HEAP.create_array_with_values("[Ljava/lang/Class;", &parameter_type_clazz_refs);

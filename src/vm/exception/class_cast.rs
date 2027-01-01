@@ -2,8 +2,8 @@ use crate::vm::error::Result;
 use crate::vm::exception::common::construct_exception_and_throw;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::helper::{clazz_ref, undecorate};
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::helper::clazz_ref;
+use crate::vm::method_area::primitives_helper::{is_primitive_type, name_of_type};
 use crate::vm::stack::stack_frame::StackFrames;
 use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::system_native::string::get_utf8_string_by_ref;
@@ -79,10 +79,15 @@ struct ClassLocation {
 impl ClassLocation {
     fn of(class_name: &str) -> Result<Self> {
         let element = class_name.trim_start_matches('[');
-        let owner = if PRIMITIVE_TYPE_BY_CODE.contains_key(element) {
+        let element = if element.len() < class_name.len() {
+            name_of_type(element)
+        } else {
+            class_name
+        };
+        let owner = if is_primitive_type(element) {
             "java/lang/Object"
         } else {
-            undecorate(element)
+            element
         };
         let mirror_ref = clazz_ref(owner)?;
         let module_ref = HEAP.get_object_field_value(mirror_ref, "java/lang/Class", "module")?[0];

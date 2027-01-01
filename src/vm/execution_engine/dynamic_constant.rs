@@ -16,6 +16,7 @@ use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
 use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::method_area::primitives_helper::name_of_type;
 use crate::vm::method_area::raw_attributes::DynamicConstant;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_value::StackValueKind;
@@ -54,7 +55,7 @@ pub(super) fn link(
     let caller_ref = clazz_ref(class_name)?;
     let name_ref = StringPoolHelper::get_string(&name)?;
     roots.add_root(Slot::Ref(name_ref));
-    let type_ref = clazz_ref(&descriptor)?;
+    let type_ref = clazz_ref(name_of_type(&descriptor))?;
     let (arguments_ref, _arguments) = static_arguments(class_name, &constant.arguments)?;
 
     let value_ref = Executor::invoke_static_method(
