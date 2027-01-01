@@ -10,7 +10,7 @@ use crate::vm::method_area::asking_loader::{asking_loader, for_loader};
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::module_helper::Modules;
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::primitives_helper::PRIMITIVE_CODE_BY_TYPE;
 use crate::vm::method_area::raw_attributes::raw_attributes;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::class_loader::SYNTH_CLASS_DELIM;
@@ -230,7 +230,7 @@ impl MethodArea {
     }
 
     pub(crate) fn generate_synthetic_classes() -> Vec<Arc<JavaClass>> {
-        PRIMITIVE_TYPE_BY_CODE
+        PRIMITIVE_CODE_BY_TYPE
             .keys()
             .map(|class_name| Self::generate_synthetic_class(class_name))
             .collect()
@@ -317,15 +317,9 @@ fn load_supertypes_of(class: &JavaClass) -> Result<()> {
 ///
 /// Examples:
 ///     "my/package/MyClass#0xABCDEF" -> ("my/package/MyClass/0xABCDEF", "my.package.MyClass/0xABCDEF")
-///     "I" -> ("I", "int")
 ///     "my/package/MyClass" -> ("my/package/MyClass", "my.package.MyClass")
 fn derive_internal_and_external_names(raw: &str) -> (String, String) {
-    if let Some(external_name) = PRIMITIVE_TYPE_BY_CODE.get(raw) {
-        // Check if the raw name is a primitive type
-        let internal = raw.to_string();
-        let external = external_name.to_string();
-        (internal, external)
-    } else if let Some(pos) = raw.rfind(SYNTH_CLASS_DELIM) {
+    if let Some(pos) = raw.rfind(SYNTH_CLASS_DELIM) {
         // Check for synthetic class delimiter
         let (base, suffix) = raw.split_at(pos);
         let suffix = &suffix[1..];
@@ -348,8 +342,8 @@ mod tests {
 
     #[test]
     fn derive_internal_and_external_names_with_primitive_type() {
-        let result = derive_internal_and_external_names("I");
-        assert_eq!(result, ("I".to_string(), "int".to_string()));
+        let result = derive_internal_and_external_names("int");
+        assert_eq!(result, ("int".to_string(), "int".to_string()));
     }
 
     #[test]

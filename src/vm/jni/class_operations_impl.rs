@@ -10,7 +10,7 @@ use crate::vm::jni::utils::{
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::primitives_helper::is_primitive_type;
 use jclassmodel::parse;
 use jdescriptor::TypeDescriptor;
 use jni_sys::{jboolean, jbyte, jclass, jobject, jsize, JNIEnv};
@@ -137,7 +137,7 @@ fn is_valid_find_class_name(name: &str) -> bool {
         };
     }
 
-    !PRIMITIVE_TYPE_BY_CODE.contains_key(name) && is_valid_internal_class_name(name)
+    !is_primitive_type(name) && is_valid_internal_class_name(name)
 }
 
 fn is_valid_internal_class_name(name: &str) -> bool {

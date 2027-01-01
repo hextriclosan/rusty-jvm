@@ -11,6 +11,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::primitives_helper::name_of_type;
 use crate::vm::stack::slot::Slot;
 use crate::vm::stack::stack_frame::StackFrames;
 use crate::vm::stack::stack_value::StackValueKind;
@@ -215,7 +216,9 @@ impl InvokeDynamicRunner {
             | ReferenceKind::REF_invokeVirtual => {
                 build_methodtype_ref(bootstrap_info.invoke_dynamic_descriptor())
             }
-            ReferenceKind::REF_getField => clazz_ref(bootstrap_info.invoke_dynamic_descriptor()),
+            ReferenceKind::REF_getField => {
+                clazz_ref(name_of_type(bootstrap_info.invoke_dynamic_descriptor()))
+            }
             ReferenceKind::REF_getStatic
             | ReferenceKind::REF_putField
             | ReferenceKind::REF_putStatic

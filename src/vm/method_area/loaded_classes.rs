@@ -8,7 +8,7 @@ use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::method_area::with_method_area;
 use crate::vm::method_area::module_helper::BASE_MODULE;
-use crate::vm::method_area::primitives_helper::PRIMITIVE_TYPE_BY_CODE;
+use crate::vm::method_area::primitives_helper::{is_primitive_type, name_of_type};
 use crate::vm::UNNAMED_MODULE_REF;
 use derive_new::new;
 use jclassmodel::modifiers::{ClassModifier, NestedClassModifier};
@@ -235,14 +235,13 @@ impl LoadedClasses {
         {
             // Create a component class first
             let component_name = value.to_string();
-            let component_name_undecorated = undecorate(&component_name);
-            let component_klass = if let Some((_id, _name, klass)) =
-                self.get_full_impl(component_name_undecorated)
-            {
-                Ok(Arc::clone(&klass))
-            } else {
-                with_method_area(|a| a.load_class_file(component_name_undecorated))
-            }?;
+            let component_name = name_of_type(&component_name);
+            let component_klass =
+                if let Some((_id, _name, klass)) = self.get_full_impl(component_name) {
+                    Ok(Arc::clone(&klass))
+                } else {
+                    with_method_area(|a| a.load_class_file(component_name))
+                }?;
 
             let (_, _, component_klass) =
                 self.perform_insertion(&component_klass, None, class_loader_ref)?;
@@ -310,13 +309,11 @@ impl LoadedClasses {
         class_instance.set_field_value(
             CLASS,
             "primitive",
-            vec![
-                if PRIMITIVE_TYPE_BY_CODE.contains_key(klass.this_class_name().as_str()) {
-                    1
-                } else {
-                    0
-                },
-            ],
+            vec![if is_primitive_type(klass.this_class_name()) {
+                1
+            } else {
+                0
+            }],
         )?;
         let class_modifiers = match component_type_ref {
             Some(component_ref) => {
@@ -386,13 +383,12 @@ impl LoadedClasses {
     /// Returns the class whose module the given class belongs to: arrays belong to the module of
     /// their innermost element class, primitives (and primitive arrays) belong to `java.base`.
     fn module_owner(class_name: &str) -> &str {
-        let element_name = class_name.trim_start_matches('[');
-        let element_name = element_name
-            .strip_prefix('L')
-            .and_then(|name| name.strip_suffix(';'))
-            .unwrap_or(element_name);
+        let element_name = match class_name.trim_start_matches('[') {
+            element if element.len() < class_name.len() => name_of_type(element),
+            _ => class_name,
+        };
 
-        if PRIMITIVE_TYPE_BY_CODE.contains_key(element_name) {
+        if is_primitive_type(element_name) {
             OBJECT
         } else {
             element_name
@@ -452,7 +448,7 @@ impl LoadedClasses {
 
     /// Makes the class of arrays of the internal name `name`.
     fn make_array_class(&self, name: &str) -> Arc<JavaClass> {
-        let element = undecorate(name.trim_start_matches('['));
+        let element = name_of_type(name.trim_start_matches('['));
         // The last slash in the name of a hidden class, `pkg.Main/0x…`, stays one. No name
         // loads such a class, so it is in the table before there is an array of it.
         let external_name = match self.get_full_impl(element) {

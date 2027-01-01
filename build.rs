@@ -157,6 +157,7 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         "HelpfulNpeDebugInfo.java",
         "ReflectedParametersExample.java",
         "AccessFlagsOfReflectionExample.java",
+        "OneLetterNamesExample.java",
     ];
 
     let mut normal_files = Vec::new();
@@ -368,6 +369,19 @@ fn compile(dest_dir: &Path) -> anyhow::Result<()> {
         let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         run(&javac, &args_ref)?;
     }
+
+    // in a directory of its own: its classes `I` and `V` in no package are ones that other
+    // programs look for and must not find
+    let one_letter_names = dest_dir.join("one_letter_names");
+    let source = src_dir.join("OneLetterNamesExample.java");
+    run(
+        &javac,
+        &[
+            "-d",
+            one_letter_names.to_str().unwrap(),
+            source.to_str().unwrap(),
+        ],
+    )?;
 
     Ok(())
 }

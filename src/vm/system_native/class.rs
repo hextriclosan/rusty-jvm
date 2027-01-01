@@ -12,7 +12,7 @@ use crate::vm::method_area::asking_loader::for_class;
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
-use crate::vm::method_area::primitives_helper::{PRIMITIVE_CODE_BY_TYPE, PRIMITIVE_TYPE_BY_CODE};
+use crate::vm::method_area::primitives_helper::{is_primitive_type, name_of_type};
 use crate::vm::method_area::raw_attributes::RecordComponent;
 use crate::vm::system_native::class_loader::bootstrap_class;
 use crate::vm::system_native::constant_pool::CONSTANT_POOL_OOP;
@@ -39,16 +39,13 @@ pub(crate) fn get_superclass(class_ref: i32) -> Result<i32> {
 /// `java.lang.Class.getPrimitiveClass(Ljava/lang/String;)Ljava/lang/Class;`
 pub(crate) fn get_primitive_class(string_ref: i32) -> Result<i32> {
     let string_content = get_utf8_string_by_ref(string_ref)?;
-    let mapped_class_name = map_primitive_class(&string_content)?;
+    if !is_primitive_type(&string_content) {
+        return Err(Error::new_execution(&format!(
+            "Unsupported primitive type: {string_content}"
+        )));
+    }
 
-    clazz_ref(mapped_class_name)
-}
-fn map_primitive_class(primitive_type: &str) -> Result<&str> {
-    let matched = PRIMITIVE_CODE_BY_TYPE.get(primitive_type).ok_or_else(|| {
-        Error::new_execution(&format!("Unsupported primitive type: {primitive_type}"))
-    })?;
-
-    Ok(matched)
+    clazz_ref(&string_content)
 }
 
 /// `java.lang.Class.desiredAssertionStatus0(Ljava/lang/Class)Z`
@@ -58,7 +55,7 @@ fn map_primitive_class(primitive_type: &str) -> Result<&str> {
 pub(crate) fn desired_assertion_status0(class_ref: i32) -> Result<bool> {
     let klass = klass(class_ref)?;
     let name = klass.this_class_name();
-    if name.starts_with('[') || PRIMITIVE_TYPE_BY_CODE.contains_key(name.as_str()) {
+    if name.starts_with('[') || is_primitive_type(name) {
         return Ok(false);
     }
     let class_loader_ref =
@@ -157,10 +154,10 @@ pub(crate) fn for_name0(name_ref: i32, initialize: bool, loader_ref: i32) -> Res
 /// another name. What a loader throws is the error, whatever it is: most loaders tell of a
 /// class they did not find by a `ClassNotFoundException` of their own.
 ///
-/// The VM has the classes of the primitive types by their letters, `I` for `int`: no class is
-/// found by such a name, as none is by `int`.
+/// The VM has the classes of the primitive types by their names, as `int`: no class is
+/// found by such a name.
 fn find_class(internal_name: &str, name_ref: i32, loader_ref: i32) -> Result<Option<i32>> {
-    let primitive = PRIMITIVE_TYPE_BY_CODE.contains_key(internal_name);
+    let primitive = is_primitive_type(internal_name);
     if loader_ref == 0 {
         let found = bootstrap_class(internal_name)?;
         return Ok(Some(found).filter(|found| *found != 0 && !primitive));
@@ -559,7 +556,7 @@ fn new_record_component(
 
     set("clazz", class_ref)?;
     set("name", StringPoolHelper::get_string(&name)?)?;
-    set("type", clazz_ref(&descriptor)?)?;
+    set("type", clazz_ref(name_of_type(&descriptor))?)?;
     if let Some(signature) = component.signature {
         set(
             "signature",

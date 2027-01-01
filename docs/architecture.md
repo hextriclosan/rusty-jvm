@@ -201,8 +201,10 @@ is no loader, or where it returns null or a class of another name, the VM throws
 `ClassNotFoundException`. It has the name that the VM was asked for, with slashes:
 `[Lno/such/Class;`.
 
-No class is found by the letter of a primitive type, `I` or `Z`, as none is by `int`. The VM
-has the classes of the primitive types by those letters, for itself.
+No class is found by the name of a primitive type, `int`. The VM has the classes of the primitive
+types by those names, for itself. A class in no package can be called `I`, as the descriptor of
+`int`: the descriptor of that class is `LI;`, and the VM turns a descriptor into the name of a
+class before it looks for the class (`name_of_type`).
 
 ### 2.5 Which class loader finds a class
 
@@ -1312,9 +1314,6 @@ sequenceDiagram
   loader that defines a class of a name that is there gets the class that is there, so two
   versions of a library in one program are one. A class loader that defines a class twice gets
   no `LinkageError`.
-- **A class in no package that has the letter of a primitive type for its name**, `I` or `Z`,
-  is not told from the primitive type: the VM has the classes of the primitive types by those
-  names.
 - **A call by reflection before `java.lang.invoke` is in use shows the native in a stack
   trace:** `DirectMethodHandleAccessor$NativeAccessor.invoke0` and `invoke`. The reference
   JVM has `java.lang.invoke` in use from its start, and shows

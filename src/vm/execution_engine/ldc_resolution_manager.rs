@@ -11,6 +11,7 @@ use crate::vm::method_area::boxes::{self, Primitive};
 use crate::vm::method_area::instance_checker::InstanceChecker;
 use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
+use crate::vm::method_area::primitives_helper::name_of_type;
 use crate::vm::method_area::raw_attributes::DynamicConstant;
 use crate::vm::stack::slot::Slot;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
@@ -372,7 +373,7 @@ pub fn resolve_method_handle(
         | ReferenceKind::REF_getStatic
         | ReferenceKind::REF_putField
         | ReferenceKind::REF_putStatic => {
-            let field_type_ref = clazz_ref(method_or_field_descriptor)?;
+            let field_type_ref = clazz_ref(name_of_type(method_or_field_descriptor))?;
             vec![refc.into(), method_name_ref.into(), field_type_ref.into()]
         }
         // a method that is called as `invokespecial` calls it from the class of the constant
