@@ -155,7 +155,7 @@ cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm
 - [Files][java.io-api] and [channels][java.nio-api]: mapped files, locks, links, attributes, and a watch on a directory
 - TCP sockets, `Selector`, the HTTP server of the JDK and `URLConnection`, on Linux and macOS
 - Other processes: `ProcessBuilder` and `ProcessHandle`, on Linux and macOS
-- [Compression][java.util.zip-api], digests, ciphers and signatures, XML
+- [Compression][java.util.zip-api], ZIP files as file systems, digests, ciphers and signatures, XML
 - [Java Object Serialization][java-serialization], and remote calls (RMI) over TCP on Linux and macOS
 - [`java.lang.management`][java.lang.management-api], also from outside: [watch a program with JConsole](docs/management.md)
 
@@ -164,7 +164,6 @@ cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm
 - `HttpClient`, UDP and Unix domain sockets, and any socket on Windows
 - Calls of native code by `java.lang.foreign`. Its memory segments work
 - `javac` itself as a program, AWT and Swing
-- Writing into a ZIP file as a file system
 - Threads of native code that attach themselves to the VM
 - Two classes of one name, from two class loaders
 

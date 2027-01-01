@@ -467,11 +467,24 @@ builtin_natives! {
 
     "java/util/zip/Deflater": static fn init(level: int, strategy: int, nowrap: boolean) -> long => sn::zip::deflater::init;
     "java/util/zip/Deflater": instance fn deflateBytesBytes(addr: long, inpt: byte_array, ioff: int, ilen: int, outpt: byte_array, ooff: int, olen: int, flush: int, params: int) -> long => sn::zip::deflater::deflate_bytes_bytes;
+    "java/util/zip/Deflater": static fn setDictionary(addr: long, b: byte_array, off: int, len: int) -> void => sn::zip::deflater::set_dictionary;
+    "java/util/zip/Deflater": static fn setDictionaryBuffer(addr: long, buffer: long, len: int) -> void => sn::zip::deflater::set_dictionary_buffer;
+    "java/util/zip/Deflater": instance fn deflateBytesBuffer(addr: long, inpt: byte_array, ioff: int, ilen: int, outpt: long, olen: int, flush: int, params: int) -> long => sn::zip::deflater::deflate_bytes_buffer;
+    "java/util/zip/Deflater": instance fn deflateBufferBytes(addr: long, inpt: long, ilen: int, outpt: byte_array, ooff: int, olen: int, flush: int, params: int) -> long => sn::zip::deflater::deflate_buffer_bytes;
+    "java/util/zip/Deflater": instance fn deflateBufferBuffer(addr: long, inpt: long, ilen: int, outpt: long, olen: int, flush: int, params: int) -> long => sn::zip::deflater::deflate_buffer_buffer;
+    "java/util/zip/Deflater": static fn getAdler(addr: long) -> int => sn::zip::deflater::get_adler;
+    "java/util/zip/Deflater": static fn reset(addr: long) -> void => sn::zip::deflater::reset;
     "java/util/zip/Deflater": static fn end(addr: long) -> void => sn::zip::deflater::end;
 
-    "java/util/zip/Inflater": static fn initIDs() -> void => sn::zip::inflater::init_ids; // todo: implement me
+    "java/util/zip/Inflater": static fn initIDs() -> void => sn::zip::inflater::init_ids;
     "java/util/zip/Inflater": static fn init(nowrap: boolean) -> long => sn::zip::inflater::init;
     "java/util/zip/Inflater": instance fn inflateBytesBytes(addr: long, inpt: byte_array, ioff: int, ilen: int, outpt: byte_array, ooff: int, olen: int) -> long => sn::zip::inflater::inflate_bytes_bytes;
+    "java/util/zip/Inflater": static fn setDictionary(addr: long, b: byte_array, off: int, len: int) -> void => sn::zip::inflater::set_dictionary;
+    "java/util/zip/Inflater": static fn setDictionaryBuffer(addr: long, buffer: long, len: int) -> void => sn::zip::inflater::set_dictionary_buffer;
+    "java/util/zip/Inflater": instance fn inflateBytesBuffer(addr: long, inpt: byte_array, ioff: int, ilen: int, outpt: long, olen: int) -> long => sn::zip::inflater::inflate_bytes_buffer;
+    "java/util/zip/Inflater": instance fn inflateBufferBytes(addr: long, inpt: long, ilen: int, outpt: byte_array, ooff: int, olen: int) -> long => sn::zip::inflater::inflate_buffer_bytes;
+    "java/util/zip/Inflater": instance fn inflateBufferBuffer(addr: long, inpt: long, ilen: int, outpt: long, olen: int) -> long => sn::zip::inflater::inflate_buffer_buffer;
+    "java/util/zip/Inflater": static fn getAdler(addr: long) -> int => sn::zip::inflater::get_adler;
     "java/util/zip/Inflater": static fn end(addr: long) -> void => sn::zip::inflater::end;
     "java/util/zip/Inflater": static fn reset(addr: long) -> void => sn::zip::inflater::reset;
 

@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A ZIP file can be written as a file system. `Deflater` and `Inflater` are whole: they can be reset, take direct buffers, other levels and dictionaries, and give their checksums. They compress to the same bytes as those of the JDK, and a stream that is wrong throws a `DataFormatException`
 * The just-in-time compiler is on by default: a method that gets hot is compiled to machine code. `-Xint` turns it off
 * Sockets work on JDK 27, which makes a socket wait or not by a method with another signature
 * With `-Xjit`, compiled code has methods inside that make objects, call other methods, or can fail after they wrote something: it makes their frames only where one is needed. A tick of a Minecraft server makes a third of the calls that it made, and takes 36 ms, where it took 42 ms
