@@ -1,174 +1,230 @@
-# rusty-jvm
-![Platform][platforms-image]
-[![Crate][crate-image]][crate-link]
-[![Docs][docs-image]][docs-link]
-[![Build Status][ci-image]][ci-link]
-![License][license-image]
-[![codecov][code-cov-image]][code-cov-link]
-[![dependency status][dep-status-image]][dep-status-link]
+<p align="center">
+  <img src="docs/images/banner.svg" alt="rusty-jvm: a Java Virtual Machine, from scratch, in Rust. Its own interpreter, JIT compiler and garbage collector. It is complete enough to run the server of Minecraft." width="100%">
+</p>
 
-## Introduction
+<div align="center">
 
-This project is a Java Virtual Machine (JVM) implemented in Rust, built to run Java programs independently of existing JVMs.
-Everything related to Java is implemented from scratch.
-It interprets Java bytecode, and a Just-In-Time (JIT) compiler makes machine code of the methods that run often. `-Xint` turns the compiler off.
-Objects that are no longer reachable are reclaimed by a mark and sweep garbage collector.
+[![Crate][crate-image]][crate-link] [![Build Status][ci-image]][ci-link] [![codecov][code-cov-image]][code-cov-link] [![Docs][docs-image]][docs-link] ![License][license-image]
 
-## Implemented Key Features
+**[Try it](#-try-it-in-one-minute)** · **[What runs](#-what-runs)** · **[How it works](#-how-it-works)** · **[Speed](#-how-fast-is-it)** · **[Contribute](#-contributing)**
 
-- 100% of actual opcodes ([JVMS §6][jvms-6])
-- Lambda Expressions ([JLS §15.27][jls-15.27])
-- Static initialization ([JVMS §5.5][jvms-5.5], [implementation details](docs/class_static_initialization.md))
-- Polymorphic models ([JLS §8.4.8][jls-8.4.8])
-- Single- and multi-dimensional arrays ([JLS §10][jls-10])
-- Exceptions ([JLS §11][jls-11])
-- Record Classes ([JVMS §8.10][jls-8.10])
-- Type casting ([JLS §5.5][jls-5.5])
-- Program arguments ([JLS §12.1.4][jls-12.1.4])
-- Assertions ([JLS §14.10][jls-14.10])
-- [Multithreading][java.lang.thread-api]
-- Garbage collection, with the heap sizes `-Xms` and `-Xmx` set, weak, soft and phantom references and finalization ([implementation details](docs/garbage_collection.md))
-- [Dynamic Language Support][java.lang.invoke-api] (partially)
-- [Stream API][java.util.stream-api] (partially)
-- [Reflection][java.lang.reflect-api] (some features)
-- [java.io][java.io-api] (partially)
-- [java.nio][java.nio-api] (partially)
-- [java.util.zip][java.util.zip-api] (partially)
-- [java.lang.System][java.lang.system-api] (most features)
-- [java.lang.management][java.lang.management-api], also from outside: [watch a program with JConsole](docs/management.md)
-- [Java Object Serialization][java-serialization] and remote calls (RMI) over TCP on Linux and macOS
-- [JAR-files][jar] loading and execution
-- [Shared libraries loading and execution][jni-lib-load] (partially)
-- [Java Native Interface Functions][jni-funcs] (partially)
+</div>
 
-See [integration tests](tests/test_data) for broader examples of supported Java features.
+`rusty-jvm` runs Java programs without `java`. It reads `.class` files and JARs, interprets their
+bytecode, compiles the hot methods to machine code and collects the garbage. All of that is
+written from scratch in Rust: there is no code of another JVM in it.
 
-## Architecture
+How do you test a new JVM? You give it one of the most demanding Java programs that everybody
+knows. This is the real, unmodified server of Minecraft:
 
-rusty-jvm is structured around six high-level concerns:
+<p align="center">
+  <img src="docs/images/minecraft-server.svg" alt="A terminal: rusty-jvm -jar server.jar nogui starts a Minecraft server, which reports Done" width="860">
+</p>
 
-```mermaid
-graph TD
-    CLI["CLI / Library API"]
-    VM["JVM Bootstrap"]
-    CL["Class Loader"]
-    HEAP["Heap"]
-    INTERP["Bytecode Interpreter"]
-    JNI["JNI Bridge"]
+> **Is it faster than OpenJDK?** Not yet: OpenJDK runs the same server about 17 times faster. To host
+> a server for your friends, use OpenJDK. To see how a JVM works inside, you are in the right place.
 
-    CLI --> VM
-    VM --> CL & HEAP & INTERP
-    INTERP --> CL & HEAP & JNI
-    JNI --> CL & HEAP
-```
+| 🦀 **~85,000 lines of Rust** | ☕ **Every opcode of Java** | ✅ **1,600 tests** | 🖥️ **Four platforms** |
+|:---:|:---:|:---:|:---:|
+| interpreter, compiler, collector, class loader, threads and JNI | lambdas, records, pattern matching, streams, reflection | and a Java program has to print here what it prints on OpenJDK | Linux, macOS and Windows, and big-endian s390x in CI |
 
-See [architecture.md](docs/architecture.md) for detailed diagrams covering the
-class-loading pipeline, heap memory model, execution loop, vtable dispatch, and JNI bridge.
+### Who is it for?
 
-## Design Decisions
-See [design-decisions.md](docs/design-decisions.md) for a detailed description of the design decisions made in this project.
-
-## Sub-crates
-
-The project is organised as a Cargo workspace.
-Components with well-defined, reusable APIs are published as independent crates:
-
-| Crate | Description |
+| You want to | Use |
 |---|---|
-| [`jclassfile`](jclassfile/) | `.class` file parser, mirroring [JVMS §4][jvms-4] |
-| [`jclassmodel`](jclassmodel/) | Runtime-friendly view over a parsed class file |
-| [`jdescriptor`](jdescriptor/) | JVM type-descriptor and method-signature parser |
-| [`jimage-rs`](jimage-rs/) | Reader for JDK `.jimage` archive files |
-| [`jniname`](jniname/) | JNI name-mangling utilities |
+| learn how a JVM, a JIT compiler or a garbage collector works | 🦀 **rusty-jvm** |
+| run Java inside a Rust program | 🦀 **rusty-jvm** |
+| follow the race to catch OpenJDK, or join it | 🦀 **rusty-jvm** |
+| run a server in production | ☕ OpenJDK |
 
-The VM consumes class files through `jclassmodel`, which resolves constant-pool indexes, keys
-methods by name and descriptor, and groups attributes by kind. `jclassfile` is its private
-dependency and is not used by the VM directly.
+> [!TIP]
+> The race has started: a tick of that server took 137 ms, and [takes 36 ms now](#-how-fast-is-it).
+> **Give the project a ⭐** to follow it, and to help others find it.
 
-```mermaid
-graph TD
-    JVM["rusty-jvm"]
-    JCM["jclassmodel\n- runtime class view"]
-    JCF["jclassfile\n- class-file parser"]
-    JD["jdescriptor\n- type-descriptor parser"]
-    JI["jimage-rs\n- jimage-archive reader"]
-    JN["jniname\n- JNI name-mangling"]
+## 🚀 Try it in one minute
 
-    JVM --> JCM & JD & JI & JN
-    JCM --> JCF & JD
-    JN --> JD
-```
+You need [Rust](https://rustup.rs) 1.98 or newer, and a JDK 25 or newer with `JAVA_HOME` set:
+`rusty-jvm` takes the class library of Java from there.
 
-## Java Standard Library Classes
-
-This project relies on standard library classes from the **JDK 25 (LTS) or newer**.
-To run the Java code, you must have **JDK 25 or newer** installed on your machine and ensure the `JAVA_HOME` environment variable is properly set.
-
-## Getting Started
-
-### Prerequisites
-
-Ensure the following are set up:
-
-- A machine running **Windows**, **MacOS**, or **Linux**
-- **Rust** 1.98 or newer installed
-- **JDK 25 or newer** installed with the `JAVA_HOME` environment variable set
-
-### Installation
-
-Install the latest release from [crates.io][crate-link]:
 ```sh
-cargo install rusty-jvm
+cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm
 ```
 
-The just-in-time compiler is a feature of the crate that is on by default.
-A build without it has none of the crates of its code generator:
-```sh
-cargo install rusty-jvm --no-default-features
-```
+Save this as `FruitCount.java`:
 
-### Example Program: Count Fruits
-Create a file named `FruitCount.java` with the following content:
 ```java
 import java.util.List;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 public class FruitCount {
     public static void main(String[] args) {
-        List<String> fruits = List.of("apple", "banana", "apple", "orange", "banana", "apple");
-
-        Map<String, Long> counts = fruits.stream()
-                .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
-
-        System.out.println(counts);
+        var fruits = List.of("apple", "banana", "apple", "orange", "banana", "apple");
+        System.out.println(fruits.stream()
+                .collect(Collectors.groupingBy(Function.identity(), Collectors.counting())));
     }
 }
 ```
 
-#### Steps to Run
-
-1. Compile the program using the Java compiler:
-   ```sh
-   javac FruitCount.java
-   ```
-
-2. Run it using rusty-jvm:
-   ```sh
-   rusty-jvm FruitCount
-   ```
-   Or, from a clone of this repository:
-   ```sh
-   cargo run -- FruitCount
-   ```
-
-### Command-Line Options
-
+```console
+$ javac FruitCount.java
+$ rusty-jvm FruitCount
+{orange=1, banana=2, apple=3}
 ```
+
+<details>
+<summary><b>⛏️ Run a Minecraft server</b></summary>
+
+<br>
+
+Get `server.jar` from [minecraft.net](https://www.minecraft.net/en-us/download/server), and put it in
+a directory of its own. Then:
+
+```sh
+rusty-jvm -jar server.jar nogui
+```
+
+The first run ends with a request to accept the [EULA](https://aka.ms/MinecraftEULA) in `eula.txt`.
+After that the server starts, and answers on port 25565. It was tested with server 26.4.1 and JDK 26.
+
+</details>
+
+<details>
+<summary><b>📦 Install the last release from crates.io</b></summary>
+
+<br>
+
+```sh
+cargo install rusty-jvm
+```
+
+The release is older than this page. The [changelog](CHANGELOG.md) tells what came after it. The
+just-in-time compiler is a feature of the crate that is on by default. A build without it has
+none of the crates of its code generator:
+
+```sh
+cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm --no-default-features
+```
+
+</details>
+
+## ✨ What runs
+
+| | What works today |
+|---|---|
+| ⛏️ **Real programs** | a Minecraft server, JAR files, programs with many threads, sockets and files |
+| ☕ **The language** | lambdas, records, streams, exceptions, assertions, switch on patterns |
+| 🧵 **Threads** | one thread of the system for each, `synchronized`, `java.util.concurrent` |
+| ♻️ **Memory** | a garbage collector with `-Xmx` and `-Xms`, weak, soft and phantom references, finalizers |
+| ⚡ **Machine code** | a just-in-time compiler for hot methods, on [Cranelift](https://cranelift.dev) |
+| 🔌 **Native code** | JNI: load a library, call it, and be called by it |
+| 🔍 **Tools** | JConsole connects to a running program |
+
+<p align="center">
+  <img src="docs/images/jconsole-overview.png" alt="JConsole with the heap, the threads, the classes and the CPU usage of a program on rusty-jvm" width="720"><br>
+  <em>JConsole of the JDK, connected to a program on rusty-jvm. Each drop of the heap is a garbage collection.
+  <a href="docs/management.md">How to connect it</a></em>
+</p>
+
+<details>
+<summary><b>The full list, with links to the specification</b></summary>
+
+<br>
+
+**The language and the bytecode**
+
+- Every opcode of today's class files ([JVMS §6][jvms-6]), and dynamic constants
+- Lambda expressions ([JLS §15.27][jls-15.27]), records ([JLS §8.10][jls-8.10]), `switch` with patterns ([JLS §14.11][jls-14.11])
+- Inheritance and overriding ([JLS §8.4.8][jls-8.4.8]), casts ([JLS §5.5][jls-5.5]), arrays of any number of dimensions ([JLS §10][jls-10])
+- Initialization of classes ([JVMS §5.5][jvms-5.5], [how it works](docs/class_static_initialization.md))
+- Exceptions ([JLS §11][jls-11]), with the stack traces of OpenJDK and its [helpful messages for null](https://openjdk.org/jeps/358) (most of them)
+- Assertions ([JLS §14.10][jls-14.10])
+
+**The VM**
+
+- A just-in-time compiler ([how it works](docs/jit.md))
+- A garbage collector, with `-Xms` and `-Xmx`, weak, soft and phantom references, and finalization ([how it works](docs/garbage_collection.md))
+- [Threads][java.lang.thread-api], monitors, `java.util.concurrent`, virtual threads and scoped values ([how threads work](docs/threading.md))
+- Programs in directories and [JAR files][jar], with class loaders of their own
+- All 232 functions of [JNI][jni-funcs] that native code calls, and the loading of [native libraries][jni-lib-load]
+
+**The class library**
+
+- [Method handles and `VarHandle`][java.lang.invoke-api], [reflection][java.lang.reflect-api] with proxies, annotations and hidden classes, `StackWalker`, the class file API
+- [Streams][java.util.stream-api], also parallel ones, collections, regular expressions, `java.time`, formats and locales
+- [Files][java.io-api] and [channels][java.nio-api]: mapped files, locks, links, attributes, and a watch on a directory
+- TCP sockets, `Selector`, the HTTP server of the JDK and `URLConnection`, on Linux and macOS
+- Other processes: `ProcessBuilder` and `ProcessHandle`, on Linux and macOS
+- [Compression][java.util.zip-api], digests, ciphers and signatures, XML
+- [Java Object Serialization][java-serialization], and remote calls (RMI) over TCP on Linux and macOS
+- [`java.lang.management`][java.lang.management-api], also from outside: [watch a program with JConsole](docs/management.md)
+
+**Not there yet**
+
+- `HttpClient`, UDP and Unix domain sockets, and any socket on Windows
+- Calls of native code by `java.lang.foreign`. Its memory segments work
+- `javac` itself as a program, AWT and Swing
+- Writing into a ZIP file as a file system
+- Threads of native code that attach themselves to the VM
+- Two classes of one name, from two class loaders
+
+See [integration tests](tests/test_data) for broader examples of supported Java features.
+
+</details>
+
+## 🧠 How it works
+
+```mermaid
+flowchart LR
+    A["☕ .class and JAR files"] --> B["Class loader"]
+    J["📚 class library<br/>of your JDK"] --> B
+    B --> C["Interpreter<br/>every method starts here"]
+    C -- "a method gets hot" --> D["⚡ JIT compiler<br/>Cranelift"]
+    D --> E["Machine code"]
+    E -- "something rare happens" --> C
+    C & E <--> H["Heap"]
+    G["♻️ Garbage collector"] --> H
+    C <--> N["🔌 JNI and<br/>native methods"]
+```
+
+Each part has a document that tells how it works, with diagrams:
+
+| To learn about | Read |
+|---|---|
+| the whole: modules, class loading, calls, frames | [architecture.md](docs/architecture.md) |
+| how bytecode becomes machine code | [jit.md](docs/jit.md) |
+| how garbage is found while threads run | [garbage_collection.md](docs/garbage_collection.md) |
+| threads, monitors and safepoints | [threading.md](docs/threading.md) |
+| what an object looks like in memory | [object_layout.md](docs/object_layout.md) |
+| why it is built like this | [design-decisions.md](docs/design-decisions.md) |
+
+## 📈 How fast is it?
+
+OpenJDK is the goal, and it is still far ahead. The server of Minecraft is how the distance is
+measured: it does its work in ticks, and has 50 ms for each. With 300 mobs in 256 chunks:
+
+<p align="center">
+  <img src="docs/images/tick-time.svg" alt="Time of a server tick after each step of the compiler: 137, 93, 71, 60, 50, 42 and 36 ms. OpenJDK, the target, takes 2.1 ms. A server has 50 ms for a tick." width="860">
+</p>
+
+The next mark is 6.4 ms, which OpenJDK takes with its first compiler alone.
+[docs/jit.md](docs/jit.md) has the plan, each step and its measurement.
+
+Hot methods are compiled by default. With `-Xint` every method is interpreted.
+
+## 🛠️ Command line
+
+```sh
 rusty-jvm [options] <mainclass> [args...]
 rusty-jvm [options] -jar <jarfile> [args...]
 ```
+
+The options have the names that they have in `java`: `-cp`, `-Xmx`, `-D`, `-ea`, `-Xlog:gc` and more.
+
+<details>
+<summary><b>All options</b></summary>
+
+<br>
 
 | Option | Description |
 |---|---|
@@ -194,36 +250,35 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-h`, `--help` | Show the help message |
 | `-V`, `--version` | Show version information |
 
-### Watching a Program with JConsole
+</details>
 
-`jconsole` of the JDK shows the heap, the threads and the beans of a program that runs on `rusty-jvm`:
+## 🧩 The parts as crates
 
-```sh
-rusty-jvm -Dcom.sun.management.jmxremote.port=9010 \
-          -Dcom.sun.management.jmxremote.host=127.0.0.1 \
-          -Djava.rmi.server.hostname=127.0.0.1 \
-          -Dcom.sun.management.jmxremote.authenticate=false \
-          -Dcom.sun.management.jmxremote.ssl=false Main
-"$JAVA_HOME/bin/jconsole" 127.0.0.1:9010
-```
+The parts that are of use to others are crates of their own:
 
-With no password and no encryption, let the program listen on this machine only, as above.
+| Crate | What it does |
+|---|---|
+| [`jclassfile`](jclassfile/) | reads `.class` files, as [JVMS §4][jvms-4] describes them |
+| [`jclassmodel`](jclassmodel/) | gives a class file as a running VM needs it |
+| [`jdescriptor`](jdescriptor/) | reads the descriptors of types and methods |
+| [`jimage-rs`](jimage-rs/) | reads the `jimage` archive of a JDK |
+| [`jniname`](jniname/) | makes the names of JNI functions |
 
-![JConsole with the heap, the threads, the classes and the CPU usage of a program on rusty-jvm](docs/images/jconsole-overview.png)
+## 🤝 Contributing
 
-[docs/management.md](docs/management.md) tells what each bean gives, and what is not there yet.
+A JVM has room for everyone: a native method that is missing is often twenty lines of Rust, and
+the collector and the compiler have enough for the rest of us. [CONTRIBUTING.md](CONTRIBUTING.md)
+tells how to build the project, add a test and write a native method. Did a program of yours fail?
+[Open an issue](https://github.com/hextriclosan/rusty-jvm/issues): that is how the next feature is found.
 
-## License
-`rusty-jvm` is licensed under the [MIT License](LICENSE).
+## 📄 License
 
-## Contributing
+[MIT](LICENSE)
 
-Contributions are welcome!
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build the project, add integration tests,
-and implement new native methods.
+<sub>Java is a trademark of Oracle, and Minecraft is a trademark of Microsoft. This project is not
+affiliated with either of them.</sub>
 
 [//]: # (links)
-[platforms-image]: https://img.shields.io/badge/platforms-Linux%20%7C%20MacOS%20%7C%20Windows-blue
 [crate-image]: https://img.shields.io/crates/v/rusty-jvm.svg
 [crate-link]: https://crates.io/crates/rusty-jvm
 [docs-image]: https://docs.rs/rusty-jvm/badge.svg
@@ -233,8 +288,6 @@ and implement new native methods.
 [license-image]: https://img.shields.io/github/license/hextriclosan/rusty-jvm
 [code-cov-image]: https://codecov.io/gh/hextriclosan/rusty-jvm/branch/main/graph/badge.svg
 [code-cov-link]: https://codecov.io/gh/hextriclosan/rusty-jvm
-[dep-status-image]: https://deps.rs/repo/github/hextriclosan/rusty-jvm/status.svg
-[dep-status-link]: https://deps.rs/repo/github/hextriclosan/rusty-jvm
 
 [jvms-4]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html
 [jvms-5.5]: https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.5
@@ -244,7 +297,7 @@ and implement new native methods.
 [jls-8.10]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.10
 [jls-10]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-10.html
 [jls-11]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-11.html
-[jls-12.1.4]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.1.4
+[jls-14.11]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.11
 [jls-14.10]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.10
 [jls-15.27]: https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.27
 [java.util.stream-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/stream/package-summary.html
@@ -256,7 +309,6 @@ and implement new native methods.
 [java.util.zip-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/zip/package-summary.html
 [java-serialization]: https://docs.oracle.com/en/java/javase/25/docs/specs/serialization/index.html
 [java.lang.management-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.management/java/lang/management/package-summary.html
-[java.lang.system-api]: https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/System.html
 [jar]: https://docs.oracle.com/en/java/javase/25/docs/specs/jar/jar.html
 [jni-lib-load]: https://docs.oracle.com/en/java/javase/25/docs/specs/jni/design.html#compiling-loading-and-linking-native-methods
 [jni-funcs]: https://docs.oracle.com/en/java/javase/25/docs/specs/jni/functions.html
