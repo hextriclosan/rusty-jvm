@@ -670,6 +670,8 @@ builtin_natives! {
     {
     "sun/nio/ch/UnixFileDispatcherImpl": static fn write0(fd: file_descriptor, address: long, len: int) -> int => sn::platform_file_dispatcher::unix::write0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn read0(fd: file_descriptor, address: long, len: int) -> int => sn::platform_file_dispatcher::unix::read0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn readv0(fd: file_descriptor, address: long, len: int) -> long => sn::platform_file_dispatcher::unix::readv0;
+    "sun/nio/ch/UnixFileDispatcherImpl": static fn writev0(fd: file_descriptor, address: long, len: int) -> long => sn::platform_file_dispatcher::unix::writev0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn pread0(fd: file_descriptor, address: long, len: int, pos: long) -> int => sn::platform_file_dispatcher::unix::pread0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn size0(fd: file_descriptor) -> long => sn::platform_file_dispatcher::unix::size0;
     "sun/nio/ch/UnixFileDispatcherImpl": static fn allocationGranularity0() -> long => sn::platform_file_dispatcher::allocation_granularity0;
@@ -693,6 +695,8 @@ builtin_natives! {
     "sun/nio/ch/FileDispatcherImpl": static fn maxDirectTransferSize0() -> int => sn::platform_file_dispatcher::win::max_direct_transfer_size0; // Integer.MAX_VALUE - 1 is the maximum transfer size for TransmitFile()
     "sun/nio/ch/FileDispatcherImpl": static fn write0(fd: file_descriptor, address: long, len: int, append: boolean) -> int => sn::platform_file_dispatcher::win::write0;
     "sun/nio/ch/FileDispatcherImpl": static fn read0(fd: file_descriptor, address: long, len: int) -> int => sn::platform_file_dispatcher::win::read0;
+    "sun/nio/ch/FileDispatcherImpl": static fn readv0(fd: file_descriptor, address: long, len: int) -> long => sn::platform_file_dispatcher::win::readv0;
+    "sun/nio/ch/FileDispatcherImpl": static fn writev0(fd: file_descriptor, address: long, len: int, append: boolean) -> long => sn::platform_file_dispatcher::win::writev0;
     "sun/nio/ch/FileDispatcherImpl": static fn pread0(fd: file_descriptor, address: long, len: int, offset: long) -> int => sn::platform_file_dispatcher::win::pread0;
     "sun/nio/ch/FileDispatcherImpl": static fn size0(fd: file_descriptor) -> long => sn::platform_file_dispatcher::win::size0;
     "sun/nio/ch/FileDispatcherImpl": static fn truncate0(fd: file_descriptor, size: long) -> int => sn::platform_file_dispatcher::win::truncate0;

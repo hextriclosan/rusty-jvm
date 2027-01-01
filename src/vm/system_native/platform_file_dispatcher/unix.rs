@@ -4,7 +4,9 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::get_handle;
 use crate::vm::safepoint;
 use crate::vm::system_native::platform_file::PlatformFile;
+use nix::errno::Errno;
 use nix::fcntl::{fcntl, FcntlArg};
+use nix::libc;
 use nix::sys::stat::fstat;
 use nix::sys::uio::{pread, pwrite};
 use nix::unistd::{fsync, ftruncate, read, write};
@@ -63,6 +65,49 @@ pub(crate) fn read0(fd_ref: i32, address: i64, len: i32) -> Result<i32> {
     };
 
     Ok(result)
+}
+
+/// `sun.nio.ch.UnixFileDispatcherImpl.readv0(Ljava/io/FileDescriptor;JI)J`
+///
+/// [`read0`] into the `len` pieces of memory that the `iovec`s at `address` name.
+pub(crate) fn readv0(fd_ref: i32, address: i64, len: i32) -> Result<i64> {
+    let fd = get_handle(fd_ref)?;
+    let (count, errno) = safepoint::blocking(|| {
+        // SAFETY: the JDK gives `len` `iovec`s of its own, each with memory of its own.
+        let count = unsafe { libc::readv(fd, address as usize as *const libc::iovec, len) };
+        (count, Errno::last())
+    });
+    match (count, errno) {
+        (0, _) => Ok(i64::from(IOS_EOF)),
+        (-1, Errno::EAGAIN) => Ok(i64::from(IOS_UNAVAILABLE)),
+        (-1, Errno::EINTR) => Ok(i64::from(IOS_INTERRUPTED)),
+        (-1, errno) => {
+            set_pending_io_exception(&format!("Read failed: {errno}"))?;
+            Ok(0)
+        }
+        (count, _) => Ok(count as i64),
+    }
+}
+
+/// `sun.nio.ch.UnixFileDispatcherImpl.writev0(Ljava/io/FileDescriptor;JI)J`
+///
+/// [`write0`] of the `len` pieces of memory that the `iovec`s at `address` name.
+pub(crate) fn writev0(fd_ref: i32, address: i64, len: i32) -> Result<i64> {
+    let fd = get_handle(fd_ref)?;
+    let (count, errno) = safepoint::blocking(|| {
+        // SAFETY: the JDK gives `len` `iovec`s of its own, each with memory of its own.
+        let count = unsafe { libc::writev(fd, address as usize as *const libc::iovec, len) };
+        (count, Errno::last())
+    });
+    match (count, errno) {
+        (-1, Errno::EAGAIN) => Ok(i64::from(IOS_UNAVAILABLE)),
+        (-1, Errno::EINTR) => Ok(i64::from(IOS_INTERRUPTED)),
+        (-1, errno) => {
+            set_pending_io_exception(&format!("Write failed: {errno}"))?;
+            Ok(0)
+        }
+        (count, _) => Ok(count as i64),
+    }
 }
 
 /// `sun.nio.ch.UnixFileDispatcherImpl.pread0(Ljava/io/FileDescriptor;JIJ)I`

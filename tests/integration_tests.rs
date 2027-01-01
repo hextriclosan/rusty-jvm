@@ -4835,6 +4835,52 @@ fn should_move_and_link_files() {
 }
 
 // On Windows the JDK has other natives for these, which the VM does not have yet.
+#[test]
+fn should_read_and_write_many_buffers_of_a_file_at_once() {
+    // `FileChannel.read` and `write` with an array of buffers: direct ones and ones on the heap,
+    // empty ones, more of them than one call of the system takes, and the end of the file
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.nio.manybuffers.ManyBuffersExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn should_send_requests_by_the_http_client() {
+    // `java.net.http.HttpClient` and the HTTP server of the JDK in one program: bodies of text,
+    // lines and files, a redirection, 40 requests at once, a time limit and no server
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.net.httpclient.HttpClientExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
+fn should_compile_java_by_the_compiler_of_the_jdk() {
+    // `javac` through `javax.tools`: a program with sealed interfaces, records, patterns and
+    // lambdas, whose class files have the bytes that the reference JVM gives and which then
+    // runs, and one with errors
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.compiler.JavaCompilerExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
+fn should_give_each_class_of_the_jdk_the_loader_of_its_module() {
+    // The classes of a module of the JDK have one loader, the platform one for `java.sql`,
+    // whether the program asked a loader for them or the VM found them as the code named them
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.reflection.loadersofmodules.LoadersOfModulesExample",
+        ExecutionResult::Success,
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn should_connect_by_sockets() {

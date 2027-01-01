@@ -1,6 +1,8 @@
 # Unreleased
 
 ## What's Changed
+* `java.net.http.HttpClient` works on Linux and macOS, and so does `javac` by `javax.tools`: a class of a module of the JDK has the class loader of its module, also if the VM found it itself
+* A `FileChannel` reads into and writes from many buffers at once
 * A class in the unnamed package can be called `B`, `C`, `D`, `F`, `I`, `J`, `S`, `V` or `Z`, as an obfuscator calls it. The VM took such a name for a primitive type
 * `Files.move` and `Files.copy` from one path to another work on Windows
 * A ZIP file can be written as a file system. `Deflater` and `Inflater` are whole: they can be reset, take direct buffers, other levels and dictionaries, and give their checksums. They compress to the same bytes as those of the JDK, and a stream that is wrong throws a `DataFormatException`

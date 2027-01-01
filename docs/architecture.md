@@ -226,6 +226,11 @@ Whoever asks the VM for a class gives only its name. The loader comes from where
 A loader runs Java, which asks for other classes. What the VM said for its own question does not
 count there: the thread keeps with it how many runs of Java it was in.
 
+A class of a module of the JDK that the VM found itself has the loader of that module, which its
+`Module` names: none for `java.base`, the platform class loader for `java.sql`, and the system class
+loader for `jdk.compiler`. If such a loader is asked for the class, it is the same one. So all
+classes of a package have one loader, as access between them needs.
+
 A class is in the unnamed module of its loader, if it is in no module of the JDK. A class of arrays
 has the loader of its elements.
 
@@ -1321,9 +1326,6 @@ sequenceDiagram
 - **A `NullPointerException` of the VM does not always tell what was null.** For a parameter
   and for the result of a call it has `Cannot invoke "String.length()"`, where the reference
   JVM goes on with `because "<parameter3>" is null`.
-- **A class of a module of the platform class loader has the bootstrap loader,** `java.sql`
-  for one. Its stack trace element has no name of a loader, where the reference JVM has
-  `platform`. A printed line is the same.
 - **The commands of `com.sun.management`** (`DiagnosticCommandMBean`) are not there, and no bean
   tells the time of compilation. A program sees three options of the VM (`InitialHeapSize`,
   `MaxHeapSize`, `ThreadStackSize`), and can change none.
