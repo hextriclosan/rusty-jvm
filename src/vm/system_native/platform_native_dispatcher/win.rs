@@ -4,16 +4,18 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::i64_to_vec;
 use crate::vm::jni::set_pending_internal_error;
+use crate::vm::safepoint;
 use crate::vm::system_native::platform_native_dispatcher::windows_helpers::wchar_to_string_ref;
 use std::mem::zeroed;
 use std::ptr::null_mut;
-use winapi::shared::minwindef::{DWORD, FALSE, LPVOID, MAX_PATH, TRUE};
+use winapi::shared::minwindef::{DWORD, FALSE, LPBOOL, LPVOID, MAX_PATH, TRUE};
 use winapi::shared::winerror::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, ERROR_NO_TOKEN};
-use winapi::um::errhandlingapi::GetLastError;
+use winapi::um::errhandlingapi::{GetLastError, SetLastError};
 use winapi::um::fileapi::{
     CreateDirectoryW, DeleteFileW, FindClose, FindFirstFileW, GetDiskFreeSpaceExW,
-    GetDiskFreeSpaceW, GetDriveTypeW, GetFileAttributesExW, GetFullPathNameW, GetLogicalDrives,
-    GetVolumeInformationW, GetVolumePathNameW, RemoveDirectoryW, SetEndOfFile,
+    GetDiskFreeSpaceW, GetDriveTypeW, GetFileAttributesExW, GetFileInformationByHandle,
+    GetFullPathNameW, GetLogicalDrives, GetVolumeInformationW, GetVolumePathNameW,
+    RemoveDirectoryW, SetEndOfFile, LPBY_HANDLE_FILE_INFORMATION,
 };
 use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
 use winapi::um::minwinbase::{
@@ -25,7 +27,7 @@ use winapi::um::processthreadsapi::{
 use winapi::um::securitybaseapi::{
     AccessCheck, DuplicateTokenEx, GetFileSecurityW, MapGenericMask,
 };
-use winapi::um::winbase::{FormatMessageW, FORMAT_MESSAGE_FROM_SYSTEM};
+use winapi::um::winbase::{CopyFileExW, FormatMessageW, MoveFileExW, FORMAT_MESSAGE_FROM_SYSTEM};
 use winapi::um::winnt::{
     SecurityImpersonation, TokenImpersonation, GENERIC_MAPPING, HANDLE, LPCWSTR, PRIVILEGE_SET,
     PSECURITY_DESCRIPTOR, SECURITY_INFORMATION, ULARGE_INTEGER, WCHAR,
@@ -89,6 +91,58 @@ pub(crate) fn get_file_attributes_ex0(lp_file_name_addr: i64, output_addr: i64) 
 pub(crate) fn delete_file0(lp_file_name_addr: i64) -> Result<()> {
     let address = lp_file_name_addr as usize as LPCWSTR;
     let res = unsafe { DeleteFileW(address) };
+    if res == 0 {
+        set_pending_windows_exception()?;
+    }
+
+    Ok(())
+}
+
+/// `sun.nio.fs.WindowsNativeDispatcher.MoveFileEx0(JJI)V`
+pub(crate) fn move_file_ex0(from_addr: i64, to_addr: i64, flags: i32) -> Result<()> {
+    let (from, to) = (from_addr as usize as LPCWSTR, to_addr as usize as LPCWSTR);
+    // SAFETY: the JDK gives the addresses of two names that it holds until this returns.
+    let res = unsafe { MoveFileExW(from, to, flags as DWORD) };
+    if res == 0 {
+        set_pending_windows_exception()?;
+    }
+
+    Ok(())
+}
+
+/// `sun.nio.fs.WindowsNativeDispatcher.CopyFileEx0(JJIJ)V`
+///
+/// At `cancel_addr`, if it is not null, is an `int` that is no longer 0 when the copy is to end.
+pub(crate) fn copy_file_ex0(
+    from_addr: i64,
+    to_addr: i64,
+    flags: i32,
+    cancel_addr: i64,
+) -> Result<()> {
+    let (from, to) = (from_addr as usize as LPCWSTR, to_addr as usize as LPCWSTR);
+    let cancel = cancel_addr as usize as LPBOOL;
+    // What went wrong is asked for right after it, before anything else the thread does
+    // changes it.
+    // SAFETY: the JDK gives the addresses of two names and of the `int` that it holds until
+    // this returns.
+    let (res, error_code) = safepoint::blocking(|| unsafe {
+        let res = CopyFileExW(from, to, None, null_mut(), cancel, flags as DWORD);
+        (res, if res == 0 { GetLastError() } else { 0 })
+    });
+    if res == 0 {
+        // SAFETY: the call takes a number only.
+        unsafe { SetLastError(error_code) };
+        set_pending_windows_exception()?;
+    }
+
+    Ok(())
+}
+
+/// `sun.nio.fs.WindowsNativeDispatcher.GetFileInformationByHandle0(JJ)V`
+pub(crate) fn get_file_information_by_handle0(handle: i64, output_addr: i64) -> Result<()> {
+    let output = output_addr as usize as LPBY_HANDLE_FILE_INFORMATION;
+    // SAFETY: the JDK gives a handle that it holds open, and room for what the call writes.
+    let res = unsafe { GetFileInformationByHandle(handle as usize as HANDLE, output) };
     if res == 0 {
         set_pending_windows_exception()?;
     }

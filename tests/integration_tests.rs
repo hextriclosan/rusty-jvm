@@ -4764,6 +4764,17 @@ fn should_read_and_change_the_attributes_of_files() {
 }
 
 // On Windows the JDK has other natives for these, which the VM does not have yet.
+#[test]
+fn should_move_and_copy_files_on_each_system() {
+    // `Files.move` and `Files.copy` of files and directories: to a new name, over a file that is
+    // there, and why they fail. Also on Windows, which has natives of its own for them
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.nio.movesandcopies.MovesAndCopiesExample",
+        ExecutionResult::Success,
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn should_copy_files() {
