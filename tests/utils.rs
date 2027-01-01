@@ -483,13 +483,17 @@ pub fn assert_file_with_args(
 }
 
 /// How long a test gives a VM that a bug would leave running for good before it kills it and
-/// fails: five minutes, which is many times what such a test takes. An hour where the VM runs
-/// under an emulator, as the big-endian one does in CI, and takes minutes to as much as start.
+/// fails: five minutes, which is many times what such a test takes. Half an hour in a build that is
+/// not optimized, as the one that measures the coverage: with every method compiled before it runs,
+/// the longest take five minutes there. An hour where the VM runs under an emulator, as the
+/// big-endian one does in CI, and takes minutes to as much as start.
 pub fn patience() -> Duration {
     Duration::from_secs(if cfg!(target_arch = "s390x") {
         3600
-    } else {
+    } else if cfg!(optimized) {
         300
+    } else {
+        1800
     })
 }
 

@@ -810,6 +810,7 @@ builtin_natives! {
     "sun/nio/ch/IOUtil": static fn fdVal(fd: file_descriptor) -> int => sn::io_util::unix::fd_val;
     "sun/nio/ch/IOUtil": static fn setfdVal(fd: file_descriptor, value: int) -> void => sn::io_util::unix::setfd_val;
     "sun/nio/ch/IOUtil": static fn configureBlocking(fd: file_descriptor, blocking: boolean) -> void => sn::io_util::unix::configure_blocking;
+    "sun/nio/ch/IOUtil": static fn configureBlocking(fd: int, blocking: boolean) -> void => sn::io_util::unix::configure_blocking_by_number;
     "sun/nio/ch/IOUtil": static fn makePipe(blocking: boolean) -> long => sn::io_util::unix::make_pipe;
     "sun/nio/ch/IOUtil": static fn write1(fd: int, b: byte) -> int => sn::io_util::unix::write1;
     "sun/nio/ch/IOUtil": static fn drain(fd: int) -> boolean => sn::io_util::unix::drain;
@@ -1017,7 +1018,9 @@ const RELEASE_SPECIFIC_NATIVES: &[(&str, &str)] = &[
     ("jdk/internal/reflect/ConstantPool", "getFloatAt0"),
     ("jdk/internal/reflect/ConstantPool", "getDoubleAt0"),
     ("jdk/internal/reflect/Reflection", "getClassAccessFlags"),
+    ("sun/management/VMManagementImpl", "endAOTRecording"),
     ("sun/management/VMManagementImpl", "getTotalGcCpuTime"),
+    ("sun/nio/ch/IOUtil", "configureBlocking"),
     ("sun/nio/fs/MacOSXNativeDispatcher", "normalizepath"),
     (
         "sun/nio/fs/UnixNativeDispatcher",
