@@ -81,13 +81,7 @@ pub(super) fn call_by(
     op: u8,
     operands: &[u8],
 ) -> Option<(Call, &'static MethodRef)> {
-    let call = match op {
-        INVOKESTATIC => Call::Static,
-        INVOKESPECIAL => Call::Special,
-        INVOKEVIRTUAL => Call::Virtual,
-        INVOKEINTERFACE => Call::Interface,
-        _ => return None,
-    };
+    let call = call_of(op)?;
     let index = u16::from_be_bytes([operands[0], operands[1]]);
     let called = refs.and_then(|refs| match call {
         Call::Static => method_of_a_call(refs, index, false),
@@ -99,4 +93,26 @@ pub(super) fn call_by(
         }
     });
     Some((call, called?))
+}
+
+/// Which call the instruction `op` is, if it is one of the four.
+fn call_of(op: u8) -> Option<Call> {
+    Some(match op {
+        INVOKESTATIC => Call::Static,
+        INVOKESPECIAL => Call::Special,
+        INVOKEVIRTUAL => Call::Virtual,
+        INVOKEINTERFACE => Call::Interface,
+        _ => return None,
+    })
+}
+
+/// [`call_by`] for a method inside, also where the handler has to make the call.
+pub(super) fn call_read_by(
+    refs: Option<&'static Refs>,
+    op: u8,
+    operands: &[u8],
+) -> Option<(Call, &'static MethodRef)> {
+    let call = call_of(op)?;
+    let index = u16::from_be_bytes([operands[0], operands[1]]);
+    Some((call, refs?.methods().kept(index)?))
 }

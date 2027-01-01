@@ -122,6 +122,8 @@ impl Safepoint {
 
     /// Where the limit of the calls by compiled code is, in bytes from the flag that
     /// [`Self::requested_flag`] gives.
+    pub(crate) const USUAL_LIMIT_AT: usize =
+        std::mem::offset_of!(Safepoint, usual_limit) - std::mem::offset_of!(Safepoint, requested);
     pub(crate) const LIMIT_OF_CALLS_AT: usize = std::mem::offset_of!(Safepoint, limit_of_calls)
         - std::mem::offset_of!(Safepoint, requested);
 

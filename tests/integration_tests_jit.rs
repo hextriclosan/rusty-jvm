@@ -997,9 +997,22 @@ fn should_read_and_write_the_fields_of_an_instance_in_place() {
     // to tell of that.
     let compiled = compiled_of_the_class(&after_it_ran, CLASS);
     assert_in_machine_code_or_by_the_handler(&compiled);
-    assert_made(&compiled, &made);
     if !every_method_is_compiled_before_it_runs() {
+        // but `ofTheNext`, which is inside the method that calls it
+        let names = names_of(&compiled);
+        let has_code = |method: &str| names.contains(&method);
+        assert!(!has_code(&methods[5].0));
+        let made: Vec<_> = made
+            .iter()
+            .filter(|(name, ..)| has_code(name))
+            .copied()
+            .collect();
+        assert_eq!(made.len(), methods.len() - 1);
+        assert_made(&compiled, &made);
         for (method, others_in_machine_code, _, fields) in &methods {
+            if !has_code(method) {
+                continue;
+            }
             let least = others_in_machine_code + fields;
             assert!(in_machine_code(&compiled, method) >= least, "{method}");
         }
@@ -1947,6 +1960,62 @@ fn should_have_methods_with_branches_inside_the_code_that_calls_them() {
         assert!(!names.contains(&inside), "{inside}");
     }
     assert_eq!(by_a_function_of(&compiled, "numbers(I)J"), 0);
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_make_the_frames_of_the_methods_inside_only_where_one_is_needed() {
+    // A method inside its caller has no frame. It gets one where it needs it after it has written
+    // something: a check fails, or the method makes an object that the heap has to be collected for, an
+    // array, a store of a reference to an array, or a call of a method that is not inside. The
+    // fixture does each in hot loops: objects that only the registers of a method refer to while the
+    // next is made, calls with values of each type below them, calls on objects of a class that
+    // came late, an exception that the method catches itself. Then each of nine methods fails after
+    // it wrote, and the trace has its frame, with its line, and a counter tells that it wrote
+    // once. A method asks for the stack, and two call each other until it overflows. The
+    // three ways write what the reference JVM writes, with a small heap too.
+    const CLASS: &str = "samples.jit.FramesMadeInsideExample";
+    let expected = [
+        "-7269429722520888084 4557479015434843756 -4075060618651063776 1004 3205417498138632549",
+        "-7269429722520888084 4557479015434843756 -4075060618651063776 1004 3205417498138632549",
+        "-7269429722520888084 4557479015434843756 -4075060618651063776 1004 3205417498138632549",
+        "1995208592747034224",
+        "-4270197127660635368",
+        "ArithmeticException | divides:204 | dividesToo:209 | one:243 | thrown:236 | main:71 | written 300",
+        "NullPointerException | numberOf:214 | numberOfNext:219 | one:244 | thrown:236 | main:71 | written 600",
+        "ClassCastException | cast:224 | one:245 | thrown:236 | main:71 | written 300",
+        "NegativeArraySizeException | array:229 | one:246 | thrown:236 | main:71 | written 300",
+        "ArrayStoreException | put:161 | one:247 | thrown:236 | main:71 | written 300",
+        "ArrayIndexOutOfBoundsException | put:160 | one:248 | thrown:236 | main:71 | written 300",
+        "NullPointerException | twoSteps:147 | one:249 | thrown:236 | main:71 | written 899",
+        "IllegalStateException | checked:178 | checkedInside:264 | one:250 | thrown:236 | main:71 | written 300",
+        "IllegalArgumentException | writesAndThrows:270 | one:251 | thrown:236 | main:71 | written 300",
+        "200names:278 namesInside:284 namesInsideTwo:289 stack:295 main:73",
+        "deep: true",
+        "written: 445017",
+    ];
+    for options in [&[][..], &["-Xmx8m"]] {
+        let (before_it_ran, after_it_ran) = run_three_ways_with(options, CLASS, &expected);
+        for logged in [&before_it_ran, &after_it_ran] {
+            assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+        }
+        if every_method_is_compiled_before_it_runs() {
+            continue;
+        }
+        // these are inside what calls them, though each writes and then calls, or can fail
+        let compiled = compiled_of_the_class(&after_it_ran, CLASS);
+        let names = names_of(&compiled);
+        for inside in [
+            "writesAndSums(II)I",
+            "writesAndSumsWide(JILjava/lang/Object;D)J",
+            "put([Ljava/lang/Object;ILjava/lang/Object;)Ljava/lang/Object;",
+            "checkedOrLess(I)I",
+            "dividesToo(II)I",
+            "namesInsideTwo(I)Ljava/lang/String;",
+        ] {
+            assert!(!names.contains(&inside), "{inside}");
+        }
+    }
 }
 
 #[test]

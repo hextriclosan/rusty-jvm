@@ -22,7 +22,6 @@
 
 use super::{Code, Held};
 use crate::vm::commons::tables::HashMap;
-use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::{types, InstBuilder, Value};
 
 /// What the code knows where it is written.
@@ -109,16 +108,6 @@ impl Code<'_, '_> {
         let reference = self.value_of(0);
         self.known.note_an_instance(reference, words);
         self.object_at(reference, &mut None, 0, 0);
-    }
-
-    /// Notes that the instruction that is written left a reference to a new instance with `words`
-    /// words in the slot `slot` of the frame.
-    pub(super) fn note_a_new_instance(&mut self, slot: usize, words: usize) {
-        self.known.forget_the_slot(slot);
-        let value = self.value_of(slot);
-        let tag = Slot::TAG_OF_A_REFERENCE;
-        self.known.note_a_copy(slot, Held::Tagged { tag, value });
-        self.known.note_an_instance(value, words);
     }
 
     /// What describes the object at `object`: 64 bits, the first of the object. It never changes.

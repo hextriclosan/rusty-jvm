@@ -69,9 +69,9 @@ use super::log::Made;
 use super::policy;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
-    layout_of_new, leaves_at, new_instance, overfull_flag, poll, return_, step, step_that_waits,
-    waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT,
-    ON,
+    instance_if_there_is_room, layout_of_new, leaves_at, leaves_inside_at, new_instance,
+    overfull_flag, poll, return_, step, step_that_waits, waits_for_a_constant, way_to_an_object,
+    Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT, ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -89,7 +89,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch};
 use inside::{Inside, Meeting};
 use std::ffi::c_void;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{DefaultHasher, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -175,13 +175,7 @@ pub(in crate::vm::jit) fn called_in(
             }
         }
         if matches!(call, Call::Virtual | Call::Interface) {
-            // in any order: which method the most classes have can change with each class
-            let told = frames::told_to_call(called).map(|told| {
-                let mut hasher = DefaultHasher::new();
-                told.hash(&mut hasher);
-                hasher.finish()
-            });
-            told.fold(0, |all, one| all ^ one).hash(&mut hasher);
+            frames::hash_told_to_call(called, &mut hasher);
         }
     }
     hasher.finish()
@@ -230,8 +224,9 @@ struct Code<'a, 'b> {
     context: Value,
     /// Where the code returns: it leaves.
     leave: Block,
-    /// `runtime::leaves_at`, as the code calls it: its signature and where it is.
-    leaves_at: (SigRef, usize),
+    /// `runtime::leaves_at` and `runtime::leaves_inside_at`, as the code calls them: their signature
+    /// and where each is.
+    leaves_at: (SigRef, [usize; 2]),
     /// `runtime::poll`, as the code calls it.
     poll: (SigRef, usize),
     /// Where the flag is that asks the thread to stop: a byte.
@@ -257,8 +252,9 @@ struct Code<'a, 'b> {
     /// What the interpreter has found of the constants of the method's class, if anything is
     /// kept of it: the code is made by what is found when the method is compiled.
     refs: Option<&'static Refs>,
-    /// `runtime::new_instance`, as the code calls it.
+    /// `runtime::new_instance` and `runtime::instance_if_there_is_room`, as the code calls them.
     of_new: (SigRef, usize),
+    of_new_with_no_frame: (SigRef, usize),
     /// `runtime::cast`, as the code calls it.
     of_casts: (SigRef, usize),
     /// The functions of the VM for a call, as the code calls them: one for each [`Call`].
@@ -298,6 +294,11 @@ struct Code<'a, 'b> {
     of_the_method: OfTheMethod,
     /// The code of a method, as the code calls it: `runtime::Entry`.
     of_the_code: SigRef,
+    /// `runtime::step`, as the code of a method inside calls it in a frame of the method.
+    of_steps: (SigRef, usize),
+    /// Not zero if the stacks have no room for the frames of methods inside
+    /// (`frames::has_no_room_for_frames`).
+    no_room_for_frames: Value,
 }
 
 /// The blocks of the method whose instructions are written.
@@ -599,8 +600,17 @@ impl Code<'_, '_> {
             !self.has_put,
             "the instruction at {pc} leaves after it put a value on the operand stack"
         );
-        self.write_what_is_held(depth);
-        let (signature, address) = self.leaves_at;
+        let is_inside = self.inside.is_some();
+        match self.is_without_a_frame() {
+            true => {
+                self.make_the_frames(depth);
+            }
+            // with frames made, every slot is in them
+            false if is_inside => {}
+            false => self.write_what_is_held(depth),
+        }
+        let (signature, addresses) = self.leaves_at;
+        let address = addresses[usize::from(is_inside)];
         let leaves_at = self.builder.ins().iconst(types::I64, address as i64);
         let at = self.builder.ins().iconst(types::I64, pc as i64);
         let deep = self.builder.ins().iconst(types::I64, depth as i64);
@@ -613,8 +623,8 @@ impl Code<'_, '_> {
     /// [`Self::leave_if`] for an instruction with more checks than one: all of them leave
     /// by one piece of code, `leaving`, which is written with the first.
     ///
-    /// A check of a method that the code has inside does not leave: the code gives up, and
-    /// makes the call of the method (`inside.rs`).
+    /// A check of a method that the code has inside does not leave before something is written: the
+    /// code gives up, and makes the call of the method (`inside.rs`).
     fn leave_by(&mut self, leaving: &mut Option<Block>, fails: Value, pc: usize, depth: usize) {
         let holds = self.builder.create_block();
         match leaving.or_else(|| self.gives_up()) {
@@ -1211,12 +1221,40 @@ impl Code<'_, '_> {
         // what the method returned is on the operand stack
         self.forget_the_stack();
         let gone = self.builder.inst_results(call)[0];
+        self.goes_on_if_it_is_on(gone);
+    }
+
+    /// Has the handler do the instruction of a method inside at `pc`, which has its frame, with an
+    /// operand stack of `depth` slots. The code goes on with what is written next if the frame is at
+    /// `next` then.
+    fn step_in_a_frame(&mut self, pc: usize, depth: usize, next: usize) {
+        let (signature, address) = self.of_steps;
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let [at, deep, next] =
+            [pc, depth, next].map(|number| self.builder.ins().iconst(types::I64, number as i64));
+        let arguments = [self.context, at, deep, next];
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &arguments);
+        self.calls_a_function = true;
+        self.forget_the_stack();
+        let gone = self.builder.inst_results(call)[0];
+        self.goes_on_if_it_is_on(gone);
+    }
+
+    /// Goes on with what is written next if `gone`, what a function of the VM returned, is [`ON`].
+    /// The code goes to the block with the number `gone` otherwise, or leaves if that is none. A
+    /// method inside has no such numbers here: its frame is there, and the code leaves.
+    fn goes_on_if_it_is_on(&mut self, gone: Value) {
         let is_on = self.builder.ins().icmp_imm_s(IntCC::Equal, gone, ON);
         let on = self.builder.create_block();
-        let elsewhere = [BlockArg::Value(gone)];
-        self.builder
-            .ins()
-            .brif(is_on, on, &[], self.dispatch, &elsewhere);
+        let (elsewhere, with) = match self.inside {
+            Some(_) => (self.leave, None),
+            None => (self.dispatch, Some(BlockArg::Value(gone))),
+        };
+        let with = with.as_slice();
+        self.builder.ins().brif(is_on, on, &[], elsewhere, with);
         self.builder.switch_to_block(on);
     }
 
@@ -1392,6 +1430,8 @@ pub(in crate::vm::jit) fn translate_to_call(
         let field_signature = builder.import_signature(field_signature);
         // `new`: what `step` gets, with the layout of the class where `step` has the next pc
         let of_new = (step_signature, new_instance as *const () as usize);
+        let with_no_frame = instance_if_there_is_room as *const () as usize;
+        let of_new_with_no_frame = (field_signature, with_no_frame);
         // a cast: the place of the reference, the class, and which of the two it is
         let of_casts = (field_signature, cast as *const () as usize);
         // a call: what `step` gets, with the constant of the method where `step` has the
@@ -1413,6 +1453,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             .map(|block| block.depth.map(|_| builder.create_block()))
             .collect();
 
+        let given = [context, first_slot, stop_flag];
+        let no_room_for_frames = frames::has_no_room_for_frames(builder, given);
         builder.ins().jump(dispatch, &[BlockArg::Value(way_in)]);
 
         // Any number that is not that of a block leaves: `LEFT`, which `step` gives when the
@@ -1424,7 +1466,13 @@ pub(in crate::vm::jit) fn translate_to_call(
             slots,
             context,
             leave,
-            leaves_at: (leaves_at_signature, leaves_at as *const () as usize),
+            leaves_at: (
+                leaves_at_signature,
+                [
+                    leaves_at as *const () as usize,
+                    leaves_inside_at as *const () as usize,
+                ],
+            ),
             poll: (poll_signature, poll as *const () as usize),
             stop_flag,
             stress: calls_at_every_poll(),
@@ -1436,6 +1484,7 @@ pub(in crate::vm::jit) fn translate_to_call(
             calls_a_function: false,
             refs,
             of_new,
+            of_new_with_no_frame,
             of_casts,
             of_calls,
             dispatch,
@@ -1449,6 +1498,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             has_failed: false,
             of_the_method,
             of_the_code: step_signature,
+            of_steps: (step_signature, step),
+            no_room_for_frames,
         };
         if let Some(words) = of_the_method.words_of_this {
             if reads_fields_of_this(code) {

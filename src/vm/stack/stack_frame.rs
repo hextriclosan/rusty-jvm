@@ -322,8 +322,11 @@ pub(crate) struct StackFrame {
     /// It is so for a frame that was not made for a call by the frame below, as the first one of
     /// a run, for one with slots of its own, and for one that got a monitor.
     left_to_the_vm: bool,
+    /// How many frames below the one is whose compiled code made this one, for a method that the code
+    /// has inside. Zero for any other frame.
+    inside: u8,
     /// Nothing: a frame has no byte that is not written, as its start is copied by words.
-    _nothing: [u8; 6],
+    _nothing: [u8; 5],
     /// Where the slots of the frame are: its locals, and after them its operand stack, as far as
     /// it may grow. They are in the [`SlotStack`](crate::vm::stack::slot_stack::SlotStack) of
     /// the thread, or in `own_slots`, and do not move while the frame lives.
@@ -449,6 +452,7 @@ pub(crate) struct PlacesOfFrames {
     pub(crate) bci_at: i32,
     pub(crate) top_at: i32,
     pub(crate) left_to_the_vm_at: i32,
+    pub(crate) inside_at: i32,
     pub(crate) slots_at: i32,
     pub(crate) own_slots_at: i32,
     pub(crate) bytes_of_a_frame: i32,
@@ -467,6 +471,7 @@ impl StackFrames {
             bci_at: offset_of!(StackFrame, bci) as i32,
             top_at: offset_of!(StackFrame, top) as i32,
             left_to_the_vm_at: offset_of!(StackFrame, left_to_the_vm) as i32,
+            inside_at: offset_of!(StackFrame, inside) as i32,
             slots_at: offset_of!(StackFrame, slots) as i32,
             own_slots_at: offset_of!(StackFrame, own_slots) as i32,
             bytes_of_a_frame: size_of::<StackFrame>() as i32,
@@ -805,7 +810,8 @@ impl StackFrame {
             top: locals as u32,
             at_a_way_in: true,
             left_to_the_vm: true,
-            _nothing: [0; 6],
+            inside: 0,
+            _nothing: [0; 5],
         }
     }
 
@@ -939,6 +945,17 @@ impl StackFrame {
         self.top += slots;
         self.reset_ex_pc();
         self.at_a_way_in = true;
+    }
+
+    /// How many frames below this one that of the compiled code is which made it
+    /// (`jit::translate::inside`).
+    pub(crate) fn is_inside(&self) -> usize {
+        usize::from(self.inside)
+    }
+
+    /// The frame is run by itself from here on: by the interpreter, or by the code of its method.
+    pub(crate) fn is_inside_no_more(&mut self) {
+        self.inside = 0;
     }
 
     /// Whether the frame is at a way in, with the note of it taken away: it is at one once
@@ -1963,6 +1980,13 @@ mod frames_of_calls_tests {
         // SAFETY: as above.
         let left_to_the_vm = unsafe { at.add(PLACES.left_to_the_vm_at as usize).read() };
         assert_eq!(left_to_the_vm, 1);
+        assert_eq!(frame.is_inside(), 0);
+        let at = std::ptr::from_mut(frame).cast::<u8>();
+        // SAFETY: as above, and nothing else reads the frame meanwhile.
+        unsafe { at.add(PLACES.inside_at as usize).write(2) };
+        assert_eq!(frame.is_inside(), 2);
+        frame.is_inside_no_more();
+        assert_eq!(frame.is_inside(), 0);
 
         let at = std::ptr::from_ref(&frames).cast::<u8>();
         // SAFETY: each place is that of a field of this type in the segment.

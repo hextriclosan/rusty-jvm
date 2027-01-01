@@ -60,6 +60,8 @@ pub(super) struct WayToTheFrames {
     pub(super) frames_at: i32,
     /// From the flag that asks the thread to stop: how far up its stacks a call may go.
     pub(super) limit_of_calls_at: i32,
+    /// The same limit as it is while nothing is asked of the thread.
+    pub(super) usual_limit_at: i32,
     /// In a method: where what tells of its code is, null until there is any, and the start of a
     /// frame of it.
     pub(super) compiled_at: i32,
@@ -80,6 +82,7 @@ impl std::ops::Deref for WayToTheFrames {
 pub(super) const WAY_TO_THE_FRAMES: WayToTheFrames = WayToTheFrames {
     frames_at: std::mem::offset_of!(Context<'_, '_>, frames) as i32,
     limit_of_calls_at: Safepoint::LIMIT_OF_CALLS_AT as i32,
+    usual_limit_at: Safepoint::USUAL_LIMIT_AT as i32,
     compiled_at: FrameMethod::COMPILED_AT as i32,
     frame_at_its_start_at: FrameMethod::FRAME_AT_ITS_START_AT as i32,
     entry_at: std::mem::offset_of!(Compiled, entry) as i32,
@@ -336,8 +339,15 @@ impl Context<'_, '_> {
     ///
     /// [`counts_a_wait`]: Context::counts_a_wait
     fn counts_a_call(&mut self) -> Option<bool> {
-        let caller = self.frames.last().map(StackFrame::method);
+        let caller = self.method_of_the_code();
         caller.map_or(Some(false), |caller| self.counts_a_wait(caller))
+    }
+
+    /// The method whose code runs: that of the newest frame, or of one below it if the frame is that
+    /// of a method which the code has inside.
+    fn method_of_the_code(&self) -> Option<&'static FrameMethod> {
+        let inside = self.frames.last()?.is_inside();
+        self.frames.iter().nth_back(inside).map(StackFrame::method)
     }
 
     /// The method that a call of compiled code on an object calls by the constant `called`,
@@ -1091,6 +1101,23 @@ pub(super) extern "C" fn leaves_at(context: *mut c_void, pc: u64, depth: u64) {
     }
 }
 
+/// [`leaves_at`] for the code of a method inside, whose frame the code has made.
+///
+/// It is counted for the method of the code as a wait is: a method inside does not get here in code
+/// that is made when more is known, if it got to what had never run before.
+pub(super) extern "C" fn leaves_inside_at(context: *mut c_void, pc: u64, depth: u64) {
+    leaves_at(context, pc, depth);
+    // SAFETY: as in `step`.
+    let context = unsafe { &mut *context.cast::<Context<'_, '_>>() };
+    if let Some(method) = context.method_of_the_code() {
+        // the code leaves, whatever the count says, and a panic is kept
+        let _ = context.counts_a_wait(method);
+    }
+    if let Some(frame) = context.frames.last_mut() {
+        frame.is_inside_no_more();
+    }
+}
+
 /// The remainder of `a` by `b` as `frem` has it, for compiled code: what is left of `a` when
 /// `b` is taken off it a whole number of times, with the sign of `a`. The machine has no
 /// instruction for it, and the handler of the interpreter does it by this same operation.
@@ -1275,6 +1302,35 @@ pub(super) unsafe extern "C" fn new_instance(
             context.panicked = Some(panic);
             LEFT
         }
+    }
+}
+
+/// [`new_instance`] that looks at no frame: for the code of a method inside, which has none, and for
+/// any other code, which has its operand stack in registers. Returns the reference to the instance,
+/// or zero if the heap has no room for it with no collection.
+///
+/// # Safety
+///
+/// As for [`new_instance`].
+pub(super) unsafe extern "C" fn instance_if_there_is_room(
+    context: *mut c_void,
+    layout: *const Layout,
+    _: u64,
+) -> u64 {
+    // SAFETY: as in `new_instance`.
+    let (context, layout) = unsafe { (&mut *context.cast::<Context<'_, '_>>(), &*layout) };
+    let made = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let has_room = HEAP.has_room_for(layout.size());
+        has_room.then(|| HEAP.create_instance(JavaInstance::new(layout)))
+    }));
+    match made {
+        Ok(Some(reference)) => {
+            // no collection comes before the code has put the reference in a frame
+            context.run.forget_what_is_in_flight();
+            u64::from(reference as u32)
+        }
+        // what panicked panics again where it can be told
+        _ => 0,
     }
 }
 
