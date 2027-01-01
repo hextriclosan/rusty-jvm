@@ -2733,3 +2733,25 @@ fn should_go_as_deep_as_the_stack_allows_by_calls_of_compiled_code() {
         ],
     );
 }
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_tell_a_program_of_the_compiler_and_of_its_machine_code() {
+    // `CompilationMXBean` names the compiler and tells how long it worked, and the pool `CodeCache`
+    // how much machine code there is. With `-Xint` there is no such bean, and the pool stays. What
+    // the fixture writes is what the reference JVM writes with the same option.
+    const CLASS: &str = "samples.javacore.management.CompilationBeansExample";
+    for (option, of_the_reference) in [("-Xjit", "-Xmixed"), ("-Xint", "-Xint")] {
+        let reference = utils::run_reference_jvm(&[of_the_reference], CLASS);
+        utils::assert_with_all_args(
+            &[option],
+            CLASS,
+            &[],
+            &reference.stdout,
+            &reference.stderr,
+            utils::ExecutionResult::Success,
+            0,
+            HashMap::new(),
+        );
+    }
+}

@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* A program and JConsole can ask for the just-in-time compiler: how long it worked, by `CompilationMXBean`, and how much memory its machine code takes, by the memory pool `CodeCache`
 * `java.net.http.HttpClient` works on Linux and macOS, and so does `javac` by `javax.tools`: a class of a module of the JDK has the class loader of its module, also if the VM found it itself
 * A `FileChannel` reads into and writes from many buffers at once
 * A class in the unnamed package can be called `B`, `C`, `D`, `F`, `I`, `J`, `S`, `V` or `Z`, as an obfuscator calls it. The VM took such a name for a primitive type

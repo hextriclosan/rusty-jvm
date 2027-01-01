@@ -919,6 +919,7 @@ builtin_natives! {
     "sun/management/VMManagementImpl": instance fn getVerboseClass() -> boolean => sn::management::runtime::get_verbose_class;
     "sun/management/VMManagementImpl": instance fn getVerboseGC() -> boolean => sn::management::runtime::get_verbose_gc;
     "sun/management/VMManagementImpl": instance fn getTotalGcCpuTime() -> long => sn::management::runtime::get_total_gc_cpu_time;
+    "sun/management/VMManagementImpl": instance fn getTotalCompileTime() -> long => sn::management::runtime::get_total_compile_time;
     "sun/management/VMManagementImpl": instance fn getProcessId() -> int => sn::management::runtime::get_process_id;
     "sun/management/VMManagementImpl": instance fn getVmArguments0() -> string_array => sn::management::runtime::get_vm_arguments0;
     "sun/management/VMManagementImpl": instance fn getStartupTime() -> long => sn::management::runtime::get_startup_time;

@@ -2,8 +2,10 @@
 //! `MemoryPoolImpl`, `MemoryManagerImpl` and `GarbageCollectorImpl`, and
 //! `com.sun.management.internal.GcInfoBuilder`.
 //!
-//! The heap is one pool, and one collector manages it. The two beans refer to each other by the
-//! natives here, so there is one of each for as long as the VM runs, and they are roots.
+//! The heap is one pool, and one collector manages it. The machine code of the just-in-time
+//! compiler is the other pool, with a manager of its own. A pool and its manager refer to each
+//! other by the natives here, so there is one of each for as long as the VM runs, and they are
+//! roots.
 
 use super::runtime::millis_since_start;
 use crate::vm::error::{Error, Result};
@@ -12,21 +14,28 @@ use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::heap::heap_size::{initial_heap_size, max_heap_size};
+use crate::vm::jit;
 use std::sync::OnceLock;
 
-/// The name of the pool, and that of the collector.
+/// The name of the pool of the heap, and that of the collector.
 const POOL: &str = "Heap";
 const COLLECTOR: &str = "Mark Sweep";
+
+/// The names that HotSpot has for the pool of the machine code and for its manager.
+const CODE_POOL: &str = "CodeCache";
+const CODE_MANAGER: &str = "CodeCacheManager";
 
 const MEMORY_USAGE: &str = "java/lang/management/MemoryUsage";
 const POOLS: &str = "[Ljava/lang/management/MemoryPoolMXBean;";
 const MANAGERS: &str = "[Ljava/lang/management/MemoryManagerMXBean;";
 
-/// The two beans, by their references.
+/// The beans, by their references.
 #[derive(Debug, Clone, Copy)]
 struct Beans {
     pool: i32,
     collector: i32,
+    code_pool: i32,
+    code_manager: i32,
 }
 
 static BEANS: OnceLock<Beans> = OnceLock::new();
@@ -34,7 +43,14 @@ static BEANS: OnceLock<Beans> = OnceLock::new();
 /// The references of the beans, if somebody asked for them: roots of the collector.
 pub(crate) fn roots() -> Vec<i32> {
     let beans = BEANS.get();
-    beans.map_or_else(Vec::new, |beans| vec![beans.pool, beans.collector])
+    beans.map_or_else(Vec::new, |beans| {
+        vec![
+            beans.pool,
+            beans.collector,
+            beans.code_pool,
+            beans.code_manager,
+        ]
+    })
 }
 
 /// The beans, made when somebody first asks for them. Java makes them, so nothing is locked
@@ -43,17 +59,12 @@ fn beans() -> Result<Beans> {
     if let Some(beans) = BEANS.get() {
         return Ok(*beans);
     }
-    // a pool of the heap (1), whose two thresholds are not supported
-    const NOT_SUPPORTED: i64 = -1;
-    let pool = Executor::invoke_static_method(
+    let pool = make_a_pool(POOL, true)?;
+    let code_pool = make_a_pool(CODE_POOL, false)?;
+    let code_manager = Executor::invoke_static_method(
         "sun/management/ManagementFactoryHelper",
-        "createMemoryPool:(Ljava/lang/String;ZJJ)Ljava/lang/management/MemoryPoolMXBean;",
-        &[
-            StringPoolHelper::get_string(POOL)?.into(),
-            1.into(),
-            NOT_SUPPORTED.into(),
-            NOT_SUPPORTED.into(),
-        ],
+        "createMemoryManager:(Ljava/lang/String;)Ljava/lang/management/MemoryManagerMXBean;",
+        &[StringPoolHelper::get_string(CODE_MANAGER)?.into()],
     )?;
     // the class of `jdk.management`, whose beans have what `com.sun.management` tells too
     let collector = Executor::invoke_static_method(
@@ -62,10 +73,34 @@ fn beans() -> Result<Beans> {
         &[StringPoolHelper::get_string(COLLECTOR)?.into(), 0.into()],
     )?;
     let made = Beans {
-        pool: only(&pool)?,
+        pool,
         collector: only(&collector)?,
+        code_pool,
+        code_manager: only(&code_manager)?,
     };
     Ok(*BEANS.get_or_init(|| made))
+}
+
+/// Makes the bean of the pool `name`, of the heap or of what is outside it. Its two thresholds are
+/// not supported.
+fn make_a_pool(name: &str, of_the_heap: bool) -> Result<i32> {
+    const NOT_SUPPORTED: i64 = -1;
+    let pool = Executor::invoke_static_method(
+        "sun/management/ManagementFactoryHelper",
+        "createMemoryPool:(Ljava/lang/String;ZJJ)Ljava/lang/management/MemoryPoolMXBean;",
+        &[
+            StringPoolHelper::get_string(name)?.into(),
+            i32::from(of_the_heap).into(),
+            NOT_SUPPORTED.into(),
+            NOT_SUPPORTED.into(),
+        ],
+    )?;
+    only(&pool)
+}
+
+/// Whether `pool` is the bean of the pool of the machine code.
+fn is_of_the_code(pool: i32) -> bool {
+    BEANS.get().is_some_and(|beans| beans.code_pool == pool)
 }
 
 /// The reference that a method returned.
@@ -74,9 +109,9 @@ fn only(returned: &[i32]) -> Result<i32> {
     reference.ok_or_else(|| Error::new_native("a method that makes a bean returned nothing"))
 }
 
-/// An array of the type `of` with the one element `reference`.
-fn array_of_one(of: &str, reference: i32) -> Result<i32> {
-    Ok(HEAP.create_array_with_values(of, &[reference]))
+/// An array of the type `of` with the elements `references`.
+fn array_of(of: &str, references: &[i32]) -> Result<i32> {
+    Ok(HEAP.create_array_with_values(of, references))
 }
 
 /// What a `MemoryUsage` tells, in bytes.
@@ -114,6 +149,17 @@ impl Usage {
         Self::with(HEAP.used(), HEAP.capacity())
     }
 
+    /// Of the machine code of the compiler, which starts with none and has no limit.
+    fn of_the_code() -> Self {
+        let code = jit::code_memory();
+        Self {
+            init: 0,
+            used: code.used as i64,
+            committed: code.taken as i64,
+            max: -1,
+        }
+    }
+
     /// Makes the `MemoryUsage`.
     fn to_java(self) -> Result<i32> {
         let args = [self.init, self.used, self.committed, self.max].map(Into::into);
@@ -123,37 +169,43 @@ impl Usage {
 
 /// `sun.management.MemoryImpl.getMemoryPools0()[Ljava/lang/management/MemoryPoolMXBean;`
 pub(crate) fn get_memory_pools0() -> Result<i32> {
-    array_of_one(POOLS, beans()?.pool)
+    let beans = beans()?;
+    array_of(POOLS, &[beans.pool, beans.code_pool])
 }
 
 /// `sun.management.MemoryImpl.getMemoryManagers0()[Ljava/lang/management/MemoryManagerMXBean;`
 pub(crate) fn get_memory_managers0() -> Result<i32> {
-    array_of_one(MANAGERS, beans()?.collector)
+    let beans = beans()?;
+    array_of(MANAGERS, &[beans.code_manager, beans.collector])
 }
 
 /// `sun.management.MemoryManagerImpl.getMemoryPools0()[Ljava/lang/management/MemoryPoolMXBean;`
-pub(crate) fn pools_of_a_manager(_this: i32) -> Result<i32> {
-    get_memory_pools0()
+pub(crate) fn pools_of_a_manager(this: i32) -> Result<i32> {
+    let beans = beans()?;
+    let pool = match this == beans.code_manager {
+        true => beans.code_pool,
+        false => beans.pool,
+    };
+    array_of(POOLS, &[pool])
 }
 
 /// `sun.management.MemoryPoolImpl.getMemoryManagers0()[Ljava/lang/management/MemoryManagerMXBean;`
-pub(crate) fn managers_of_a_pool(_this: i32) -> Result<i32> {
-    get_memory_managers0()
+pub(crate) fn managers_of_a_pool(this: i32) -> Result<i32> {
+    let beans = beans()?;
+    let manager = match this == beans.code_pool {
+        true => beans.code_manager,
+        false => beans.collector,
+    };
+    array_of(MANAGERS, &[manager])
 }
 
 /// `sun.management.MemoryImpl.getMemoryUsage0(Z)Ljava/lang/management/MemoryUsage;`
 ///
-/// The VM does not measure what it has outside the heap, and has no pool for it: nothing is used
-/// there, with no limit.
+/// Of what it has outside the heap, the VM measures the machine code alone.
 pub(crate) fn get_memory_usage0(_this: i32, heap: bool) -> Result<i32> {
     let usage = match heap {
         true => Usage::now(),
-        false => Usage {
-            init: 0,
-            used: 0,
-            committed: 0,
-            max: -1,
-        },
+        false => Usage::of_the_code(),
     };
     usage.to_java()
 }
@@ -167,25 +219,41 @@ pub(crate) fn set_verbose_gc(_this: i32, verbose: bool) -> Result<()> {
 }
 
 /// `sun.management.MemoryPoolImpl.getUsage0()Ljava/lang/management/MemoryUsage;`
-pub(crate) fn get_usage0(_this: i32) -> Result<i32> {
-    Usage::now().to_java()
+pub(crate) fn get_usage0(this: i32) -> Result<i32> {
+    let usage = match is_of_the_code(this) {
+        true => Usage::of_the_code(),
+        false => Usage::now(),
+    };
+    usage.to_java()
 }
 
 /// `sun.management.MemoryPoolImpl.getPeakUsage0()Ljava/lang/management/MemoryUsage;`
-pub(crate) fn get_peak_usage0(_this: i32) -> Result<i32> {
-    Usage::with(gc::peak_used(), HEAP.capacity()).to_java()
+///
+/// Machine code is never freed, so there was never more of it than now.
+pub(crate) fn get_peak_usage0(this: i32) -> Result<i32> {
+    let usage = match is_of_the_code(this) {
+        true => Usage::of_the_code(),
+        false => Usage::with(gc::peak_used(), HEAP.capacity()),
+    };
+    usage.to_java()
 }
 
 /// `sun.management.MemoryPoolImpl.resetPeakUsage0()V`
-pub(crate) fn reset_peak_usage0(_this: i32) -> Result<()> {
-    gc::reset_peak_used();
+pub(crate) fn reset_peak_usage0(this: i32) -> Result<()> {
+    if !is_of_the_code(this) {
+        gc::reset_peak_used();
+    }
     Ok(())
 }
 
 /// `sun.management.MemoryPoolImpl.getCollectionUsage0()Ljava/lang/management/MemoryUsage;`
 ///
-/// What the last collection left, and nothing before the first one.
-pub(crate) fn get_collection_usage0(_this: i32) -> Result<i32> {
+/// What the last collection left, and nothing before the first one. `null` for the machine code,
+/// which is not collected.
+pub(crate) fn get_collection_usage0(this: i32) -> Result<i32> {
+    if is_of_the_code(this) {
+        return Ok(0);
+    }
     let usage = match gc::history().last {
         Some(last) => Usage::with(last.found.used, last.found.capacity),
         None => Usage::with(0, 0),
@@ -235,7 +303,8 @@ pub(crate) fn fill_gc_attribute_info(
 
 /// `com.sun.management.internal.GcInfoBuilder.getLastGcInfo0(Ljava/lang/management/GarbageCollectorMXBean;I[Ljava/lang/Object;[C[Ljava/lang/management/MemoryUsage;[Ljava/lang/management/MemoryUsage;)Lcom/sun/management/GcInfo;`
 ///
-/// `null` before the first collection.
+/// `null` before the first collection. The two arrays have a place for each pool, in the order of
+/// [`get_memory_pools0`]. A collection leaves the machine code as it is.
 pub(crate) fn get_last_gc_info0(
     this: i32,
     _collector: i32,
@@ -252,6 +321,9 @@ pub(crate) fn get_last_gc_info0(
     HEAP.set_array_value(before_ref, 0, vec![before.to_java()?])?;
     let after = Usage::with(last.found.used, last.found.capacity);
     HEAP.set_array_value(after_ref, 0, vec![after.to_java()?])?;
+    let code = Usage::of_the_code().to_java()?;
+    HEAP.set_array_value(before_ref, 1, vec![code])?;
+    HEAP.set_array_value(after_ref, 1, vec![code])?;
     let threads = Executor::invoke_static_method(
         "java/lang/Integer",
         "valueOf:(I)Ljava/lang/Integer;",

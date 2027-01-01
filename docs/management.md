@@ -68,10 +68,14 @@ if the command line has a system property that starts with `com.sun.management`
 |---|---|---|
 | `RuntimeMXBean` | the process, the options of the VM, when it started, its properties | `management/runtime.rs` |
 | `ClassLoadingMXBean` | how many classes are loaded. None is ever unloaded. | `management/runtime.rs` |
-| `MemoryMXBean`, `MemoryPoolMXBean`, `GarbageCollectorMXBean` | the heap as one pool, `Heap`, and its one collector, `Mark Sweep` ([garbage_collection.md](garbage_collection.md) §8) | `management/memory.rs` |
+| `CompilationMXBean` | the just-in-time compiler and how long it worked. With `-Xint` there is no such bean. | `management/runtime.rs`, `jit/totals.rs` |
+| `MemoryMXBean`, `MemoryPoolMXBean`, `GarbageCollectorMXBean` | the heap as one pool, `Heap`, and its one collector, `Mark Sweep` ([garbage_collection.md](garbage_collection.md) §8). The machine code as the pool `CodeCache`, outside the heap. | `management/memory.rs` |
 | `ThreadMXBean` | the threads, their states, stacks, locks and CPU time, and deadlocks ([threading.md](threading.md) §11) | `management/threads.rs` |
 | `OperatingSystemMXBean` | the memory, the load and the processors of the machine, and what the process takes of them | `management/operating_system.rs` |
 | `HotSpotDiagnosticMXBean` | three options: `InitialHeapSize`, `MaxHeapSize`, `ThreadStackSize` | `management/options.rs` |
+
+The pool `CodeCache` has as *used* the bytes of the machine code, and as *committed* the whole pages
+that the code generator took for them. It is all that is told of the memory outside the heap.
 
 The beans of the logging, of the buffers and those that a program registers need nothing of the VM.
 
@@ -85,6 +89,6 @@ world stopped for as long as it takes to copy where its frames are.
   process by a way of HotSpot that the VM does not have.
 - **Heap dumps,** and the commands of `DiagnosticCommandMBean`.
 - **What each thread allocates.**
-- **The time of compilation,** and the memory outside the heap.
+- **The memory outside the heap** that is not machine code, such as that of the classes.
 - **Thresholds of the memory, and notifications** of them and of collections.
 - **Remote calls on Windows,** where the VM has no sockets.
