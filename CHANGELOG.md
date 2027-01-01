@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* Sockets work on JDK 27, which makes a socket wait or not by a method with another signature
 * With `-Xjit`, compiled code has methods inside that make objects, call other methods, or can fail after they wrote something: it makes their frames only where one is needed. A tick of a Minecraft server makes a third of the calls that it made, and takes 36 ms, where it took 42 ms
 * With `-Xjit`, a call of compiled code by compiled code takes half the machine instructions: about 75 with its return, where it took about 140
 * Some threads collect the garbage of a large heap together: a collection of a Minecraft server stops it for 70 ms, where it took 270 ms. `-XX:ParallelGCThreads` sets how many they are

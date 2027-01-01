@@ -66,7 +66,12 @@ pub(crate) mod unix {
     /// Has a read or a write of the file descriptor wait for what it needs, or return at once
     /// with nothing done.
     pub(crate) fn configure_blocking(fd_ref: i32, blocking: bool) -> Result<()> {
-        if set_blocking(get_handle(fd_ref)?, blocking).is_err() {
+        configure_blocking_by_number(get_handle(fd_ref)?, blocking)
+    }
+
+    /// `sun.nio.ch.IOUtil.configureBlocking(IZ)V`: [`configure_blocking`] as JDK 27 has it.
+    pub(crate) fn configure_blocking_by_number(fd: i32, blocking: bool) -> Result<()> {
+        if set_blocking(fd, blocking).is_err() {
             return throw_io_exception(Errno::last_raw(), "Configure blocking failed");
         }
         Ok(())
