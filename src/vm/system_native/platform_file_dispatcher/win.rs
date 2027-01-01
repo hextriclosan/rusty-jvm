@@ -8,7 +8,7 @@ use crate::vm::system_native::platform_native_dispatcher::windows_helpers::{
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use winapi::shared::minwindef::{DWORD, FALSE, LPCVOID, LPVOID};
-use winapi::shared::winerror::{ERROR_BROKEN_PIPE, ERROR_NO_DATA};
+use winapi::shared::winerror::{ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_NO_DATA};
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::fileapi::{
     GetFileSizeEx, ReadFile, SetFileInformationByHandle, SetFilePointerEx, WriteFile,
@@ -135,7 +135,9 @@ pub(crate) fn pread0(fd_ref: i32, address: i64, len: i32, offset: i64) -> Result
     });
 
     if ret == 0 {
-        if error_code == ERROR_BROKEN_PIPE {
+        // a read at a place that it is told fails at the end of the file, where `read0` reads
+        // no bytes
+        if error_code == ERROR_BROKEN_PIPE || error_code == ERROR_HANDLE_EOF {
             return Ok(IOS_EOF);
         }
         if error_code == ERROR_NO_DATA {

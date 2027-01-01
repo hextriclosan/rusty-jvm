@@ -1,6 +1,8 @@
 package samples.javacore.nio.movesandcopies;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -42,6 +44,11 @@ public class MovesAndCopiesExample {
         System.out.println("onto itself: " + Files.copy(one, one).getFileName());
         Files.write(one, new byte[3_000_000]);
         Files.copy(one, root.resolve("large"));
+        try (FileChannel channel = FileChannel.open(one)) {
+            ByteBuffer room = ByteBuffer.allocate(10);
+            System.out.println("read at the end: " + channel.read(room, 2_999_995) + ", "
+                    + channel.read(room, 3_000_000) + ", " + channel.read(room, 4_000_000) + ", at " + channel.position());
+        }
         System.out.println("large: " + Files.size(root.resolve("large")) + ", "
                 + Files.mismatch(one, root.resolve("large")));
         fail(() -> Files.copy(root.resolve("none"), root.resolve("other")));
