@@ -187,7 +187,9 @@ public class ManagementExample {
         System.out.println("total: " + total);
         System.out.println("free: " + (more.getFreeMemorySize() > 0 && more.getFreeMemorySize() <= total));
         System.out.println("swap: " + (more.getFreeSwapSpaceSize() <= more.getTotalSwapSpaceSize()));
-        System.out.println("committed: " + (more.getCommittedVirtualMemorySize() > 0));
+        // not on s390x, whose CI runs the reference JVM under QEMU, which tells it of 0 bytes
+        boolean isTold = !"s390x".equals(System.getProperty("os.arch"));
+        System.out.println("committed: " + (!isTold || more.getCommittedVirtualMemorySize() > 0));
         System.out.println("time: " + (more.getProcessCpuTime() > 0));
         System.out.println("loads: " + (more.getCpuLoad() <= 1) + ", " + (more.getProcessCpuLoad() <= 1));
         if (more instanceof com.sun.management.UnixOperatingSystemMXBean unix) {

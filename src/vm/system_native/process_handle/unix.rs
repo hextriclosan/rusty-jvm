@@ -160,9 +160,13 @@ mod tests {
         let process = system::process(id).unwrap();
         assert_eq!(process.parent, parent_id() as i32);
         assert_eq!(process.user, Uid::current().as_raw());
-        // Linux counts the time by its ticks, and this process may be younger than one of them
+        // Linux counts the time by its ticks, and this process may be younger than one of them.
+        // On s390x, whose CI runs under QEMU, the time of this process is always 0: QEMU writes
+        // `/proc/self/stat` itself, with zeros for most of the numbers.
         let start = std::time::Instant::now();
-        while system::process(id).unwrap().cpu_time.unwrap() == 0 {
+        while cfg!(not(target_arch = "s390x"))
+            && system::process(id).unwrap().cpu_time.unwrap() == 0
+        {
             assert!(start.elapsed().as_secs() < 60, "the time stands still");
         }
 

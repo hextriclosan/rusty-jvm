@@ -222,9 +222,10 @@ public class ThreadManagementExample {
         System.out.println("-- the time of the processor");
         long before = THREADS.getCurrentThreadCpuTime();
         long sum = 0;
-        while (THREADS.getCurrentThreadCpuTime() - before < 20_000_000) {
+        // at least one round: on a slow machine the time can be over before the first check
+        do {
             sum++;
-        }
+        } while (THREADS.getCurrentThreadCpuTime() - before < 20_000_000);
         System.out.println("used: " + (sum > 0) + ", " + (THREADS.getCurrentThreadUserTime() > 0));
 
         CountDownLatch end = new CountDownLatch(1);
