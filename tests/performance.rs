@@ -95,7 +95,7 @@ const WAYS: [Way; 4] = [
     Way {
         name: "rusty-jvm, compiled",
         vm: Vm::UnderTest,
-        options: &["-Xjit"],
+        options: &[],
     },
     Way {
         name: "OpenJDK, interpreted",
@@ -206,8 +206,8 @@ fn should_do_every_work_as_the_reference_jvm_does() {
 fn should_do_every_work_the_same_when_it_is_compiled() {
     // With every method compiled before it runs, each work comes to what it comes to on the
     // reference JVM: a work that the compiled code did wrong would be timed for nothing. A
-    // build without the compiler interprets them here, and tells so on its standard error.
-    let compiled = utils::get_output_with_raw_args(&["-Xjit", "-Xcomp", WORKS_CLASS]);
+    // build without the compiler interprets them here.
+    let compiled = utils::get_output_with_raw_args(&["-Xcomp", WORKS_CLASS]);
     let reference = utils::run_reference_jvm(&[], WORKS_CLASS);
     assert_eq!(compiled, reference.stdout);
 }

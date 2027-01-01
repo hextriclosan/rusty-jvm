@@ -161,11 +161,12 @@ fn hot_methods_of(logged: &[String], class: &str) -> Vec<String> {
     methods
 }
 
-/// Whether the options that every VM of the tests gets turn the compiler on.
-fn compiler_is_on_for_every_test() -> bool {
+/// Whether the options that every VM of the tests gets turn the compiler off.
+#[cfg(feature = "jit")]
+fn compiler_is_off_for_every_test() -> bool {
     utils::extra_vm_options()
         .iter()
-        .any(|option| option == "-Xjit")
+        .any(|option| option == "-Xint")
 }
 
 /// Whether the options that every VM of the tests gets say when a method is compiled, as they do
@@ -238,16 +239,33 @@ fn should_run_the_program_interpreted_in_a_build_without_the_compiler() {
         );
     }
     // and says nothing when it is not asked for one
-    utils::assert_with_all_args(
-        &["-Xint", "-Xlog:jit"],
-        HOT_METHODS_EXAMPLE,
-        &[],
-        &output,
-        "",
-        utils::ExecutionResult::Success,
-        0,
-        HashMap::default(),
-    );
+    for jvm_options in [&["-Xlog:jit"][..], &["-Xint", "-Xlog:jit"], &["-Xcomp"]] {
+        utils::assert_with_all_args(
+            jvm_options,
+            HOT_METHODS_EXAMPLE,
+            &[],
+            &output,
+            "",
+            utils::ExecutionResult::Success,
+            0,
+            HashMap::default(),
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_compile_the_hot_methods_of_a_program_that_is_run_with_no_option() {
+    // The compiler is on unless -Xint turns it off: -Xlog:jit, which tells of it and turns
+    // nothing on, names the machine and the methods of the fixture that get hot.
+    if every_test_is_told_when_to_compile() || compiler_is_off_for_every_test() {
+        return;
+    }
+    let (logged, written) = run_with_log(&["-Xlog:jit", HOT_METHODS_EXAMPLE]);
+    assert_eq!(written, HOT_METHODS_OUTPUT);
+    assert!(logged[0].starts_with("compiles for "), "{logged:?}");
+    let hot = hot_methods_of_the_example(&logged);
+    assert!(hot.contains(&"withALongLoop(I)J".to_string()), "{hot:?}");
 }
 
 #[test]
@@ -2518,17 +2536,13 @@ fn should_make_every_method_hot_at_its_first_call_when_asked() {
 }
 
 #[rstest]
-#[case::no_option_for_it(&["-Xlog:jit"])]
 #[case::turned_off(&["-Xint", "-Xlog:jit"])]
 #[case::turned_on_and_then_off(&["-Xjit", "-Xint", "-Xlog:jit"])]
 #[case::only_told_how_to_work(&["-Xint", "-Xcomp", "-XX:CompileThreshold=2", "-Xlog:jit"])]
 fn should_log_nothing_while_the_compiler_is_off(#[case] jvm_options: &[&str]) {
-    // Without -Xjit, or with an -Xint after it, the VM counts nothing: the log is empty, and
-    // the program writes what it writes. -Xcomp and a threshold tell the compiler how to work.
-    // They do not turn it on.
-    if !jvm_options.contains(&"-Xint") && compiler_is_on_for_every_test() {
-        return;
-    }
+    // With -Xint, and no -Xjit after it, the VM counts nothing: the log is empty, and the
+    // program writes what it writes. -Xcomp and a threshold tell the compiler how to work. They
+    // do not turn it on.
     let args: Vec<&str> = jvm_options
         .iter()
         .copied()
@@ -2542,8 +2556,8 @@ fn should_log_nothing_while_the_compiler_is_off(#[case] jvm_options: &[&str]) {
 #[test]
 #[cfg(feature = "jit")]
 fn should_write_no_log_that_nobody_asked_for() {
-    // -Xjit alone counts, and writes nothing of it.
-    let (logged, written) = run_with_log(&["-Xjit", HOT_METHODS_EXAMPLE]);
+    // The compiler counts and compiles, and writes nothing of it.
+    let (logged, written) = run_with_log(&[HOT_METHODS_EXAMPLE]);
     assert_eq!(written, HOT_METHODS_OUTPUT);
     assert_eq!(logged, Vec::<String>::new());
 }
@@ -2566,7 +2580,7 @@ fn should_refuse_a_threshold_that_is_no_number_or_out_of_range(
     #[case] message: &str,
 ) {
     // HotSpot's messages. The VM does not start, with the compiler on or off.
-    for jvm_options in [&["-Xjit", option][..], &[option]] {
+    for jvm_options in [&["-Xint", option][..], &[option]] {
         utils::assert_with_all_args(
             jvm_options,
             HOT_METHODS_EXAMPLE,

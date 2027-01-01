@@ -11,7 +11,7 @@
 
 This project is a Java Virtual Machine (JVM) implemented in Rust, built to run Java programs independently of existing JVMs.
 Everything related to Java is implemented from scratch.
-The current version executes Java bytecode in interpreted mode. A Just-In-Time (JIT) compiler is in work: `-Xjit` turns on what there is of it.
+It interprets Java bytecode, and a Just-In-Time (JIT) compiler makes machine code of the methods that run often. `-Xint` turns the compiler off.
 Objects that are no longer reachable are reclaimed by a mark and sweep garbage collector.
 
 ## Implemented Key Features
@@ -99,10 +99,6 @@ graph TD
     JN --> JD
 ```
 
-## Roadmap
-
-1. **JIT Compilation** — profile-guided native code generation for hot methods.
-
 ## Java Standard Library Classes
 
 This project relies on standard library classes from the **JDK 25 (LTS) or newer**.
@@ -125,7 +121,7 @@ Install the latest release from [crates.io][crate-link]:
 cargo install rusty-jvm
 ```
 
-The just-in-time compiler, which is in work, is a feature of the crate that is on by default.
+The just-in-time compiler is a feature of the crate that is on by default.
 A build without it has none of the crates of its code generator:
 ```sh
 cargo install rusty-jvm --no-default-features
@@ -184,12 +180,12 @@ rusty-jvm [options] -jar <jarfile> [args...]
 | `-Xss<size>` | Size of the stack of a thread |
 | `-Xlog:gc` | Log every garbage collection |
 | `-XX:ParallelGCThreads=<n>` | How many threads collect the garbage of a large heap: as many as the machine has processors by default, up to 8 |
-| `-Xjit` | Turn the just-in-time compiler on. It is in work: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code. The code does a part of the instructions by itself, and the others still by the interpreter. A program gives the same results. Loops, fields, arrays and calls are faster with it |
-| `-Xint` | Turn the just-in-time compiler off, which it is by default |
-| `-Xcomp` | With `-Xjit`: compile every method before its first call |
-| `-XX:CompileThreshold=<n>` | With `-Xjit`: how many calls and loop rounds make a method hot, 5,000 by default |
-| `-XX:-Inline` | With `-Xjit`: make every call, where compiled code has the small methods that it calls in itself |
-| `-Xlog:jit` | With `-Xjit`: log the machine that code is generated for, and what became of every method that is compiled |
+| `-Xint` | Turn the just-in-time compiler off: every method is interpreted. A program gives the same results |
+| `-Xjit` | Turn the just-in-time compiler on, as it is by default: it counts the calls and the loop rounds of each method, and compiles a method that gets hot to machine code |
+| `-Xcomp` | Compile every method before its first call |
+| `-XX:CompileThreshold=<n>` | How many calls and loop rounds make a method hot, 5,000 by default |
+| `-XX:-Inline` | Make every call, where compiled code has the small methods that it calls in itself |
+| `-Xlog:jit` | Log the machine that code is generated for, and what became of every method that is compiled |
 | `--finalization=enabled`, `--finalization=disabled` | Run finalizers, or do not; enabled by default |
 | `-ea`, `-ea:<package>...`, `-ea:<class>`, `-enableassertions` | Enable assertions, optionally for a package or class only |
 | `-da`, `-da:<package>...`, `-da:<class>`, `-disableassertions` | Disable assertions, optionally for a package or class only |

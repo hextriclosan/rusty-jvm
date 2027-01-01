@@ -332,25 +332,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The suites as they are, with the just-in-time compiler on in every VM that a test
-        # starts: the four runs of docs/jit.md §11. With -Xcomp a method is compiled before it
-        # has run, when the interpreter has found none of its fields and calls. With a
+        # The suites as they are, with the just-in-time compiler told when to compile in every VM
+        # that a test starts: the four runs of docs/jit.md §11. With -Xcomp a method is compiled
+        # before it has run, when the interpreter has found none of its fields and calls. With a
         # threshold of 2 it is compiled after it ran once, when they are found, and a frame
         # that is in the middle of a loop goes on in the code. Each of the two also runs with
-        # a collection at every safepoint poll.
+        # a collection at every safepoint poll. And one run with the compiler off: whatever
+        # compiled code leaves is done by the interpreter, which has to be right by itself.
         include:
-          - name: -Xjit -Xcomp
-            options: -Xjit -Xcomp
+          - name: -Xcomp
+            options: -Xcomp
             profile: default
-          - name: -Xjit, threshold 2
-            options: -Xjit -XX:CompileThreshold=2
+          - name: threshold 2
+            options: -XX:CompileThreshold=2
             profile: default
-          - name: -Xjit -Xcomp, GC stress
-            options: -XX:+GCStressAtSafepoints -Xjit -Xcomp
+          - name: -Xcomp, GC stress
+            options: -XX:+GCStressAtSafepoints -Xcomp
             profile: gc-stress
-          - name: -Xjit, threshold 2, GC stress
-            options: -XX:+GCStressAtSafepoints -Xjit -XX:CompileThreshold=2
+          - name: threshold 2, GC stress
+            options: -XX:+GCStressAtSafepoints -XX:CompileThreshold=2
             profile: gc-stress
+          - name: -Xint
+            options: -Xint
+            profile: default
     env:
       # The test harness gives these to every VM a test starts.
       RUSTY_JVM_TEST_VM_OPTIONS: ${{ matrix.options }}
@@ -376,8 +380,60 @@ jobs:
         with:
           tool: nextest
 
-      - name: Run tests with the compiler on
+      - name: Run tests with the options
         run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release --profile ${{ matrix.profile }}
+
+  test-with-the-compiler-elsewhere:
+    needs:
+      - should-run
+      - build-and-test
+
+    if: |
+      always() &&
+      needs.build-and-test.result == 'success' &&
+      inputs.only != 'compiler' &&
+      inputs.only != 'performance' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule'
+      )
+
+    name: build-and-test (${{ matrix.os }}, ${{ matrix.options }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two runs of the job above with no GC stress, on the other systems: generated code
+        # and the calls of the VM from it go by the rules of each.
+        os: [ windows-latest, macos-latest ]
+        options: [ -Xcomp, "-XX:CompileThreshold=2" ]
+    env:
+      RUSTY_JVM_TEST_VM_OPTIONS: ${{ matrix.options }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Run tests with the options
+        run: cargo nextest run --workspace --locked --no-fail-fast --jobs 16 --release
 
   measure-performance:
     needs:

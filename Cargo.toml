@@ -75,8 +75,8 @@ cranelift-native = { version = "0.139.1", optional = true }
 
 [features]
 default = ["jit"]
-# The just-in-time compiler, which `-Xjit` turns on. A build without it has no code of the
-# compiler and none of its crates: `-Xjit` then tells so, and the program is interpreted.
+# The just-in-time compiler, which `-Xint` turns off. A build without it has no code of the
+# compiler and none of its crates: it interprets every program, and tells so if `-Xjit` asks.
 jit = [
     "dep:cranelift-codegen",
     "dep:cranelift-frontend",

@@ -1,7 +1,7 @@
 //! The just-in-time compiler, and the door to it: the functions here are the only ones of this
 //! folder that the rest of the VM calls. `docs/jit.md` tells the design and the plan.
 //!
-//! With `-Xjit` the VM makes its code generator ready and has it try itself, and then counts
+//! Unless `-Xint` says otherwise, the VM makes its code generator ready and has it try itself, and then counts
 //! the calls and the loop rounds of each method. A method whose count gets to the threshold is
 //! hot: it is compiled, `-Xlog:jit` tells what became of it, and the interpreter loop enters
 //! its code from then on, where a frame of the method is at a way in.
@@ -48,9 +48,9 @@ use jdescriptor::{MethodDescriptor, TypeDescriptor};
 /// `advanced_jvm_options`, those after `-XX:`. Fails for a threshold that is no number, or
 /// one that is out of range.
 ///
-/// If the options turn the compiler on, its code generator is made ready and tries itself.
-/// A VM that has no generator, or a machine that does not run what it generates, is no reason
-/// not to run the program: the VM tells so on the standard error, and interprets.
+/// If the compiler is on, its code generator is made ready and tries itself. A VM that has no
+/// generator, or a machine that does not run what it generates, is no reason not to run the
+/// program: the VM interprets, and tells so on the standard error if it was asked for the compiler.
 pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> Result<()> {
     policy::init(jvm_options, advanced_jvm_options)?;
     log::init(jvm_options);
@@ -59,7 +59,9 @@ pub(crate) fn init(jvm_options: &[String], advanced_jvm_options: &[String]) -> R
             Ok(machine) => log::machine(machine),
             Err(reason) => {
                 policy::turn_off();
-                eprintln!("rusty-jvm warning: -Xjit: {reason}. The program is interpreted.");
+                if policy::was_asked_for() {
+                    eprintln!("rusty-jvm warning: -Xjit: {reason}. The program is interpreted.");
+                }
             }
         }
     }
@@ -297,7 +299,7 @@ fn slots_of(of: &TypeDescriptor) -> Option<usize> {
     }
 }
 
-/// Counts a call of `method`: a frame of it starts. Without `-Xjit` it counts nothing, and
+/// Counts a call of `method`: a frame of it starts. With `-Xint` it counts nothing, and
 /// costs the test of one flag.
 #[cfg_attr(optimized, inline(always))]
 pub(crate) fn count_call(method: &FrameMethod) {
@@ -307,7 +309,7 @@ pub(crate) fn count_call(method: &FrameMethod) {
 }
 
 /// Counts a round of a loop of `method`, with the compiler on: a branch of it went backward.
-/// Whoever calls it asked [`on`] first, and left its note on the frame: without `-Xjit` a
+/// Whoever calls it asked [`on`] first, and left its note on the frame: with `-Xint` a
 /// branch backward costs the test of that one flag.
 #[cfg_attr(optimized, inline(always))]
 pub(crate) fn count_loop_round(method: &FrameMethod) {
@@ -357,8 +359,8 @@ mod tests {
     }
 
     #[test]
-    fn should_count_nothing_without_the_option_that_turns_the_compiler_on() {
-        // The unit tests run a VM that was started with no option, so the compiler is off: a
+    fn should_count_nothing_while_the_compiler_is_off() {
+        // The compiler is off in the VM of the unit tests: a
         // call and a loop round get to the door, and the door counts neither.
         let method = method();
         let mut stack_frames = StackFrames::new(Vec::new());

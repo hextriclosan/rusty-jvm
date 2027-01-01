@@ -49,7 +49,7 @@ cargo fmt --all                                # the tree is clean: keep it clea
 RUSTY_JVM_TEST_VM_OPTIONS=-XX:+GCStressAtSafepoints cargo nextest run --release <test_name>
 
 # one integration test with every method compiled before its first call
-RUSTY_JVM_TEST_VM_OPTIONS="-Xjit -Xcomp" cargo nextest run --release <test_name>
+RUSTY_JVM_TEST_VM_OPTIONS=-Xcomp cargo nextest run --release <test_name>
 ```
 
 rustfmt on a stable toolchain warns about two options of `rustfmt.toml`. Ignore the warnings.
@@ -130,8 +130,8 @@ a debug build, or a release build of CI. A plain release build has no events of 
   Ubuntu it also builds the VM without the feature `jit`, and runs the tests of the compiler
   on that build.
 - The other jobs run each night, and when someone starts the workflow by hand: JDK 26 and 27,
-  s390x in an emulator, GC stress, the suite with the just-in-time compiler on (four runs:
-  `docs/jit.md` §11), performance, and coverage on an unoptimized build.
+  s390x in an emulator, GC stress, the suite with the just-in-time compiler told when to compile
+  and with it off (`docs/jit.md` §11), performance, and coverage on an unoptimized build.
 - Do not start the whole workflow by habit: it takes hours of runners. For most changes the
   checks of the pull request and the run of the night are enough. A change of the heap, of
   the roots of the collector or of the interpreter loop gets its fixtures run with
@@ -225,7 +225,7 @@ and `HEAP`. The state of a thread is a `thread_local!` `JavaThread`.
 | Collector | `gc/`, `safepoint.rs` | A precise mark and sweep that does not move objects. Threads stop at safepoint polls, and each thread gives its own roots. |
 | Natives | `system_native/`, `jni/` | A built-in native is a Rust function that the VM calls directly. A library native goes through `libffi`. `jni/` is the function table of `JNIEnv`. A small C file reads `va_list`. |
 | Threads | `threads.rs`, `monitor.rs` | One OS thread for each Java thread. Monitors are in a table by reference. |
-| Compiler | `jit/` | The just-in-time compiler, which is in work and which `-Xjit` turns on: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` and `jit/translate/` name Cranelift. |
+| Compiler | `jit/` | The just-in-time compiler, which is on unless `-Xint` turns it off: `docs/jit.md`. It is the feature `jit` of the crate, on by default. The rest of the VM calls only the functions of `jit/mod.rs`, and only `jit/code.rs` and `jit/translate/` name Cranelift. |
 
 The sub-crates `jclassfile`, `jclassmodel`, `jdescriptor`, `jimage-rs` and `jniname` are in
 this workspace. The VM uses their published versions from crates.io, not these sources. A
