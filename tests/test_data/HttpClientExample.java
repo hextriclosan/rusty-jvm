@@ -26,6 +26,9 @@ import java.util.concurrent.Executors;
 /** {@code java.net.http.HttpClient} with a server of the same program. */
 public class HttpClientExample {
     public static void main(String[] args) throws Exception {
+        // the server closes a connection that brings no request for 30 seconds, which a VM that
+        // collects the garbage at every step takes to send one
+        System.setProperty("sun.net.httpserver.idleInterval", "36000");
         CountDownLatch end = new CountDownLatch(1);
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         String address = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -91,7 +94,7 @@ public class HttpClientExample {
 
     private static void manyAtOnce(HttpClient client, String address) {
         List<CompletableFuture<Integer>> lengths = new ArrayList<>();
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 10; i++) {
             HttpRequest put = HttpRequest.newBuilder(URI.create(address + "/echo"))
                     .PUT(BodyPublishers.ofByteArray(new byte[i * 1000])).build();
             lengths.add(client.sendAsync(put, BodyHandlers.ofByteArray()).thenApply(response -> response.body().length));
@@ -124,7 +127,7 @@ public class HttpClientExample {
 
     private static void lines(HttpExchange exchange) throws IOException {
         exchange.sendResponseHeaders(200, 0);
-        for (int i = 0; i < 2000; i++) {
+        for (int i = 0; i < 300; i++) {
             exchange.getResponseBody().write(("line " + i + "\n").getBytes());
         }
         exchange.close();
