@@ -42,6 +42,8 @@ struct ClassEntry {
 static UNNAMED_MODULE_OF_A_LOADER: KnownField =
     KnownField::new("java/lang/ClassLoader", "unnamedModule");
 
+static LOADER_OF_A_MODULE: KnownField = KnownField::new("java/lang/Module", "loader");
+
 const OBJECT: &str = "java/lang/Object";
 const CLASS: &str = "java/lang/Class";
 const CLASS_FILE_ACCESS_FLAGS: &str = "classFileAccessFlags";
@@ -336,30 +338,34 @@ impl LoadedClasses {
             )?;
         }
 
-        class_instance.set_field_value(
-            CLASS,
-            "classLoader",
-            vec![class_loader_ref.unwrap_or(0)],
-        )?;
-
-        let (module_ref, patch) = with_method_area(|a| {
+        let (module_ref, in_the_jdk, patch) = with_method_area(|a| {
             let file_name = format!("{}.class", Self::module_owner(klass.this_class_name()));
             if let Some(package) = a.modules_mapping().get(&file_name) {
                 let modules = a.modules();
                 let registry = modules.registry();
                 let module_ref = registry.get(package).map(|got| *got.value()).unwrap_or(0);
                 let patch = package == BASE_MODULE && module_ref == 0;
-                Ok::<_, Error>((module_ref, patch))
+                Ok::<_, Error>((module_ref, true, patch))
             } else {
                 // Set unnamed module
                 let module_ref = match class_loader_ref {
                     None | Some(0) => UNNAMED_MODULE_REF.get().copied().unwrap_or(0),
                     Some(loader_ref) => UNNAMED_MODULE_OF_A_LOADER.reference(loader_ref)?,
                 };
-                Ok::<_, Error>((module_ref, false))
+                Ok::<_, Error>((module_ref, false, false))
             }
         })?;
         class_instance.set_field_value(CLASS, "module", vec![module_ref])?;
+
+        // A class that the VM found itself is of the loader that its module is of. The classes of
+        // one module have one loader that way, whether the VM found them or that loader.
+        let class_loader_ref = match class_loader_ref {
+            None | Some(0) if in_the_jdk && module_ref != 0 => {
+                LOADER_OF_A_MODULE.reference(module_ref)?
+            }
+            class_loader_ref => class_loader_ref.unwrap_or(0),
+        };
+        class_instance.set_field_value(CLASS, "classLoader", vec![class_loader_ref])?;
 
         let class_instance_id = HEAP.create_instance(class_instance);
 

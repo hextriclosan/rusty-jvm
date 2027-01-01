@@ -104,6 +104,48 @@ pub(crate) fn read0(fd_ref: i32, address: i64, len: i32) -> Result<i32> {
     Ok(if read == 0 { IOS_EOF } else { read as i32 })
 }
 
+/// A piece of memory, as `sun.nio.ch.IOVecWrapper` lays it out for a machine of 64 bits.
+#[repr(C)]
+struct IoVec {
+    base: i64,
+    len: i64,
+}
+
+/// Calls `transfer` with the address and the length of each of the `len` pieces of memory at
+/// `address`, until one is not done whole: what it returns is how much was done. Gives the sum.
+fn for_each_piece(
+    address: i64,
+    len: i32,
+    mut transfer: impl FnMut(i64, i32) -> Result<i32>,
+) -> Result<i64> {
+    // SAFETY: the JDK gives `len` of them, and keeps them until the native returns.
+    let pieces =
+        unsafe { std::slice::from_raw_parts(address as usize as *const IoVec, len as usize) };
+    let mut sum = 0;
+    for piece in pieces {
+        let done = transfer(piece.base, piece.len as i32)?;
+        if done < 0 {
+            // nothing more is there: that counts only if nothing was done before
+            return Ok(if sum == 0 { i64::from(done) } else { sum });
+        }
+        sum += i64::from(done);
+        if i64::from(done) < piece.len {
+            break;
+        }
+    }
+    Ok(sum)
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.readv0(Ljava/io/FileDescriptor;JI)J`
+pub(crate) fn readv0(fd_ref: i32, address: i64, len: i32) -> Result<i64> {
+    for_each_piece(address, len, |base, len| read0(fd_ref, base, len))
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.writev0(Ljava/io/FileDescriptor;JIZ)J`
+pub(crate) fn writev0(fd_ref: i32, address: i64, len: i32, append: bool) -> Result<i64> {
+    for_each_piece(address, len, |base, len| write0(fd_ref, base, len, append))
+}
+
 /// `sun.nio.ch.FileDispatcherImpl.pread0(Ljava/io/FileDescriptor;JIJ)I`
 pub(crate) fn pread0(fd_ref: i32, address: i64, len: i32, offset: i64) -> Result<i32> {
     let handle = get_handle(fd_ref)? as usize as HANDLE;
