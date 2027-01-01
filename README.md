@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" alt="rusty-jvm: a Java Virtual Machine, from scratch, in Rust. Its own interpreter, JIT compiler and garbage collector. It is complete enough to run the server of Minecraft." width="100%">
+  <picture><img src="docs/images/banner.svg" alt="rusty-jvm: a Java Virtual Machine, from scratch, in Rust. Its own interpreter, JIT compiler and garbage collector. It is complete enough to run the server of Minecraft." width="100%"></picture>
 </p>
 
 <div align="center">
@@ -18,7 +18,7 @@ How do you test a new JVM? You give it one of the most demanding Java programs t
 knows. This is the real, unmodified server of Minecraft:
 
 <p align="center">
-  <img src="docs/images/minecraft-server.svg" alt="A terminal: rusty-jvm -jar server.jar nogui starts a Minecraft server, which reports Done" width="860">
+  <picture><img src="docs/images/minecraft-server.svg" alt="A terminal: rusty-jvm -jar server.jar nogui starts a Minecraft server, which reports Done" width="860"></picture>
 </p>
 
 > **Is it faster than OpenJDK?** Not yet: OpenJDK runs the same server about 17 times faster. To host
@@ -204,7 +204,7 @@ OpenJDK is the goal, and it is still far ahead. The server of Minecraft is how t
 measured: it does its work in ticks, and has 50 ms for each. With 300 mobs in 256 chunks:
 
 <p align="center">
-  <img src="docs/images/tick-time.svg" alt="Time of a server tick after each step of the compiler: 137, 93, 71, 60, 50, 42 and 36 ms. OpenJDK, the target, takes 2.1 ms. A server has 50 ms for a tick." width="860">
+  <picture><img src="docs/images/tick-time.svg" alt="Time of a server tick after each step of the compiler: 137, 93, 71, 60, 50, 42 and 36 ms. OpenJDK, the target, takes 2.1 ms. A server has 50 ms for a tick." width="860"></picture>
 </p>
 
 The next mark is 6.4 ms, which OpenJDK takes with its first compiler alone.
