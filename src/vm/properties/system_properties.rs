@@ -92,6 +92,11 @@ fn default_vm_properties(arguments: &Arguments) -> IndexMap<String, String> {
         ]
         .map(|(key, value)| (key.to_string(), value.to_string())),
     );
+    if jit::on() {
+        // a bean tells of the compiler if this property names one
+        let compiler = concat!(env!("CARGO_PKG_NAME"), " Cranelift Compiler");
+        properties.insert("sun.management.compiler".to_string(), compiler.to_string());
+    }
     if let Some(version) = jdk_feature_version() {
         properties.insert(
             "java.vm.specification.version".to_string(),

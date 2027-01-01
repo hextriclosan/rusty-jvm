@@ -1358,7 +1358,7 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | `Object.getClass` in machine code (§4.4) | 56 → 50 ms, and 12% fewer machine instructions | merged ([#1262](https://github.com/hextriclosan/rusty-jvm/pull/1262)) |
 | calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | merged ([#1266](https://github.com/hextriclosan/rusty-jvm/pull/1266)) |
 | frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | merged ([#1268](https://github.com/hextriclosan/rusty-jvm/pull/1268)) |
-| `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | the tick is not measured yet. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | in work |
+| `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | 35.2 → 33.5 ms, 7% fewer machine instructions. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | merged ([#1278](https://github.com/hextriclosan/rusty-jvm/pull/1278)) |
 | calls that the VM makes for compiled code: on objects of many methods, and of lambdas | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |

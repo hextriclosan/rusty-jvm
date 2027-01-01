@@ -471,7 +471,7 @@ A program asks the same of the beans of the platform. The natives are in
 | Bean | What it is here |
 |---|---|
 | `MemoryMXBean` | the heap: what its objects take, its capacity and its maximum (§4). `setVerbose` turns `-Xlog:gc` on and off |
-| `MemoryPoolMXBean` | one pool, `Heap`: the same, with the peak, and with what the last collection left |
+| `MemoryPoolMXBean` | one pool of the heap, `Heap`: the same, with the peak, and with what the last collection left |
 | `GarbageCollectorMXBean` | one collector, `Mark Sweep`: how many collections there were, how long the world was stopped for them, and the `GcInfo` of the last one |
 
 HotSpot has a pool for each generation, and some outside the heap, and names them and its

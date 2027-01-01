@@ -1326,9 +1326,8 @@ sequenceDiagram
 - **A `NullPointerException` of the VM does not always tell what was null.** For a parameter
   and for the result of a call it has `Cannot invoke "String.length()"`, where the reference
   JVM goes on with `because "<parameter3>" is null`.
-- **The commands of `com.sun.management`** (`DiagnosticCommandMBean`) are not there, and no bean
-  tells the time of compilation. A program sees three options of the VM (`InitialHeapSize`,
-  `MaxHeapSize`, `ThreadStackSize`), and can change none.
+- **The commands of `com.sun.management`** (`DiagnosticCommandMBean`) are not there. A program sees
+  three options of the VM (`InitialHeapSize`, `MaxHeapSize`, `ThreadStackSize`), and can change none.
 - **Other programs start on Linux and macOS** (`system_native/process_impl.rs`), and always by a
   fork, whatever `jdk.lang.Process.launchMechanism` says. Windows has no natives for them, and of
   `ProcessHandle` only what tells of the process of the VM.

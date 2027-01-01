@@ -5,6 +5,7 @@ use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
 use crate::vm::gc;
 use crate::vm::helper::create_array_of_strings;
+use crate::vm::jit;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup::lookup_for_static_field;
 use crate::vm::system_native::properties_provider::properties::jdk_feature_version;
@@ -177,6 +178,7 @@ pub(crate) fn get_version0() -> Result<i32> {
 /// VM does not count what each thread allocates, and has no diagnostic commands.
 pub(crate) fn init_optional_support_fields() -> Result<()> {
     for field in [
+        "compTimeMonitoringSupport",
         "threadContentionMonitoringSupport",
         "currentThreadCpuTimeSupport",
         "otherThreadCpuTimeSupport",
@@ -231,6 +233,13 @@ pub(crate) fn get_verbose_gc(_this: i32) -> Result<bool> {
 /// In nanoseconds. One thread collects, and does nothing else meanwhile.
 pub(crate) fn get_total_gc_cpu_time(_this: i32) -> Result<i64> {
     Ok(gc::history().time.as_nanos() as i64)
+}
+
+/// `sun.management.VMManagementImpl.getTotalCompileTime()J`
+///
+/// In milliseconds, of all threads that compiled.
+pub(crate) fn get_total_compile_time(_this: i32) -> Result<i64> {
+    Ok(jit::compile_time().as_millis() as i64)
 }
 
 /// `sun.management.VMManagementImpl.getProcessId()I`

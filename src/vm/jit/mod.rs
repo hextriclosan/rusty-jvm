@@ -28,12 +28,14 @@ mod policy;
 // the code of a method and what the code calls.
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 mod runtime;
+mod totals;
 #[cfg(feature = "jit")]
 mod translate;
 
 #[cfg(test)]
 pub(crate) use policy::turn_on_for_this_test;
 pub(crate) use policy::OfMethod;
+pub(crate) use totals::{code_memory, compile_time};
 
 use crate::vm::error::Result;
 use crate::vm::method_area::java_class::Refs;
@@ -181,12 +183,17 @@ fn compile_now(method: &FrameMethod, again: bool) {
         let refs = method.refs();
         translated(method, blocks, slots, refs).map(|translated| (found, translated))
     });
+    let took = started.elapsed();
     match compiled {
         Ok(((blocks, ways_in), (compiled, made))) => {
             method.jit().keep(compiled);
-            log::compiled(method, again, (blocks, ways_in), made, started.elapsed());
+            totals::count(took, made.bytes);
+            log::compiled(method, again, (blocks, ways_in), made, took);
         }
-        Err(reason) => log::not_compiled(method, &reason),
+        Err(reason) => {
+            totals::count(took, 0);
+            log::not_compiled(method, &reason);
+        }
     }
 }
 
