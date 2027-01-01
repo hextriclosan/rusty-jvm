@@ -4850,7 +4850,7 @@ fn should_read_and_write_many_buffers_of_a_file_at_once() {
 #[test]
 fn should_send_requests_by_the_http_client() {
     // `java.net.http.HttpClient` and the HTTP server of the JDK in one program: bodies of text,
-    // lines and files, a redirection, 40 requests at once, a time limit and no server
+    // lines and files, a redirection, 10 requests at once, a time limit and no server
     utils::assert_same_as_reference_jvm(
         &[],
         "samples.javacore.net.httpclient.HttpClientExample",
