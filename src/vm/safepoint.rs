@@ -87,22 +87,64 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// Per-thread safepoint state. Held both in the thread's `JavaThread`, for polling, and by the
 /// [`World`], for whoever asks the thread to stop.
+///
+/// Its layout is fixed, for compiled code that reads it (`docs/jit.md` §4.6).
+#[repr(C)]
 pub(crate) struct Safepoint {
     /// Whether the thread is asked to stop at its next poll.
     requested: AtomicBool,
+    /// How far up its stacks the thread may go by a call that compiled code makes, in the numbers of
+    /// `thread_stack::limit_of_calls_by_code`. It is [`NO_CALLS`] while the VM has to see the calls of
+    /// the thread, because it is asked to stop or has to look at the heap: one look at this number
+    /// tells a call everything that can be in its way.
+    limit_of_calls: AtomicI64,
+    /// What the limit is while the VM has to see no call.
+    usual_limit: AtomicI64,
 }
+
+/// The limit that every call is past.
+const NO_CALLS: i64 = i64::MIN;
 
 impl Safepoint {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             requested: AtomicBool::new(false),
+            limit_of_calls: AtomicI64::new(NO_CALLS),
+            usual_limit: AtomicI64::new(NO_CALLS),
         })
+    }
+
+    /// Where the limit of the calls by compiled code is, in bytes from the flag that
+    /// [`Self::requested_flag`] gives.
+    pub(crate) const LIMIT_OF_CALLS_AT: usize = std::mem::offset_of!(Safepoint, limit_of_calls)
+        - std::mem::offset_of!(Safepoint, requested);
+
+    /// Tells how far up its stacks this thread may go by the calls of compiled code.
+    pub(crate) fn set_limit_of_calls(&self, limit: i64) {
+        self.usual_limit.store(limit, Ordering::SeqCst);
+        self.let_code_call();
+    }
+
+    /// Has the VM make the next calls of this thread: the thread has to look at the heap at its
+    /// next poll.
+    pub(crate) fn let_no_code_call(&self) {
+        self.limit_of_calls.store(NO_CALLS, Ordering::SeqCst);
+    }
+
+    /// Lets compiled code make the calls of the thread by itself again, unless it is asked to stop.
+    pub(crate) fn let_code_call(&self) {
+        let usual = self.usual_limit.load(Ordering::SeqCst);
+        self.limit_of_calls.store(usual, Ordering::SeqCst);
+        // whoever asked the thread to stop meanwhile wrote the flag before the limit
+        if self.requested.load(Ordering::SeqCst) {
+            self.let_no_code_call();
+        }
     }
 
     /// Where the flag is that says that the thread was asked to stop: a byte that is zero for
@@ -145,11 +187,13 @@ impl Safepoint {
     }
 
     fn request(&self) {
-        self.requested.store(true, Ordering::Relaxed);
+        self.requested.store(true, Ordering::SeqCst);
+        self.let_no_code_call();
     }
 
     fn withdraw(&self) {
-        self.requested.store(false, Ordering::Relaxed);
+        self.requested.store(false, Ordering::SeqCst);
+        self.let_code_call();
     }
 }
 
@@ -699,6 +743,36 @@ mod tests {
         // SAFETY: as above.
         assert_ne!(unsafe { flag.read() }, 0);
         assert!(safepoint.asked_to_stop());
+    }
+
+    /// Compiled code compares how far up its stacks the thread is with one number: every call is past
+    /// it while the thread is asked to stop, or has to look at the heap.
+    #[test]
+    fn should_have_every_call_past_the_limit_while_the_vm_has_to_see_the_calls() {
+        let safepoint = Safepoint::new();
+        let flag = safepoint.requested_flag();
+        let limit = || {
+            let at = flag.wrapping_add(Safepoint::LIMIT_OF_CALLS_AT);
+            // SAFETY: a field of the safepoint, which lives to the end of the test.
+            unsafe { at.cast::<i64>().read() }
+        };
+        assert_eq!(limit(), NO_CALLS);
+        safepoint.set_limit_of_calls(100);
+        assert_eq!(limit(), 100);
+        safepoint.request();
+        assert_eq!(limit(), NO_CALLS);
+        // what the thread does for itself meanwhile does not take the request back
+        safepoint.let_code_call();
+        safepoint.set_limit_of_calls(200);
+        assert_eq!(limit(), NO_CALLS);
+        safepoint.withdraw();
+        assert_eq!(limit(), 200);
+
+        safepoint.let_no_code_call();
+        assert_eq!(limit(), NO_CALLS);
+        assert!(!safepoint.asked_to_stop());
+        safepoint.let_code_call();
+        assert_eq!(limit(), 200);
     }
 
     /// Runs `body` on a thread of its own that is part of the world, like a Java thread.

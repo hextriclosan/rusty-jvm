@@ -7,18 +7,24 @@
 //!
 //! | In the way of a call | In the way of a return |
 //! |---|---|
-//! | the thread is asked to stop, or the heap is overfull | the frame holds a monitor |
-//! | no room for the frame, on the Java stack or on the machine stack | it is the first frame of a run |
+//! | the thread is asked to stop, or has to look at the heap | the frame has had a monitor |
+//! | the Java stack and the machine stack have no room for the frame, or not much | it is the first frame of a run |
 //! | the slots of the caller are not in the memory of the thread | the slots of the frame are not |
 //! | the method has no code yet | |
 //! | the object of the call is null | |
+//!
+//! The first two are one comparison: of how far up its stacks the thread would be with the limit that
+//! its safepoint has for it, which every call is past while the VM has to see the calls
+//! (`Safepoint::limit_of_calls`). A frame says by one flag whether anything is in the way of its
+//! return (`left_to_the_vm`), and most of a new frame is a copy of what its method keeps
+//! (`FrameMethod::FRAME_AT_ITS_START_AT`).
 
 use super::{frame, Call, Code, Held};
 use crate::vm::execution_engine::opcode::*;
-use crate::vm::execution_engine::thread_stack::frame_bytes;
+use crate::vm::execution_engine::thread_stack::MACHINE_STACK_SHIFT;
 use crate::vm::jit::runtime::{
-    back_from_a_call, method_to_have_inside, methods_of_objects, overfull_flag, words_of_this,
-    ToldBy, LEFT, RETURNED, WAY_TO_THE_FRAMES as WAY,
+    back_from_a_call, method_to_have_inside, methods_of_objects, words_of_this, ToldBy, LEFT,
+    RETURNED, WAY_TO_THE_FRAMES as WAY,
 };
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::slot::Slot;
@@ -42,8 +48,6 @@ const BYTES_OF_A_CALL_BY_AN_INTERFACE: usize = 5;
 /// What a return has to know of the method of the code.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::vm::jit) struct OfTheMethod {
-    /// What a frame of it is charged on the Java stack.
-    pub(in crate::vm::jit) stack_bytes: usize,
     /// Whether its frames are left to the VM: a test stops the code at a return, and the
     /// constructor of `Object` notes an object with a finalizer.
     pub(in crate::vm::jit) by_the_vm: bool,
@@ -55,7 +59,6 @@ pub(in crate::vm::jit) struct OfTheMethod {
 impl OfTheMethod {
     pub(in crate::vm::jit) fn of(method: &FrameMethod) -> Self {
         Self {
-            stack_bytes: frame_bytes(method.locals(), method.operand_stack_slots()),
             by_the_vm: method.is_the_object_constructor(),
             words_of_this: words_of_this(method),
         }
@@ -64,7 +67,6 @@ impl OfTheMethod {
     /// Of a method whose frames are left to the VM: a test stops the code at a return.
     #[cfg(test)]
     pub(in crate::vm::jit) const BY_THE_VM: OfTheMethod = OfTheMethod {
-        stack_bytes: 0,
         by_the_vm: true,
         words_of_this: None,
     };
@@ -112,20 +114,7 @@ pub(super) fn return_(code: &mut Code<'_, '_>, op: u8, depth: usize) {
         .builder
         .ins()
         .iadd_imm_s(next, -i64::from(WAY.bytes_of_a_frame));
-    let caller = code
-        .builder
-        .ins()
-        .iadd_imm_s(own, -i64::from(WAY.bytes_of_a_frame));
-    let oldest = code.load(types::I64, frames, WAY.oldest_at);
-    let entered = code.load(types::I64, own, WAY.entered_monitors_at);
-    let own_slots = code.load(types::I64, own, WAY.own_slots_at);
-    let held = code.load(types::I32, own, WAY.held_monitor_at);
-    let held = code.builder.ins().uextend(types::I64, held);
-    let any = code.builder.ins().bor(entered, own_slots);
-    let any = code.builder.ins().bor(any, held);
-    let any = code.builder.ins().icmp_imm_s(IntCC::NotEqual, any, 0);
-    let is_first = code.builder.ins().icmp(IntCC::Equal, own, oldest);
-    let in_the_way = code.builder.ins().bor(any, is_first);
+    let in_the_way = code.load(types::I8, own, WAY.left_to_the_vm_at);
     let by_the_vm = code.builder.create_block();
     code.builder.set_cold_block(by_the_vm);
     let goes = code.builder.create_block();
@@ -134,33 +123,15 @@ pub(super) fn return_(code: &mut Code<'_, '_>, op: u8, depth: usize) {
         .brif(in_the_way, by_the_vm, &[], goes, &[]);
     code.builder.switch_to_block(goes);
 
-    if slots > 0 {
-        let of_the_caller = code.load(types::I64, caller, WAY.slots_at);
-        let top = code.load(types::I32, caller, WAY.top_at);
-        let top_in_bytes = code.builder.ins().uextend(types::I64, top);
-        let top_in_bytes = code
-            .builder
-            .ins()
-            .imul_imm_s(top_in_bytes, Slot::BYTES as i64);
-        let place = code.builder.ins().iadd(of_the_caller, top_in_bytes);
-        for slot in 0..slots {
-            let held = code.slot(code.of_the_stack(first + slot));
-            code.write_at(place, slot, held);
-        }
-        let top = code.builder.ins().iadd_imm_s(top, slots as i64);
-        code.store(top, caller, WAY.top_at);
+    // the first locals are where the arguments were, on the operand stack of the caller
+    let place = code.first_slot;
+    for slot in 0..slots {
+        let held = code.slot(code.of_the_stack(first + slot));
+        code.write_at(place, slot, held);
     }
-    let no_pc = code
-        .builder
-        .ins()
-        .iconst(types::I32, i64::from(WAY.no_pc as i32));
-    code.store(no_pc, caller, WAY.ex_pc_at);
     code.store(own, frames, WAY.next_at);
-    let used = code.load(types::I64, frames, WAY.stack_used_at);
-    let stack_bytes = code.of_the_method.stack_bytes as i64;
-    let used = code.builder.ins().iadd_imm_s(used, -stack_bytes);
-    code.store(used, frames, WAY.stack_used_at);
-    let returned = code.builder.ins().iconst(types::I64, RETURNED);
+    let returned = RETURNED - slots as i64;
+    let returned = code.builder.ins().iconst(types::I64, returned);
     code.builder.ins().return_(&[returned]);
 
     code.builder.switch_to_block(by_the_vm);
@@ -343,7 +314,6 @@ fn call_of(
     let count = locals + method.operand_stack_slots();
     let to_clear = locals - chunks;
     let first_argument = code.of_the_stack(depth - chunks);
-    let stack_bytes = frame_bytes(locals, method.operand_stack_slots());
 
     let (frames, next) = code.frames_and_the_next();
     let caller = code
@@ -357,103 +327,57 @@ fn call_of(
 
     // what can be in the way, all of it asked before anything is done
     let mut in_the_way: Vec<Value> = Vec::new();
-    let asked = code.load(types::I8, code.stop_flag, 0);
-    let flag = code.number(types::I64, overfull_flag() as usize);
-    let overfull = code.load(types::I8, flag, 0);
-    let either = code.builder.ins().bor(asked, overfull);
-    in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::NotEqual, either, 0));
-    let end = code.load(types::I64, frames, WAY.end_at);
-    in_the_way.push(code.builder.ins().icmp(IntCC::Equal, next, end));
-    let used = code.load(types::I64, frames, WAY.stack_used_at);
-    let used = code.builder.ins().iadd_imm_s(used, stack_bytes as i64);
-    let limit = code.load(types::I64, frames, WAY.stack_limit_at);
+    // how far up the two stacks are with the frame (`thread_stack::limit_of_calls_by_code`)
+    let of_the_frame = i64::from(WAY.bytes_of_a_frame) + (count * Slot::BYTES) as i64;
+    let place = code.builder.ins().iadd(next, slots);
+    let machine_stack = code.builder.ins().get_stack_pointer(types::I64);
+    let machine_stack = code
+        .builder
+        .ins()
+        .ushr_imm_u(machine_stack, i64::from(MACHINE_STACK_SHIFT));
+    let place = code.builder.ins().isub(place, machine_stack);
+    let place = code.builder.ins().iadd_imm_s(place, of_the_frame);
+    let limit = code.load(types::I64, code.stop_flag, WAY.limit_of_calls_at);
     in_the_way.push(
         code.builder
             .ins()
-            .icmp(IntCC::UnsignedGreaterThan, used, limit),
+            .icmp(IntCC::SignedGreaterThan, place, limit),
     );
     let own_slots = code.load(types::I64, caller, WAY.own_slots_at);
     in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::NotEqual, own_slots, 0));
-    let slots_end = code
-        .builder
-        .ins()
-        .iadd_imm_s(slots, (count * Slot::BYTES) as i64);
-    let room_end = code.load(types::I64, frames, WAY.room_end_at);
-    in_the_way.push(
-        code.builder
-            .ins()
-            .icmp(IntCC::UnsignedGreaterThan, slots_end, room_end),
-    );
-    let stack = code.builder.ins().get_stack_pointer(types::I64);
-    let machine_limit = code.load(types::I64, code.context, WAY.machine_stack_limit_at);
-    in_the_way.push(
-        code.builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, stack, machine_limit),
-    );
-    let kept = code.number(types::I64, method.jit().where_the_code_is() as usize);
-    let compiled = code
-        .builder
-        .ins()
-        .atomic_load(types::I64, Code::flags(), kept);
+    let the_method = code.number(types::I64, std::ptr::from_ref(method) as usize);
+    // what is read by the pointer was written before the pointer: no order is asked for
+    let compiled = code.load(types::I64, the_method, WAY.compiled_at);
     in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::Equal, compiled, 0));
     if asks_for_null {
         let object = code.value_of(first_argument);
         in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0));
     }
-    let any = in_the_way
-        .into_iter()
-        .reduce(|one, other| code.builder.ins().bor(one, other));
-    let goes = code.builder.create_block();
     let left = code.builder.create_block();
     code.builder.set_cold_block(left);
-    code.builder
-        .ins()
-        .brif(any.expect("there are some"), by_the_vm, &[], goes, &[]);
+    for is_in_the_way in in_the_way {
+        let goes = code.builder.create_block();
+        code.builder
+            .ins()
+            .brif(is_in_the_way, by_the_vm, &[], goes, &[]);
+        code.builder.switch_to_block(goes);
+    }
 
     // the caller is past the call, with the place of the call noted, and the arguments are gone
-    code.builder.switch_to_block(goes);
     let next_pc = pc + bytes;
     let place = code.number(types::I64, next_pc);
     code.store(place, caller, WAY.pc_at);
-    let place = code.number(types::I32, pc);
-    for at in [WAY.ex_pc_at, WAY.bci_at] {
-        code.store(place, caller, at);
-    }
+    let place = code.number(types::I64, pc | pc << 32);
+    code.store(place, caller, WAY.bci_at);
     let top = code.number(types::I32, first_argument);
     code.store(top, caller, WAY.top_at);
-    // the frame of the method, at its start
-    let none = code.number(types::I64, 0);
-    let bytecode = method.code();
-    for (what, at) in [
-        (std::ptr::from_ref(method) as usize, WAY.method_at),
-        (bytecode.as_ptr() as usize, WAY.bytecode_at),
-        (bytecode.len(), WAY.bytecode_length_at),
-    ] {
-        let what = code.number(types::I64, what);
-        code.store(what, next, at);
-    }
-    for at in [WAY.pc_at, WAY.own_slots_at, WAY.entered_monitors_at] {
-        code.store(none, next, at);
+    // the frame of the method, at its start. It owns nothing, as the place of it says already
+    for at in (0..FrameMethod::BYTES_THAT_ARE_COPIED as i32).step_by(16) {
+        let words = code.load(types::I128, the_method, WAY.frame_at_its_start_at + at);
+        code.store(words, next, at);
     }
     code.store(slots, next, WAY.slots_at);
-    let locals_of_it = code.number(types::I32, locals);
-    for at in [WAY.locals_at, WAY.top_at] {
-        code.store(locals_of_it, next, at);
-    }
-    let count = code.number(types::I32, count);
-    code.store(count, next, WAY.slot_count_at);
-    let zero = code.number(types::I32, 0);
-    for at in [WAY.bci_at, WAY.held_monitor_at] {
-        code.store(zero, next, at);
-    }
-    let no_pc = code
-        .builder
-        .ins()
-        .iconst(types::I32, i64::from(WAY.no_pc as i32));
-    code.store(no_pc, next, WAY.ex_pc_at);
-    let no_note = code.number(types::I8, 0);
-    code.store(no_note, next, WAY.way_in_at);
+    let none = code.number(types::I64, 0);
     for local in 0..to_clear {
         code.store(none, slots, frame::slot_at(chunks + local));
     }
@@ -462,7 +386,6 @@ fn call_of(
         .ins()
         .iadd_imm_s(next, i64::from(WAY.bytes_of_a_frame));
     code.store(after, frames, WAY.next_at);
-    code.store(used, frames, WAY.stack_used_at);
 
     let entry = code.load(types::I64, compiled, WAY.entry_at);
     let call_of_the_code = code.builder.ins().call_indirect(
@@ -471,7 +394,10 @@ fn call_of(
         &[code.context, slots, code.stop_flag, none],
     );
     let gone = code.builder.inst_results(call_of_the_code)[0];
-    let has_returned = code.builder.ins().icmp_imm_s(IntCC::Equal, gone, RETURNED);
+    let has_returned = code
+        .builder
+        .ins()
+        .icmp_imm_s(IntCC::SignedLessThanOrEqual, gone, RETURNED);
     code.builder.ins().brif(has_returned, on, &[], left, &[]);
 
     // the code of the method left in another way: the VM looks where the frames are

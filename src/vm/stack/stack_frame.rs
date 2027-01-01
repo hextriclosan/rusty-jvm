@@ -23,7 +23,7 @@ use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::num::NonZeroI32;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tracing::trace;
 
@@ -63,7 +63,13 @@ pub(crate) struct FrameMethod {
     in_stack_traces: AtomicU8,
     /// What the just-in-time compiler keeps for the method.
     jit: jit::OfMethod,
+    /// The start of a frame of the method, as it is when the method is called: compiled code makes
+    /// a frame by a copy of it. Written once, by [`Self::kept`].
+    frame_at_its_start: [AtomicU64; WORDS_THAT_ARE_COPIED],
 }
+
+/// How many words of a frame compiled code copies to make one: up to where its slots are.
+const WORDS_THAT_ARE_COPIED: usize = 8;
 
 /// No stack trace came by a frame of the method yet.
 const NOT_ASKED: u8 = 0;
@@ -98,6 +104,7 @@ impl FrameMethod {
             native: false,
             in_stack_traces: AtomicU8::new(NOT_ASKED),
             jit: jit::OfMethod::new(),
+            frame_at_its_start: [const { AtomicU64::new(0) }; WORDS_THAT_ARE_COPIED],
         }
     }
 
@@ -165,8 +172,22 @@ impl FrameMethod {
 
     /// The same, for good: where a frame can refer to it.
     pub(crate) fn kept(self) -> &'static Self {
-        Box::leak(Box::new(self))
+        let method: &'static Self = Box::leak(Box::new(self));
+        let words = StackFrame::words_to_copy(method);
+        for (place, word) in method.frame_at_its_start.iter().zip(words) {
+            place.store(word, Ordering::Relaxed);
+        }
+        method
     }
+
+    /// Where the newest compiled code of the method is told, in bytes from the start of this.
+    pub(crate) const COMPILED_AT: usize =
+        std::mem::offset_of!(FrameMethod, jit) + jit::OfMethod::CODE_AT;
+    /// Where the words are that a frame of the method starts with, in bytes from the start of this.
+    pub(crate) const FRAME_AT_ITS_START_AT: usize =
+        std::mem::offset_of!(FrameMethod, frame_at_its_start);
+    /// How many bytes of a frame they are.
+    pub(crate) const BYTES_THAT_ARE_COPIED: usize = WORDS_THAT_ARE_COPIED * size_of::<u64>();
 
     /// What a walk of the stack for the caller of a method goes by, of this method. `found`
     /// finds it by the names of the class and of the method the first time, and it is kept for
@@ -297,6 +318,12 @@ pub(crate) struct StackFrame {
     /// it went backward: that last one is noted only with the compiler on. Whoever looks for
     /// the code takes the note away, and nobody looks without the compiler.
     at_a_way_in: bool,
+    /// Whether only the VM takes the frame away: the code of the method leaves the return to it.
+    /// It is so for a frame that was not made for a call by the frame below, as the first one of
+    /// a run, for one with slots of its own, and for one that got a monitor.
+    left_to_the_vm: bool,
+    /// Nothing: a frame has no byte that is not written, as its start is copied by words.
+    _nothing: [u8; 6],
     /// Where the slots of the frame are: its locals, and after them its operand stack, as far as
     /// it may grow. They are in the [`SlotStack`](crate::vm::stack::slot_stack::SlotStack) of
     /// the thread, or in `own_slots`, and do not move while the frame lives.
@@ -405,76 +432,44 @@ pub struct StackFrames {
     frames: Frames,
     /// Where the slots of the frames go: what the segments below leave of the slots of the thread.
     room: Room,
-    /// What the frames of the thread's Java stack take of it: this segment's, and those of the
-    /// segments below, as they were when it started. See `execution_engine::thread_stack`.
-    stack_used: usize,
-    /// What they may take of it before a call raises `StackOverflowError`.
-    stack_limit: usize,
+    /// How far up the thread's Java stack they may go before a call raises `StackOverflowError`. See
+    /// `execution_engine::thread_stack`.
+    stack_end: usize,
 }
 
 /// Where compiled code finds what it needs of the frames of a run, and of a frame, in bytes from the
 /// start of each.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlacesOfFrames {
-    /// In a [`StackFrames`]: where the next frame goes, the end of the memory for frames, the
-    /// oldest frame of the run, the end of the memory for slots, and the account of the Java stack.
+    /// In a [`StackFrames`]: where the next frame goes.
     pub(crate) next_at: i32,
-    pub(crate) end_at: i32,
-    pub(crate) oldest_at: i32,
-    pub(crate) room_end_at: i32,
-    pub(crate) stack_used_at: i32,
-    pub(crate) stack_limit_at: i32,
-    /// In a [`StackFrame`], its fields.
-    pub(crate) method_at: i32,
-    pub(crate) bytecode_at: i32,
-    pub(crate) bytecode_length_at: i32,
+    /// In a [`StackFrame`], its fields. The `ex_pc` is right after the `bci`, and the two are
+    /// written as one word.
     pub(crate) pc_at: i32,
     pub(crate) bci_at: i32,
-    pub(crate) ex_pc_at: i32,
-    pub(crate) locals_at: i32,
     pub(crate) top_at: i32,
-    pub(crate) slot_count_at: i32,
-    pub(crate) held_monitor_at: i32,
-    pub(crate) way_in_at: i32,
+    pub(crate) left_to_the_vm_at: i32,
     pub(crate) slots_at: i32,
     pub(crate) own_slots_at: i32,
-    pub(crate) entered_monitors_at: i32,
     pub(crate) bytes_of_a_frame: i32,
-    /// The `ex_pc` of a frame that makes no call.
-    pub(crate) no_pc: u32,
 }
 
 impl StackFrames {
-    /// The places, which `repr(C)` fixes. `None` in a field of a frame is all zeros: of a reference
-    /// to a box, and of a number that is never zero.
+    /// The places, which `repr(C)` fixes.
     pub(crate) const PLACES: PlacesOfFrames = {
         use std::mem::offset_of;
         let frames = offset_of!(StackFrames, frames);
-        let room = offset_of!(StackFrames, room);
-        let bytecode = offset_of!(StackFrame, bytecode);
+        assert!(offset_of!(StackFrame, ex_pc) == offset_of!(StackFrame, bci) + 4);
+        assert!(offset_of!(StackFrame, slots) == FrameMethod::BYTES_THAT_ARE_COPIED);
         PlacesOfFrames {
             next_at: (frames + Frames::NEXT_AT) as i32,
-            end_at: (frames + Frames::END_AT) as i32,
-            oldest_at: (frames + Frames::OLDEST_AT) as i32,
-            room_end_at: (room + Room::END_AT) as i32,
-            stack_used_at: offset_of!(StackFrames, stack_used) as i32,
-            stack_limit_at: offset_of!(StackFrames, stack_limit) as i32,
-            method_at: offset_of!(StackFrame, method) as i32,
-            bytecode_at: bytecode as i32,
-            bytecode_length_at: (bytecode + size_of::<usize>()) as i32,
             pc_at: offset_of!(StackFrame, pc) as i32,
             bci_at: offset_of!(StackFrame, bci) as i32,
-            ex_pc_at: offset_of!(StackFrame, ex_pc) as i32,
-            locals_at: offset_of!(StackFrame, locals) as i32,
             top_at: offset_of!(StackFrame, top) as i32,
-            slot_count_at: offset_of!(StackFrame, slot_count) as i32,
-            held_monitor_at: offset_of!(StackFrame, held_monitor) as i32,
-            way_in_at: offset_of!(StackFrame, at_a_way_in) as i32,
+            left_to_the_vm_at: offset_of!(StackFrame, left_to_the_vm) as i32,
             slots_at: offset_of!(StackFrame, slots) as i32,
             own_slots_at: offset_of!(StackFrame, own_slots) as i32,
-            entered_monitors_at: offset_of!(StackFrame, entered_monitors) as i32,
             bytes_of_a_frame: size_of::<StackFrame>() as i32,
-            no_pc: NO_PC,
         }
     };
 
@@ -482,12 +477,11 @@ impl StackFrames {
     /// starts. Its frames and their slots go right after those of the run that it is started
     /// from, and it takes no memory of its own.
     pub fn new_segment() -> Self {
-        let (frames, room, stack_used) = JavaThread::what_a_run_starts_with();
+        let (frames, room) = JavaThread::what_a_run_starts_with();
         StackFrames {
             frames,
             room,
-            stack_used,
-            stack_limit: thread_stack::stack_limit(),
+            stack_end: thread_stack::stack_end(),
         }
     }
 
@@ -510,16 +504,22 @@ impl StackFrames {
     #[cfg(test)]
     pub fn new(frames: Vec<StackFrame>) -> Self {
         StackFrames {
-            stack_used: frames.iter().map(StackFrame::stack_bytes).sum(),
-            stack_limit: usize::MAX,
+            stack_end: usize::MAX,
             frames: Frames::of_no_thread(frames),
             room: Room::NONE,
         }
     }
 
-    /// What the frames of the thread's Java stack take of it, this segment's and those below.
-    pub fn stack_used(&self) -> usize {
-        self.stack_used
+    /// Whether the Java stack has room for one more frame, whose slots end at `slots_end`.
+    #[inline(always)]
+    fn has_stack_for(&self, slots_end: *const Slot) -> bool {
+        // slots that are not in the memory of the thread come after all of it
+        let slots_end = match self.room.has(slots_end.cast_mut(), 0) {
+            true => slots_end,
+            false => self.room.end().cast_const(),
+        };
+        let after = self.frames.next().wrapping_add(1);
+        thread_stack::place_on_stack(after, slots_end) <= self.stack_end && !self.frames.is_full()
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, StackFrame> {
@@ -560,11 +560,9 @@ impl StackFrames {
     ///
     /// [`ErrorKind::StackOverflow`]: crate::vm::error::ErrorKind::StackOverflow
     pub fn new_frame(&mut self, frame: StackFrame) -> Result<()> {
-        let stack_used = self.stack_used + frame.stack_bytes();
-        if stack_used > self.stack_limit || self.frames.is_full() {
+        if !self.has_stack_for(frame.end_of_the_slots()) {
             return Err(Error::stack_overflow());
         }
-        self.stack_used = stack_used;
         jit::count_call(frame.method);
         self.frames.push(frame);
         Ok(())
@@ -624,12 +622,8 @@ impl StackFrames {
         references: &[bool],
     ) -> Result<&mut StackFrame> {
         let (locals, operand_stack) = (method.locals, method.operand_stack);
-        let stack_used = self.stack_used + thread_stack::frame_bytes(locals, operand_stack);
-        if stack_used > self.stack_limit || self.frames.is_full() {
-            return Err(Error::stack_overflow());
-        }
         let no_frame = || Error::new_execution("No stack frame");
-        let caller = self.frames.newest_mut().ok_or_else(no_frame)?;
+        let caller = self.frames.newest().ok_or_else(no_frame)?;
         let from = caller
             .top()
             .checked_sub(references.len())
@@ -638,6 +632,9 @@ impl StackFrames {
         // SAFETY: `from` is not past the slots of the frame.
         let arguments = unsafe { caller.slots.add(from) };
         let count = locals + operand_stack;
+        if !self.has_stack_for(arguments.wrapping_add(count)) {
+            return Err(Error::stack_overflow());
+        }
         let frame = if self.room.has(arguments, count) {
             // SAFETY: the slots from there on are in the memory of the thread. The caller is done
             // with them: its operand stack ends below the arguments from here on.
@@ -653,7 +650,10 @@ impl StackFrames {
                 for local in references.len()..locals {
                     arguments.add(local).write(Slot::Value(0));
                 }
-                StackFrame::at_its_start(method, arguments, count, None, locals)
+                let mut frame = StackFrame::at_its_start(method, arguments, count, None, locals);
+                // what is returned gets where the arguments are: on the operand stack of the caller
+                frame.left_to_the_vm = false;
+                frame
             }
         } else {
             let mut frame = StackFrame::with_own_slots(method, locals, operand_stack);
@@ -670,9 +670,9 @@ impl StackFrames {
             }
             frame
         };
+        let caller = self.frames.newest_mut().ok_or_else(no_frame)?;
         caller.top = from as u32;
 
-        self.stack_used = stack_used;
         jit::count_call(method);
         self.frames.push(frame);
         self.frames.newest_mut().ok_or_else(no_frame)
@@ -747,7 +747,6 @@ impl StackFrames {
         let Some(frame) = self.frames.newest() else {
             return false;
         };
-        self.stack_used -= frame.stack_bytes();
         if let Some(obj_ref) = frame.held_monitor() {
             if !monitor::exit_if_owned(obj_ref) {
                 trace!(
@@ -805,6 +804,41 @@ impl StackFrame {
             locals: locals as u32,
             top: locals as u32,
             at_a_way_in: true,
+            left_to_the_vm: true,
+            _nothing: [0; 6],
+        }
+    }
+
+    /// The words that a frame of `method` starts with when compiled code calls the method, up to
+    /// where its slots are. The code enters the method by itself, so the frame has no note of a
+    /// way in.
+    fn words_to_copy(method: &'static FrameMethod) -> [u64; WORDS_THAT_ARE_COPIED] {
+        let (locals, count) = (method.locals, method.locals + method.operand_stack);
+        // SAFETY: the frame has no slots, and nobody asks it for one.
+        let mut frame =
+            unsafe { Self::at_its_start(method, std::ptr::null_mut(), count, None, locals) };
+        (frame.at_a_way_in, frame.left_to_the_vm) = (false, false);
+        // SAFETY: a frame is longer than these words, is where a word can be, and has no byte
+        // before its slots that is not written.
+        unsafe {
+            std::ptr::from_ref(&frame)
+                .cast::<[u64; WORDS_THAT_ARE_COPIED]>()
+                .read()
+        }
+    }
+
+    /// Writes to `place`, where a frame was, that what comes there owns no slots and no monitors:
+    /// compiled code makes a frame there and writes neither.
+    ///
+    /// # Safety
+    ///
+    /// `place` is a place for a frame, and the one that was there is dropped.
+    #[inline(always)]
+    pub(crate) unsafe fn leaves_nothing_at(place: *mut Self) {
+        // SAFETY: two fields of the place, which hold nothing to drop any more.
+        unsafe {
+            (&raw mut (*place).own_slots).write(None);
+            (&raw mut (*place).entered_monitors).write(None);
         }
     }
 
@@ -896,6 +930,15 @@ impl StackFrame {
     pub(crate) fn value_below_the_top(&self, below: usize) -> Option<i32> {
         let at = self.top().checked_sub(below)?;
         (below > 0 && at >= self.local_count()).then(|| self.slots_of(at, self.top())[0].value())
+    }
+
+    /// A call by the frame has returned, and left `slots` slots on top of the operand stack, which
+    /// are written: the code of the method that was called does not tell the frame by itself.
+    pub(crate) fn got_back_from_a_call(&mut self, slots: u32) {
+        debug_assert!(self.top + slots <= self.slot_count);
+        self.top += slots;
+        self.reset_ex_pc();
+        self.at_a_way_in = true;
     }
 
     /// Whether the frame is at a way in, with the note of it taken away: it is at one once
@@ -1133,6 +1176,7 @@ impl StackFrame {
     pub fn hold_monitor(&mut self, obj_ref: i32) {
         // no object is `null`, whose reference is 0
         self.held_monitor = NonZeroI32::new(obj_ref);
+        self.left_to_the_vm = true;
     }
 
     /// The object whose monitor this frame's `synchronized` method holds, if any.
@@ -1140,14 +1184,10 @@ impl StackFrame {
         self.held_monitor.map(NonZeroI32::get)
     }
 
-    /// What this frame takes of the thread's Java stack. See `execution_engine::thread_stack`.
-    pub fn stack_bytes(&self) -> usize {
-        thread_stack::frame_bytes(self.local_count(), self.slot_count() - self.local_count())
-    }
-
     /// Records that a `monitorenter` of this frame acquired `obj_ref`. See `entered_monitors`.
     pub fn note_monitor_entered(&mut self, obj_ref: i32) {
         self.entered_monitors.get_or_insert_default().push(obj_ref);
+        self.left_to_the_vm = true;
     }
 
     /// Forgets the most recent `monitorenter` of `obj_ref` by this frame, for its `monitorexit`,
@@ -1546,7 +1586,7 @@ mod tests {
         assert!(frame.take_way_in());
     }
 
-    /// Each field of a frame is written at each call.
+    /// A frame is written at each call.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn should_be_eleven_words() {
@@ -1708,41 +1748,34 @@ mod frames_of_calls_tests {
         assert_eq!(caller.operand_stack(), [Slot::Ref(3)]);
     }
 
+    /// The Java stack ends where the frame of a call would just fit: with a byte less the call is
+    /// refused.
     #[test]
-    fn should_charge_the_frame_of_a_call_as_every_other_frame() {
-        let caller = caller_with(&[Slot::Value(4)]);
-        let of_the_caller = caller.stack_bytes();
-        let mut stack_frames = StackFrames::new(vec![caller]);
-        let frame = stack_frames
-            .new_frame_of_a_call(method(8, 4), &[false])
-            .unwrap();
-        let of_the_frame = frame.stack_bytes();
-        assert_eq!(of_the_frame, StackFrame::new(method(8, 4)).stack_bytes());
-        assert_eq!(stack_frames.stack_used(), of_the_caller + of_the_frame);
-        // and gives it back when the frame returns
-        stack_frames.exit_frame();
-        assert_eq!(stack_frames.stack_used(), of_the_caller);
-    }
-
-    #[test]
-    fn should_refuse_the_frame_of_a_call_past_the_limit_with_the_arguments_where_they_were() {
-        let caller = caller_with(&[Slot::Value(1), Slot::Ref(7)]);
-        let of_the_caller = caller.stack_bytes();
-        let frame_bytes = StackFrame::new(method(8, 4)).stack_bytes();
-        let mut stack_frames = StackFrames {
-            frames: Frames::of_no_thread(vec![caller]),
-            room: Room::NONE,
-            stack_used: of_the_caller,
-            stack_limit: of_the_caller + frame_bytes - 1,
-        };
+    fn should_refuse_the_frame_of_a_call_past_the_end_with_the_arguments_where_they_were() {
+        let mut stack_frames = StackFrames::new_segment();
+        let caller = stack_frames.new_frame_of(method(1, 2), &[], &[]).unwrap();
+        caller.push_slot(Slot::Value(1)).unwrap();
+        caller.push_slot(Slot::Ref(7)).unwrap();
+        let slots_end = caller.slots.wrapping_add(2 + 12);
+        let after = stack_frames.frames.next().wrapping_add(1);
+        stack_frames.stack_end = thread_stack::place_on_stack(after, slots_end) - 1;
         let error = stack_frames
             .new_frame_of_a_call(method(8, 4), &[true])
             .unwrap_err();
         assert!(matches!(error.kind(), ErrorKind::StackOverflow));
         assert_eq!(stack_frames.iter().count(), 1);
-        assert_eq!(stack_frames.stack_used(), of_the_caller);
-        let caller = stack_frames.iter().next().unwrap();
+        let caller = stack_frames.last().unwrap();
         assert_eq!(caller.operand_stack(), [Slot::Value(1), Slot::Ref(7)]);
+
+        stack_frames.stack_end += 1;
+        let called = stack_frames
+            .new_frame_of_a_call(method(8, 4), &[true])
+            .unwrap();
+        assert_eq!(called.end_of_the_slots(), slots_end);
+        // and the next one is too much, until this one is gone
+        assert!(stack_frames.new_frame_of(method(0, 0), &[], &[]).is_err());
+        stack_frames.exit_frame();
+        stack_frames.new_frame_of(method(0, 0), &[], &[]).unwrap();
     }
 
     #[test]
@@ -1806,10 +1839,6 @@ mod frames_of_calls_tests {
             assert_eq!(locals_of(frame), vec![Slot::Value(0); locals]);
             assert_eq!(frame.roots().count(), 0);
             assert_eq!(frame.pc(), 0);
-            assert_eq!(
-                frame.stack_bytes(),
-                StackFrame::new(method(locals, operand_stack)).stack_bytes()
-            );
             stack_frames.exit_frame();
         }
     }
@@ -1879,7 +1908,7 @@ mod frames_of_calls_tests {
     #[test]
     fn should_give_a_frame_slots_of_its_own_where_the_thread_has_no_room() {
         let mut stack_frames = StackFrames::new_segment();
-        stack_frames.stack_limit = usize::MAX;
+        stack_frames.stack_end = usize::MAX;
         let bytes = thread_stack::stack_size();
         let caller = stack_frames
             .new_frame_of(method(bytes / Slot::BYTES - 4, 4), &[], &[])
@@ -1899,7 +1928,7 @@ mod frames_of_calls_tests {
         }
     }
 
-    /// Compiled code writes a frame field by field, where the places say.
+    /// Compiled code writes the fields of a frame that change, where the places say.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn should_have_the_fields_of_a_frame_where_compiled_code_writes_them() {
@@ -1924,32 +1953,75 @@ mod frames_of_calls_tests {
         let word = |place: i32| unsafe { at.add(place as usize).cast::<usize>().read() };
         // SAFETY: as above.
         let half = |place: i32| unsafe { at.add(place as usize).cast::<u32>().read() };
-        assert_eq!(word(PLACES.method_at), std::ptr::from_ref(method).addr());
-        assert_eq!(word(PLACES.bytecode_at), method.code().as_ptr().addr());
-        assert_eq!(word(PLACES.bytecode_length_at), 5);
         assert_eq!(word(PLACES.slots_at), frame.slots.addr());
         assert_eq!((word(PLACES.pc_at), half(PLACES.bci_at)), (11, 12));
-        assert_eq!((half(PLACES.ex_pc_at), PLACES.no_pc), (13, NO_PC));
-        assert_eq!((half(PLACES.locals_at), half(PLACES.top_at)), (3, 4));
-        assert_eq!(half(PLACES.slot_count_at), 5);
-        assert_eq!(half(PLACES.held_monitor_at), 17);
+        // the two as one word, whatever the order of bytes of the machine
+        assert_eq!(half(PLACES.bci_at + 4), 13);
+        assert_eq!(half(PLACES.top_at), 4);
         // what is not there is zero
         assert_eq!(word(PLACES.own_slots_at), 0);
-        assert_eq!(word(PLACES.entered_monitors_at), 0);
         // SAFETY: as above.
-        assert_eq!(unsafe { at.add(PLACES.way_in_at as usize).read() }, 1);
-        frame.held_monitor = None;
-        assert_eq!(half(PLACES.held_monitor_at), 0);
+        let left_to_the_vm = unsafe { at.add(PLACES.left_to_the_vm_at as usize).read() };
+        assert_eq!(left_to_the_vm, 1);
 
         let at = std::ptr::from_ref(&frames).cast::<u8>();
         // SAFETY: each place is that of a field of this type in the segment.
         let word = |place: i32| unsafe { at.add(place as usize).cast::<usize>().read() };
         let bytes = PLACES.bytes_of_a_frame as usize;
-        assert_eq!(word(PLACES.next_at), word(PLACES.oldest_at) + bytes);
-        assert_eq!(word(PLACES.stack_used_at), frames.stack_used);
-        assert_eq!(word(PLACES.stack_limit_at), frames.stack_limit);
-        assert!(word(PLACES.end_at) > word(PLACES.next_at));
-        assert!(word(PLACES.room_end_at) > frames.last().unwrap().slots.addr());
+        let newest = std::ptr::from_ref(frames.last().unwrap());
+        assert_eq!(word(PLACES.next_at), newest.addr() + bytes);
+    }
+
+    /// Compiled code makes the frame of a call by a copy of the start of one, and writes where its
+    /// slots are. The rest of a place with no frame in it is zero.
+    #[test]
+    fn should_make_the_frame_of_a_call_by_a_copy_of_its_start() {
+        let method = method(3, 2);
+        let mut frames = StackFrames::new_segment();
+        frames.new_frame_of(method, &[], &[]).unwrap();
+        frames.new_frame_of_a_call(method, &[]).unwrap();
+        let by_the_vm = frames.last_mut().unwrap();
+        // the code is entered by the code that calls
+        assert!(by_the_vm.take_way_in());
+        let place = std::ptr::from_mut(by_the_vm).cast::<u64>();
+        // SAFETY: the first words of a frame, of which no byte is left unwritten.
+        let words = unsafe { place.cast::<[u64; WORDS_THAT_ARE_COPIED]>().read() };
+        let copied: Vec<u64> = method
+            .frame_at_its_start
+            .iter()
+            .map(|word| word.load(Ordering::Relaxed))
+            .collect();
+        assert_eq!(copied, words);
+        by_the_vm.note_monitor_entered(7);
+        frames.exit_frame();
+        // SAFETY: the memory of the thread, in which a frame was.
+        let of_no_frame = |word| unsafe { place.add(word).read() };
+        let after_the_slots = WORDS_THAT_ARE_COPIED + 1;
+        assert_eq!(size_of::<StackFrame>() / 8, after_the_slots + 2);
+        assert_eq!(of_no_frame(after_the_slots), 0);
+        assert_eq!(of_no_frame(after_the_slots + 1), 0);
+    }
+
+    #[test]
+    fn should_leave_to_the_vm_the_frames_that_compiled_code_cannot_take_away() {
+        let method = method(1, 1);
+        let mut frames = StackFrames::new_segment();
+        // the first frame of a run
+        assert!(
+            frames
+                .new_frame_of(method, &[], &[])
+                .unwrap()
+                .left_to_the_vm
+        );
+        let called = frames.new_frame_of_a_call(method, &[]).unwrap();
+        assert!(!called.left_to_the_vm);
+        called.hold_monitor(5);
+        assert!(called.left_to_the_vm);
+        let called = frames.new_frame_of_a_call(method, &[]).unwrap();
+        called.note_monitor_entered(5);
+        assert!(called.forget_monitor_entered(5) && called.left_to_the_vm);
+        // one with slots of its own
+        assert!(StackFrame::new(method).left_to_the_vm);
     }
 
     /// The frames of a run and their slots are where those of the run before it were, and nothing of
@@ -1968,7 +2040,6 @@ mod frames_of_calls_tests {
 
         let mut second = StackFrames::new_segment();
         assert!(second.is_empty());
-        assert_eq!(second.stack_used(), 0);
         let frame = second.new_frame_of(method(4, 2), &[7], &[true]).unwrap();
         assert_eq!(std::ptr::from_ref(frame), oldest);
         assert_eq!(
@@ -1989,7 +2060,7 @@ mod frames_of_calls_tests {
 
         let mut inner = StackFrames::new_segment();
         assert!(inner.is_empty());
-        assert_eq!(inner.stack_used(), outer.stack_used());
+        assert_eq!(inner.height(), outer.height());
         let frame = inner.new_frame_of(method(1, 3), &[9], &[true]).unwrap();
         frame.push(Slot::Ref(10)).unwrap();
         assert_eq!(std::ptr::from_ref(frame), outer.frames_above().as_ptr());
@@ -1999,26 +2070,6 @@ mod frames_of_calls_tests {
 
         assert_eq!(locals_of(below), [Slot::Ref(7), Slot::Value(0)]);
         assert_eq!(below.operand_stack(), [Slot::Ref(8)]);
-    }
-
-    /// A call past the limit pushes nothing and charges nothing, like a frame that was made
-    /// elsewhere.
-    #[test]
-    fn should_refuse_the_frame_of_a_call_past_the_limit() {
-        let frame_bytes = StackFrame::new(method(8, 4)).stack_bytes();
-        let mut stack_frames = StackFrames {
-            frames: Frames::of_no_thread(Vec::new()),
-            room: Room::NONE,
-            stack_used: 0,
-            stack_limit: 2 * frame_bytes - 1,
-        };
-        stack_frames.new_frame_of(method(8, 4), &[], &[]).unwrap();
-        let error = stack_frames
-            .new_frame_of(method(8, 4), &[], &[])
-            .unwrap_err();
-        assert!(matches!(error.kind(), ErrorKind::StackOverflow));
-        assert_eq!(stack_frames.iter().count(), 1);
-        assert_eq!(stack_frames.stack_used(), frame_bytes);
     }
 }
 
@@ -2081,58 +2132,6 @@ mod held_monitor_tests {
         stack_frames.exit_frame();
         assert!(!monitor::holds_lock(LOCKED_OBJECT));
         assert_eq!(JavaThread::take_pending_exception(), None);
-    }
-}
-
-#[cfg(test)]
-mod stack_bytes_tests {
-    use super::*;
-    use crate::vm::error::ErrorKind;
-
-    /// Every way of pushing and popping keeps the segment's account of the thread's stack, each
-    /// frame charged for its own size.
-    #[test]
-    fn should_charge_and_refund_every_frame() {
-        let small = StackFrame::for_test(0, 1).stack_bytes();
-        let large = StackFrame::for_test(8, 4).stack_bytes();
-        assert!(large > small);
-        let mut stack_frames = StackFrames::new(vec![]);
-        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
-        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
-        stack_frames.new_frame(StackFrame::for_test(0, 1)).unwrap();
-        assert_eq!(stack_frames.stack_used(), large + 2 * small);
-        stack_frames.exit_frame();
-        assert_eq!(stack_frames.stack_used(), large + small);
-        stack_frames.propagate_exception();
-        assert_eq!(stack_frames.stack_used(), large);
-        stack_frames.release_held_monitors();
-        assert_eq!(stack_frames.stack_used(), 0);
-        stack_frames.exit_frame(); // nothing left to pop
-        assert_eq!(stack_frames.stack_used(), 0);
-    }
-
-    /// A frame past the limit is refused, and nothing of it is pushed or charged; a frame that
-    /// still fits, as a smaller one may, goes on.
-    #[test]
-    fn should_refuse_a_frame_past_the_limit() {
-        let small = StackFrame::for_test(0, 1).stack_bytes();
-        let large = StackFrame::for_test(8, 4).stack_bytes();
-        let mut stack_frames = StackFrames {
-            frames: Frames::of_no_thread(Vec::new()),
-            room: Room::NONE,
-            stack_used: 1000,
-            stack_limit: 1000 + large + small - 1,
-        };
-        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
-        let error = stack_frames
-            .new_frame(StackFrame::for_test(8, 4))
-            .unwrap_err();
-        assert!(matches!(error.kind(), ErrorKind::StackOverflow));
-        assert_eq!(stack_frames.iter().count(), 1);
-        assert_eq!(stack_frames.stack_used(), 1000 + large);
-        assert!(stack_frames.new_frame(StackFrame::for_test(0, 1)).is_err());
-        stack_frames.exit_frame();
-        stack_frames.new_frame(StackFrame::for_test(8, 4)).unwrap();
     }
 }
 

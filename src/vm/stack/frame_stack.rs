@@ -6,7 +6,6 @@
 //!                      ^ oldest                    ^ next               ^ end
 //! ```
 
-use crate::vm::execution_engine::thread_stack;
 use crate::vm::stack::stack_frame::StackFrame;
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::ops::{Deref, DerefMut};
@@ -24,7 +23,8 @@ const IN_RESERVE: usize = 4096;
 pub(crate) const HEIGHT_OF_A_FRAME: usize = size_of::<StackFrame>();
 
 /// The memory for the frames of one thread. The system gives a page of it when a frame on the
-/// page is first made.
+/// page is first made. A place with no frame in it owns nothing ([`StackFrame::leaves_nothing_at`]):
+/// compiled code counts on that, and does not write so into each frame that it makes.
 #[derive(Debug)]
 pub(crate) struct FrameStack {
     first: NonNull<StackFrame>,
@@ -34,8 +34,18 @@ pub(crate) struct FrameStack {
 impl FrameStack {
     /// For a thread whose frames take `bytes` bytes of Java stack at the most.
     pub(crate) fn for_java_stack(bytes: usize) -> Self {
-        let smallest = thread_stack::frame_bytes(0, 0);
-        Self::with_frames(bytes.min(MOST_JAVA_STACK) / smallest + IN_RESERVE)
+        Self::with_frames(bytes.min(MOST_JAVA_STACK) / HEIGHT_OF_A_FRAME + IN_RESERVE)
+    }
+
+    /// Where the first frame goes.
+    pub(crate) fn start(&self) -> *const StackFrame {
+        self.first.as_ptr()
+    }
+
+    /// How much Java stack there are frames for, whatever size they have, with no frame of those in
+    /// reserve.
+    pub(crate) fn bytes(&self) -> usize {
+        (self.frames - IN_RESERVE) * HEIGHT_OF_A_FRAME
     }
 
     fn with_frames(frames: usize) -> Self {
@@ -90,8 +100,6 @@ pub(crate) struct Frames {
 impl Frames {
     /// Where the fields are that compiled code reads and writes.
     pub(crate) const NEXT_AT: usize = std::mem::offset_of!(Frames, next);
-    pub(crate) const END_AT: usize = std::mem::offset_of!(Frames, end);
-    pub(crate) const OLDEST_AT: usize = std::mem::offset_of!(Frames, oldest);
 
     /// `frames`, of no thread, with room for some more.
     #[cfg(test)]
@@ -115,6 +123,12 @@ impl Frames {
             #[cfg(test)]
             memory: None,
         }
+    }
+
+    /// Where the next frame goes.
+    #[inline(always)]
+    pub(crate) fn next(&self) -> *const StackFrame {
+        self.next
     }
 
     /// Whether the memory of the thread has no room for one more frame.
@@ -168,7 +182,10 @@ impl Frames {
         }
         self.next = self.next.wrapping_sub(1);
         // SAFETY: the newest frame, which is none of these from here on.
-        unsafe { self.next.drop_in_place() }
+        unsafe {
+            self.next.drop_in_place();
+            StackFrame::leaves_nothing_at(self.next);
+        }
     }
 }
 
@@ -254,7 +271,7 @@ mod tests {
     #[test]
     fn should_have_frames_for_a_java_stack_and_for_the_error_of_it() {
         let frames = |bytes| FrameStack::for_java_stack(bytes).frames;
-        assert_eq!(frames(80 * 100), 100 + IN_RESERVE);
+        assert_eq!(frames(HEIGHT_OF_A_FRAME * 100), 100 + IN_RESERVE);
         assert_eq!(frames(usize::MAX), frames(MOST_JAVA_STACK));
     }
 }
