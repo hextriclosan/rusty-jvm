@@ -789,6 +789,9 @@ builtin_natives! {
     "sun/nio/fs/WindowsNativeDispatcher": static fn init() -> int => sn::platform_native_dispatcher::win::init; // JDK 27+
     "sun/nio/fs/WindowsNativeDispatcher": static fn CreateDirectory0(path_ptr: long, sd_ptr: long) -> void => sn::platform_native_dispatcher::win::create_directory0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn GetFileAttributesEx0(name_ptr: long, output_ptr: long) -> void => sn::platform_native_dispatcher::win::get_file_attributes_ex0;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn GetFileInformationByHandle0(handle: long, output_ptr: long) -> void => sn::platform_native_dispatcher::win::get_file_information_by_handle0;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn MoveFileEx0(from_ptr: long, to_ptr: long, flags: int) -> void => sn::platform_native_dispatcher::win::move_file_ex0;
+    "sun/nio/fs/WindowsNativeDispatcher": static fn CopyFileEx0(from_ptr: long, to_ptr: long, flags: int, cancel_ptr: long) -> void => sn::platform_native_dispatcher::win::copy_file_ex0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn DeleteFile0(name_ptr: long) -> void => sn::platform_native_dispatcher::win::delete_file0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn RemoveDirectory0(name_ptr: long) -> void => sn::platform_native_dispatcher::win::remove_directory0;
     "sun/nio/fs/WindowsNativeDispatcher": static fn CreateFile0(name_ptr: long, access: int, share: int, sd_ptr: long, creation_dsp: int, flags: int) -> long => sn::platform_native_dispatcher::win::create_file0;
