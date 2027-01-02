@@ -51,6 +51,7 @@ mod fields;
 pub(in crate::vm::jit) mod frames;
 mod inside;
 mod known;
+mod lambdas;
 mod loads;
 mod math;
 mod objects;
@@ -69,9 +70,10 @@ use super::log::Made;
 use super::policy;
 use super::runtime::{
     call_interface, call_special, call_static, call_virtual, cast, class_of_a_cast, drem, frem,
-    instance_if_there_is_room, layout_of_new, leaves_at, leaves_inside_at, new_instance,
-    overfull_flag, poll, return_, step, step_that_waits, store_a_reference, waits_for_a_constant,
-    way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT, ON,
+    given_by_a_call_site, instance_if_there_is_room, layout_of_new, leaves_at, leaves_inside_at,
+    new_instance, overfull_flag, poll, return_, step, step_that_waits, store_a_reference,
+    waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT,
+    ON,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -138,6 +140,7 @@ pub(in crate::vm::jit) fn waits_for_what_is_not_found(
         INVOKESTATIC => called().is_none_or(|called| called.of_static().is_none()),
         INVOKESPECIAL => called().is_none_or(|called| called.of_special().is_none()),
         INVOKEVIRTUAL | INVOKEINTERFACE => called().is_none(),
+        INVOKEDYNAMIC => given_by_a_call_site(refs, index).is_none(),
         _ => false,
     }
 }
@@ -1336,6 +1339,7 @@ fn in_machine_code(
         || static_fields::translate(code, op, operands, depth)
         || arrays::translate(code, op, pc, depth)
         || objects::translate(code, op, operands, pc, depth)
+        || lambdas::translate(code, op, operands, pc, depth)
         || calls::translate(code, op, operands, pc, depth);
     if goes_on {
         return Some(Flow::On);
@@ -1736,7 +1740,7 @@ mod tests {
             assert!(!waits_for_what_is_not_found(None, op, &[0, 1]), "{op}");
         }
         // an instruction that names no such thing does not wait, nor one that is cut short
-        for op in [NOP, IADD, LDC, GOTO, IRETURN, INVOKEDYNAMIC, ANEWARRAY] {
+        for op in [NOP, IADD, LDC, GOTO, IRETURN, ANEWARRAY] {
             assert!(!waits(op, 1), "{op}");
         }
         assert!(!waits_for_what_is_not_found(Some(refs), GETFIELD, &[0]));

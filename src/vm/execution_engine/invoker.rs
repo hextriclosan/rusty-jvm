@@ -147,6 +147,11 @@ pub(crate) fn arguments_off_the_stack(
     arg_num: usize,
 ) -> Result<Arguments> {
     let stack_frame = last_frame_mut(stack_frames)?;
+    Ok(arguments_off_the_frame(stack_frame, arg_num))
+}
+
+/// [`arguments_off_the_stack`] of the frame `stack_frame`.
+pub(crate) fn arguments_off_the_frame(stack_frame: &mut StackFrame, arg_num: usize) -> Arguments {
     let mut few = [0; FEW_ARGUMENTS];
     let mut many = Vec::new();
     let arguments = match few.get_mut(..arg_num) {
@@ -161,11 +166,11 @@ pub(crate) fn arguments_off_the_stack(
         *argument = stack_frame.pop();
     }
 
-    Ok(if arg_num <= FEW_ARGUMENTS {
+    if arg_num <= FEW_ARGUMENTS {
         Arguments::Few(few, arg_num)
     } else {
         Arguments::Many(many)
-    })
+    }
 }
 
 pub(crate) fn invoke(

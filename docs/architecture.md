@@ -849,8 +849,8 @@ flowchart TD
 ### 5.4 A call through a method handle
 
 `MethodHandle.invokeExact`, `invokeBasic` and `invoke` are natives of the VM, and an
-`invokedynamic` instruction calls the handle its call site was linked to, which is kept with
-the instruction after its first run. All of them come to one function, `invoke_exact`
+`invokedynamic` instruction that is no lambda (§5.8) calls the handle its call site was linked to,
+which is kept with the instruction after its first run. All of them come to one function, `invoke_exact`
 (`vm/system_native/method_handle_natives/invocation.rs`), which calls what the handle is of.
 What that is, the objects of the handle tell: the JDK filled them in when the handle was
 made, and `MethodHandleNatives.resolve` put the method in.
@@ -1086,6 +1086,30 @@ The fields of the handle and of its form are read by where they are (`KnownField
 types of the call are read once for each place in the code. A call that cannot be converted,
 and a call of other types than its own to a handle with exact behavior, throw a
 `WrongMethodTypeException` with the words of the JDK.
+
+### 5.8 A lambda
+
+An `invokedynamic` instruction is linked at its first run: a bootstrap method makes a call site, with
+a method handle that every later run calls. For a lambda and for a reference to a method the
+bootstrap method is one of `LambdaMetafactory`, and the handle can be one of two. The VM looks at the
+handle where it links the call site (`vm/execution_engine/lambda_site.rs`), and keeps what the
+instruction gives by the index of its constant, in the `CallSiteRefs` of the class
+(`vm/method_area/call_site_refs.rs`):
+
+```mermaid
+flowchart LR
+    SITE["the call site<br/>of a lambda"] --> Q{"captures<br/>something?"}
+    Q -- no --> ONE["the handle has<br/>one object bound to it"] --> CONST["the instruction is a constant"]
+    Q -- yes --> CTOR["the handle calls<br/>a constructor"] --> STORES["the instruction is a new object<br/>with its arguments in its fields"]
+```
+
+The constructor is one that the JDK wrote, for a class that is hidden and of this call site only. The
+VM reads its code. If it calls the constructor of `Object`, stores each argument in a field of its own
+class and returns, there is nothing else to run, so the VM makes the object and writes the fields. For
+a constructor with any other code, and for every other `invokedynamic`, the handle is called (§5.4).
+
+The object of a lambda that captures nothing is held for the collector by its handle, which the class
+holds ([garbage_collection.md](garbage_collection.md) §2).
 
 ---
 

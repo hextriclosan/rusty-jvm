@@ -6,6 +6,7 @@ use crate::vm::exception::helpers::{
     throw_null_pointer_exception,
 };
 use crate::vm::execution_engine::common::{last_frame_mut, store_ex_pc};
+use crate::vm::execution_engine::invoke_dynamic_runner::give;
 use crate::vm::execution_engine::invoker::{invoke_from_the_stack, is_called_on_null};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::execution_engine::static_init::StaticInit;
@@ -258,6 +259,15 @@ pub(crate) fn process(code: u8, stack_frames: &mut StackFrames) -> Result<()> {
             store_ex_pc(stack_frames)?;
             let stack_frame = last_frame_mut(stack_frames)?;
             let invokedynamic_index = stack_frame.extract_two_bytes() as u16;
+
+            // a lambda is an object at hand, or a new one: its handle is not called
+            let call_sites = stack_frame.call_site_refs();
+            if let Some(given) = call_sites.and_then(|sites| sites.get(invokedynamic_index)) {
+                if give(stack_frame, given)? {
+                    stack_frame.incr_pc();
+                    return Ok(());
+                }
+            }
             stack_frame.incr_pc();
 
             let klass = CLASSES.get(current_class_name)?;

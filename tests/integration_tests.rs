@@ -5713,6 +5713,29 @@ Army attack power is 222
 }
 
 #[test]
+fn should_make_the_objects_of_lambdas_in_loops() {
+    // Each shape of a lambda, made thousands of times at one place: one that captures nothing is
+    // one object, and one that captures something is a new one each time, with values of every
+    // type in it. Also a method reference with a null receiver, constructors, a lambda that can
+    // be serialized, objects that are kept through collections, and call sites that eight threads
+    // link at once. The output is the same on the reference JVM.
+    assert_success(
+        "samples.javacore.invokedynamic.lambdasinloops.LambdasInLoopsExample",
+        r#"nothing captured: one object true, sum 899970000
+captured numbers: new objects true, sum 257698487775000
+captured of each type: false -73 -31221 j -2999 3297435371700224 749.75 374.875 text [2999, -2999], hash -1667321339
+captured this: 899820000
+constructors: 8999999990000 60000
+inside small methods: 1349955000
+a null receiver: 11880 30
+serializable: true, number 2999
+kept through collections: 300 13515000
+linked by many threads: one object true, thread 0 is late, thread 7 is late
+"#,
+    );
+}
+
+#[test]
 fn should_support_lambdas() {
     assert_success(
         "samples.javacore.invokedynamic.lambda.LambdaExample",
