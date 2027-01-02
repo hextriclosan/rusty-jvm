@@ -5713,6 +5713,25 @@ Army attack power is 222
 }
 
 #[test]
+fn should_let_no_thread_see_an_order_that_java_forbids() {
+    // Two threads that each write a volatile field and then read that of the other; values written
+    // before a volatile write, for who read that; objects with final fields, and lambdas, handed
+    // over by a field, a static field and an array with no lock; the halves of a `long` and of a
+    // `double`; and loops that wait for a volatile field. Each line counts what must not be seen, in
+    // some hundred thousand tries.
+    assert_success(
+        "samples.concurrency.orderofaccesses.OrderOfAccessesExample",
+        r#"neither thread saw the other's volatile write: 0
+nor its write of a volatile field: 0
+older than a volatile told: 0
+objects that were not whole: 0, lambdas: 0
+torn in two: 0
+loops that ended: 20
+"#,
+    );
+}
+
+#[test]
 fn should_make_the_objects_of_lambdas_in_loops() {
     // Each shape of a lambda, made thousands of times at one place: one that captures nothing is
     // one object, and one that captures something is a new one each time, with values of every

@@ -6,7 +6,8 @@
 //! knows the first two when it is made: the word of the field in an instance, and what that
 //! word holds. It goes from the reference to the word by itself, the way the heap goes
 //! (`Code::word_of_an_instance`), and reads or writes the word where it is, in one step that
-//! no other thread gets into:
+//! no other thread gets into, and in the order that a `volatile` field has to have if it is one
+//! (`Code::read_from_the_heap`):
 //!
 //! ```text
 //!  the reference ─▶ its slot ─▶ the object ─▶ what describes it: an instance,
@@ -21,10 +22,10 @@
 //! instruction. A field that the interpreter has not found when the method is compiled goes
 //! by the handler, which finds it.
 
-use super::Code;
+use super::{Code, Written};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::{Kind, HEADER_WORDS};
-use cranelift_codegen::ir::{types, InstBuilder, MemFlagsData};
+use cranelift_codegen::ir::{types, InstBuilder};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is one of this file whose field is found. Returns
@@ -60,13 +61,11 @@ pub(super) fn translate(
     let slot = code.of_the_stack(below);
     let reference = code.value_of(slot);
     let word = code.word_of_an_instance(reference, field.word, pc, depth);
-    // A word is read and written whole, in one step that no other thread gets into, as the
-    // interpreter reads and writes it: a `volatile` field is what it has to be.
+    let is_volatile = code
+        .refs
+        .is_none_or(|refs| refs.fields().is_volatile(index));
     if op == GETFIELD {
-        let held = code
-            .builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::new(), word);
+        let held = code.read_from_the_heap(types::I64, word, is_volatile);
         match field.kind {
             Kind::Wide => code.put_long(slot, held),
             Kind::Reference => {
@@ -87,9 +86,7 @@ pub(super) fn translate(
                 code.builder.ins().uextend(types::I64, value)
             }
         };
-        code.builder
-            .ins()
-            .atomic_store(MemFlagsData::new(), value, word);
+        code.write_to_the_heap(value, word, Written::to(field.kind, is_volatile));
     }
     true
 }
@@ -127,7 +124,7 @@ mod tests {
         let refs = Refs::for_a_test(8);
         for (index, name) in [(NUMBER, "number"), (OTHER, "other"), (WIDE, "wide")] {
             let field = layout.field(CLASS, name).unwrap();
-            refs.fields().note(u16::from(index), field);
+            refs.fields().note(u16::from(index), field, false);
         }
         (layout, refs)
     }

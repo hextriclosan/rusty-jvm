@@ -5,14 +5,14 @@
 //! The interpreter keeps a static field with the class of an instruction that means it, once
 //! the class that declares the field is initialized (`FieldRefs`). The value of the field is
 //! one word, at a place that stays for as long as the VM runs, and the code reads and writes
-//! it there. It does so as the interpreter does, in one step that no other thread gets into
-//! and that every thread sees in one order: a `volatile` field needs that, and nothing tells
-//! the code which field is one.
+//! it there, in one step that no other thread gets into. The field tells whether it is
+//! `volatile`: every thread sees the accesses to such a field in one order
+//! (`Code::read_from_the_heap`).
 //!
 //! A field that is not kept when the method is compiled goes by the handler, which
 //! initializes its class at the moment the interpreter does.
 
-use super::Code;
+use super::{Code, Written};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::runtime::word_of_static;
@@ -30,9 +30,10 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth:
     let Some(field) = kept else {
         return false;
     };
-    let (kind, place) = (field.kind(), word_of_static(field));
+    let (kind, place, is_volatile) = (field.kind(), word_of_static(field), field.is_volatile());
     if op == GETSTATIC {
-        let word = code.word_at(place);
+        let place = code.builder.ins().iconst(types::I64, place as i64);
+        let word = code.read_from_the_heap(types::I64, place, is_volatile);
         let slot = code.of_the_stack(depth);
         match kind {
             Kind::Wide => code.put_long(slot, word),
@@ -63,7 +64,8 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, operands: &[u8], depth:
             code.builder.ins().uextend(types::I64, value)
         }
     };
-    code.put_word_at(place, word);
+    let place = code.builder.ins().iconst(types::I64, place as i64);
+    code.write_to_the_heap(word, place, Written::to(kind, is_volatile));
     true
 }
 

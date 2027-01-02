@@ -323,9 +323,10 @@ array ("A value of another size", §5).
 - **No lock.** An access finds its object by counting off its slot in the table (§1). The
   field itself is an atomic word: a read is one load, a write one store, and a compare and
   swap one instruction.
-- **Ordered like `volatile`.** Every read and write of a field is ordered as strictly as that
-  of a `volatile` one has to be (JLS §17.4.5). The interpreter does not tell the two kinds of
-  field apart.
+- **Ordered like `volatile`** by the interpreter and the natives. Every read and write of a field is
+  ordered as strictly as that of a `volatile` one has to be (JLS §17.4.5). They do not tell the two
+  kinds of field apart. Compiled code does ([jit.md](jit.md) §4.6): the constant of an instruction
+  has whether its field is `volatile` (`FieldRefs::is_volatile`, `FieldValue::is_volatile`).
 
 ### A static field: `getstatic` and `putstatic`
 
@@ -462,7 +463,8 @@ graph LR
 - **A thread that writes an element leaves its neighbours alone**, eight bytes of one word as
   much as two longs (JLS §17.6), and no thread reads half of what another wrote, a `long` and
   a `double` included.
-- **Ordered like `volatile`**, as the fields are (§4).
+- **Ordered like `volatile`** by the interpreter and the natives, as the fields are (§4). To compiled
+  code no element is `volatile`.
 
 ### An instruction on an element
 

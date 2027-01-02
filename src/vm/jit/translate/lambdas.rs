@@ -12,13 +12,13 @@
 //! Every other `invokedynamic`, as the one of a string that is put together of parts, and one
 //! that no instruction has run yet, goes by the handler.
 
-use super::Code;
+use super::{Code, Written};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::runtime::given_by_a_call_site;
 use crate::vm::method_area::call_site_refs::{Captured, Given};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, InstBuilder, MemFlagsData};
+use cranelift_codegen::ir::{types, InstBuilder};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is an `invokedynamic` of a lambda that is linked.
@@ -79,9 +79,8 @@ impl Code<'_, '_> {
         self.known.note_an_instance(made, captured.layout().words());
         for (word, value) in words {
             let at = self.word_of_an_instance(made, word, pc, depth);
-            self.builder
-                .ins()
-                .atomic_store(MemFlagsData::new(), value, at);
+            // no other thread has the object before a reference to it is written
+            self.write_to_the_heap(value, at, Written::Number);
         }
         let slot = self.of_the_stack(below);
         self.put_reference(slot, made);
