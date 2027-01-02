@@ -321,7 +321,7 @@ nothing that tells how to unwind it.
 |---|---|---|
 | **in machine code** | constants, locals, the operand stack, arithmetic, conversions, comparisons, branches, switches, returns; fields and array elements the interpreter has found; the constants of the constant pool that the interpreter has loaded; the methods of the JDK that the compiler knows (§4.4) | machine instructions, and nothing else |
 | **by a small function of the VM** | `new`, the frame of a call, a cast of an object whose class has no place in the table of answers, the store of a reference in an array | a call with what the interpreter found once. No instruction is read and nothing is looked up. |
-| **by the handler** | whatever the interpreter has not found yet; `invokedynamic`, monitors, `athrow`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
+| **by the handler** | whatever the interpreter has not found yet; an `invokedynamic` that is no lambda, monitors, `athrow`, native and `synchronized` methods | a call of the interpreter's handler for the instruction. If the frame is still on top after it, the code goes on. If not, it leaves. |
 | **not at all** | `jsr`, `ret` | nothing: the method stays interpreted |
 
 The third row is what makes the compiler complete: it can compile every method, and what it
@@ -541,7 +541,7 @@ message if it is wrong, is as small as what it does with a right one.
 | is one that the code can tell: the one that the interpreter keeps for the constant of an `invokestatic` or of an `invokespecial`, or that of each class of object that an `invokevirtual` or an `invokeinterface` has met, if they are one or two | the first two name their method for good. A call on an object runs what the class of the object says, so the code asks for the class. |
 | is no native method and no `synchronized` one | those need a frame |
 | has branches that go forward only | with no loop there is no poll |
-| has no `invokedynamic` and no monitor in its blocks that are not cold | they are left to the code of the method |
+| has no `invokedynamic` but that of a lambda, and no monitor in its blocks that are not cold | they are left to the code of the method |
 | needs few frames on any way through it | each costs about a third of a call, and the call has one for all of them |
 
 | | The most |
@@ -687,6 +687,21 @@ The rules for all generated code:
   same code is then right on a big-endian machine. One thing goes by the order of the bytes:
   a slot that the code has whole in a register, as it lies in memory, gives its value by a
   shift (`frame::value_in_whole`).
+
+### 4.7 Lambdas
+
+An `invokedynamic` of a lambda or of a reference to a method calls no method handle
+([architecture.md](architecture.md) §5.8). `translate/lambdas.rs` writes what the interpreter keeps
+for its call site:
+
+| The lambda | The machine code |
+|---|---|
+| captures nothing | the reference to its one object, as a constant |
+| captures something | a call of the function that makes an instance (`runtime::instance_if_there_is_room`), and a store for each thing that it captures. If the heap has no room, the code leaves with the frame as it was, and the interpreter collects the heap and makes the object. |
+
+A method with such an instruction can be inside its callers (§4.4). An `invokedynamic` of another
+kind, as one that puts a string together, goes by the handler. So does one that no instruction has
+run yet: it waits to be linked, and its method is compiled again when it was (§3).
 
 ---
 
@@ -1298,7 +1313,8 @@ In this phase compiled code calls compiled code, as §4.4 tells.
 | **3.2** `invokevirtual`, `invokeinterface` | by the two classes the instruction has kept | a receiver of the first class, of the second, of a third; a null receiver leaves | a fixture with three classes of one interface; a call on null has its helpful message |
 | **3.3** Returns | in machine code. A `synchronized` method returns by the handler, which releases its monitor. | a return of each type, to code and to the loop | a fixture; `call`, `virtual`, `fib`, `map` and `string` of the performance tests |
 
-Native methods, `synchronized` methods and `invokedynamic` stay with the handler.
+Native methods, `synchronized` methods and `invokedynamic` stay with the handler. Lambdas left it
+later (§4.7).
 
 **Done when:** the four runs pass, and the performance tests show the five works faster.
 
@@ -1361,7 +1377,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 580 million now. A tick has to take less than 50 ms for a server to
+counted too: 475 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1378,7 +1394,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | merged ([#1268](https://github.com/hextriclosan/rusty-jvm/pull/1268)) |
 | `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | 35.2 → 33.5 ms, 7% fewer machine instructions. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | merged ([#1278](https://github.com/hextriclosan/rusty-jvm/pull/1278)) |
 | the code of the methods in one piece of memory (§6) | 32.2 → 31.1 ms: the processor takes 4% fewer cycles for an instruction. A start of a small program under `-Xcomp` has its 5.2 MB of machine code in 5.3 MB of memory, where it took 51 MB | merged ([#1288](https://github.com/hextriclosan/rusty-jvm/pull/1288)) |
-| calls that the VM makes for compiled code: on objects of many methods, and of lambdas | | next |
+| lambdas in machine code (§4.7) | 30.9 → 25.3 ms, 12% fewer machine instructions. An object of a lambda: 3,301 → 685 machine instructions | merged ([#1290](https://github.com/hextriclosan/rusty-jvm/pull/1290)) |
+| calls that the VM makes for compiled code: on objects of many methods | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
 

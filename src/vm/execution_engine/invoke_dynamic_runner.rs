@@ -1,19 +1,23 @@
 use crate::vm::commons::tables::DashMap;
 use crate::vm::error::{Error, Result};
+use crate::vm::execution_engine::common::last_frame_mut;
 use crate::vm::execution_engine::dynamic_constant::static_arguments;
 use crate::vm::execution_engine::executor::Executor;
-use crate::vm::execution_engine::invoker::arguments_off_the_stack;
+use crate::vm::execution_engine::invoker::{arguments_off_the_frame, arguments_off_the_stack};
+use crate::vm::execution_engine::lambda_site::given_by;
 use crate::vm::execution_engine::ldc_resolution_manager::{
     build_methodtype_ref, resolve_method_handle,
 };
 use crate::vm::execution_engine::string_pool_helper::StringPoolHelper;
+use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::{clazz_ref, ref_arg_chunks};
 use crate::vm::jni::java_thread::{JavaThread, TempRootsGuard};
+use crate::vm::method_area::call_site_refs::Given;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::primitives_helper::name_of_type;
 use crate::vm::stack::slot::Slot;
-use crate::vm::stack::stack_frame::StackFrames;
+use crate::vm::stack::stack_frame::{StackFrame, StackFrames};
 use crate::vm::stack::stack_value::StackValueKind;
 use crate::vm::system_native::method_handle_natives::invocation::invoke_exact;
 use crate::vm::system_native::method_handle_natives::types::ReferenceKind;
@@ -40,6 +44,26 @@ impl InvokeDynamicRunner {
     }
 }
 
+/// Puts what a call site gives onto the operand stack of `stack_frame`, in the place of the
+/// arguments. Returns whether it did: what the handle of the call site returns has to be asked
+/// of the handle.
+pub(crate) fn give(stack_frame: &mut StackFrame, given: &Given) -> Result<bool> {
+    match given {
+        Given::Object(reference) => stack_frame.push(Slot::Ref(*reference))?,
+        Given::Instance(captured) => {
+            // a collection finds the arguments in the frame, and they leave it after
+            gc::make_room(captured.layout().size())?;
+            let arguments = arguments_off_the_frame(stack_frame, captured.chunks());
+            let instance = captured.instance(&arguments).ok_or_else(|| {
+                Error::new_execution("the object of a lambda has no place for an argument")
+            })?;
+            stack_frame.push(Slot::Ref(HEAP.create_instance(instance)))?;
+        }
+        Given::ByTheHandle => return Ok(false),
+    }
+    Ok(true)
+}
+
 #[derive(Debug, new, CopyGetters, Getters)]
 struct ResolvedMethod {
     #[get_copy = "pub"]
@@ -47,6 +71,9 @@ struct ResolvedMethod {
     /// Which chunks of the arguments of the call site hold a reference: one for each chunk.
     #[get = "pub"]
     argument_references: Box<[bool]>,
+    /// What the call site gives, if that can be told without a call of the handle.
+    #[get = "pub"]
+    given: Given,
 }
 
 /// Contains all relevant metadata required to resolve an `invokedynamic` call site.
@@ -117,6 +144,13 @@ impl InvokeDynamicRunner {
         invokedynamic_index: u16,
     ) -> Result<()> {
         let resolved_method = self.resolved(current_class_name, invokedynamic_index)?;
+        let given = resolved_method.given();
+        if let Some(call_sites) = last_frame_mut(stack_frames)?.call_site_refs() {
+            call_sites.keep(invokedynamic_index, given.clone());
+        }
+        if give(last_frame_mut(stack_frames)?, given)? {
+            return Ok(());
+        }
 
         let method_handle_dynamic_invoked_ref =
             resolved_method.method_handle_dynamic_invoked_ref();
@@ -164,9 +198,17 @@ impl InvokeDynamicRunner {
         let (args, _roots) = Self::prepare_args(current_class_name, &bootstrap_info)?;
         let method_handle_dynamic_invoked_ref = Self::build_method_handle_dynamic_invoked(&args)?;
 
+        let references: Box<[bool]> =
+            ref_arg_chunks(&bootstrap_info.invoke_dynamic_descriptor().parse()?, false)?.into();
+        let given = given_by(
+            bootstrap_info.bootstrap_method_class(),
+            method_handle_dynamic_invoked_ref,
+            references.len(),
+        )?;
         Ok(ResolvedMethod::new(
             method_handle_dynamic_invoked_ref,
-            ref_arg_chunks(&bootstrap_info.invoke_dynamic_descriptor().parse()?, false)?.into(),
+            references,
+            given,
         ))
     }
 

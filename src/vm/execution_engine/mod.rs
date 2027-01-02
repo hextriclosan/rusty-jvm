@@ -5,6 +5,7 @@ pub(crate) mod engine;
 pub(crate) mod executor;
 pub(crate) mod invoke_dynamic_runner;
 pub(crate) mod invoker;
+mod lambda_site;
 pub(crate) mod ldc_resolution_manager;
 pub(crate) mod opcode;
 mod ops_comparison_processor;

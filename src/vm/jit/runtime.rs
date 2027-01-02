@@ -17,6 +17,7 @@ use crate::vm::heap::java_instance::{
 };
 use crate::vm::heap::layout::Layout;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::call_site_refs::Given;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::constant_refs::Loaded;
 use crate::vm::method_area::field::FieldValue;
@@ -1256,6 +1257,12 @@ pub(super) fn word_of_static(field: &FieldValue) -> usize {
 /// initialized. `None` if nothing is kept yet.
 pub(super) fn layout_of_new(refs: &Refs, index: u16) -> Option<&'static Layout> {
     refs.classes().kept(index)?.of_new()
+}
+
+/// What the call site gives that the constant at `index` names, of the class that `refs` is of.
+/// `None` if it is not linked yet.
+pub(super) fn given_by_a_call_site(refs: &'static Refs, index: u16) -> Option<&'static Given> {
+    refs.call_sites().get(index)
 }
 
 /// The class that the interpreter keeps for the constant at `index`, of the class that `refs`

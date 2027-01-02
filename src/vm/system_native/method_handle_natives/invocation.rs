@@ -33,6 +33,7 @@ use std::sync::Arc;
 const METHOD_HANDLE: &str = "java/lang/invoke/MethodHandle";
 const DIRECT_METHOD_HANDLE: &str = "java/lang/invoke/DirectMethodHandle";
 const BOUND_METHOD_HANDLE: &str = "java/lang/invoke/BoundMethodHandle";
+const OF_ONE_OBJECT: &str = "java/lang/invoke/BoundMethodHandle$Species_L";
 const CALL_SITE: &str = "java/lang/invoke/CallSite";
 const MUTABLE_CALL_SITE: &str = "java/lang/invoke/MutableCallSite";
 
@@ -52,6 +53,9 @@ static STATIC_OFFSET: KnownField = KnownField::new(
     "java/lang/invoke/DirectMethodHandle$StaticAccessor",
     "staticOffset",
 );
+/// What a handle returns that returns the same object each time: a handle with a form, with that
+/// object bound to it.
+static BOUND: KnownField = KnownField::new(OF_ONE_OBJECT, "argL0");
 static TYPE: KnownField = KnownField::new(METHOD_HANDLE, "type");
 static FORM: KnownField = KnownField::new(METHOD_HANDLE, "form");
 static VMENTRY: KnownField = KnownField::new("java/lang/invoke/LambdaForm", "vmentry");
@@ -213,6 +217,34 @@ pub fn invoke_exact(handle_ref: i32, method_args: &[i32]) -> Result<()> {
             HEAP.get_instance_name(handle_ref)?
         ),
     }
+}
+
+/// The object that is bound to the handle `handle_ref`, if it is one with an object and nothing
+/// else. A handle that `MethodHandles.constant` made returns that object.
+pub(crate) fn constant_of(handle_ref: i32) -> Result<Option<i32>> {
+    if HEAP.get_instance_name(handle_ref)? != OF_ONE_OBJECT {
+        return Ok(None);
+    }
+    BOUND.reference(handle_ref).map(Some)
+}
+
+/// The constructor that the handle `handle_ref` calls on a new object, with the class of the object,
+/// if it is a handle of a constructor of that class.
+pub(crate) fn constructor_called_by(
+    handle_ref: i32,
+) -> Result<Option<(Arc<JavaClass>, Arc<JavaMethod>)>> {
+    if Kind::of(handle_ref) != Kind::Direct {
+        return Ok(None);
+    }
+    let member_name_ref = MEMBER.reference(handle_ref)?;
+    if MemberName::reference_kind_of(member_name_ref)? != REF_newInvokeSpecial {
+        return Ok(None);
+    }
+    let class = klass(INSTANCE_CLASS.reference(handle_ref)?)?;
+    let resolved = MemberName::resolved_method_of(member_name_ref)?;
+    Ok(resolved
+        .filter(|(declared_by, _)| Arc::ptr_eq(declared_by, &class))
+        .map(|(_, constructor)| (class, Arc::clone(constructor))))
 }
 
 fn direct_method_handle_invocation(handle_ref: i32, method_args: &[i32]) -> Result<()> {

@@ -7,15 +7,17 @@
 //! agrees on.
 
 use super::known::known;
-use super::{frames, waits_for_what_is_not_found};
+use super::{calls_at_every_poll, frames, waits_for_what_is_not_found};
 use crate::vm::execution_engine::bytecode::{go_on_from, instruction_length};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{moved, Blocks, Constants};
 use crate::vm::jit::runtime::{
-    class_of_a_cast, has_met_a_class, is_get_class, layout_of_new, loaded_constant,
-    method_of_the_class, method_to_have_inside, methods_of_objects, notes_a_finalizer, ToldBy,
+    class_of_a_cast, given_by_a_call_site, has_met_a_class, is_get_class, layout_of_new,
+    loaded_constant, method_of_the_class, method_to_have_inside, methods_of_objects,
+    notes_a_finalizer, ToldBy,
 };
+use crate::vm::method_area::call_site_refs::Given;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::MethodRef;
 use crate::vm::stack::stack_frame::FrameMethod;
@@ -640,6 +642,12 @@ impl Run<'_> {
                 self.plan.makes_frames = true;
                 return Some(());
             }
+            INVOKEDYNAMIC => match given_by_a_call_site(self.refs, index()?)? {
+                Given::Object(_) => {}
+                // where the heap has no room, the code leaves
+                Given::Instance(_) if !calls_at_every_poll() => self.can_fail(pc),
+                _ => return None,
+            },
             NEWARRAY | ANEWARRAY => self.in_a_frame(pc, Returns::Reference)?,
             IDIV | LDIV | IREM | LREM => self.can_fail(pc),
             IADD..=LXOR => {}
@@ -989,8 +997,12 @@ impl Constants for Found {
         Some((called.argument_chunks(), returns.slots()))
     }
 
-    fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
-        None
+    fn dynamic_call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        match given_by_a_call_site(self.0, index)? {
+            Given::Object(_) => Some((0, 1)),
+            Given::Instance(captured) => Some((captured.chunks(), 1)),
+            Given::ByTheHandle => None,
+        }
     }
 }
 

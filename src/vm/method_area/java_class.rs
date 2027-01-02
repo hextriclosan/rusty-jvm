@@ -4,6 +4,7 @@ use crate::vm::execution_engine::invoke_dynamic_runner::InvokeDynamicRunner;
 use crate::vm::gc::finalization;
 use crate::vm::heap::layout::{Kind, Layout, WORD_BYTES};
 use crate::vm::heap::object_size;
+use crate::vm::method_area::call_site_refs::CallSiteRefs;
 use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::constant_refs::ConstantRefs;
 use crate::vm::method_area::field::{FieldInfo, FieldValue};
@@ -119,14 +120,15 @@ pub(crate) struct JavaClass {
 }
 
 /// What the instructions of one class were found to mean: the fields they read and write, the
-/// methods they call, the classes they make instances of and cast to, and the constants they
-/// load. The frames of the class have it at hand.
+/// methods they call, the classes they make instances of and cast to, the constants they load,
+/// and what their call sites give. The frames of the class have it at hand.
 #[derive(Debug)]
 pub(crate) struct Refs {
     fields: FieldRefs,
     methods: MethodRefs,
     classes: ClassRefs,
     constants: ConstantRefs,
+    call_sites: CallSiteRefs,
 }
 
 impl Refs {
@@ -139,6 +141,7 @@ impl Refs {
             methods: MethodRefs::new(constants, 0..constants),
             classes: ClassRefs::new(constants, 0..constants),
             constants: ConstantRefs::new(constants, []),
+            call_sites: CallSiteRefs::new(0..constants),
         }))
     }
 
@@ -154,6 +157,7 @@ impl Refs {
             methods: MethodRefs::new(constants, 0..constants),
             classes: ClassRefs::new(constants, 0..constants),
             constants: ConstantRefs::new(constants, loads),
+            call_sites: CallSiteRefs::new(0..constants),
         }))
     }
 
@@ -163,6 +167,10 @@ impl Refs {
 
     pub(crate) fn constants(&self) -> &ConstantRefs {
         &self.constants
+    }
+
+    pub(crate) fn call_sites(&self) -> &CallSiteRefs {
+        &self.call_sites
     }
 
     pub(crate) fn fields(&self) -> &FieldRefs {
@@ -813,11 +821,15 @@ impl JavaClass {
                     _ => None,
                 }
             });
+            let of_call_sites = (0..constants).filter(|index| {
+                self.constant_pool.tag_at(*index) == Some(ConstantTag::InvokeDynamic)
+            });
             Box::leak(Box::new(Refs {
                 fields: FieldRefs::new(constants, of_fields),
                 methods: MethodRefs::new(constants, of_methods),
                 classes: ClassRefs::new(constants, of_classes),
                 constants: ConstantRefs::new(constants, of_loads),
+                call_sites: CallSiteRefs::new(of_call_sites),
             }))
         })
     }

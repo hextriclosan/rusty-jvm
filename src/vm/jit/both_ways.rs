@@ -20,6 +20,7 @@ use crate::vm::heap::java_instance::JavaInstance;
 use crate::vm::heap::layout::testing::layout;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::call_site_refs::Given;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::java_class::Refs;
@@ -68,8 +69,11 @@ impl Constants for EachCallGivesAnInt {
         Some((called.argument_chunks(), returned))
     }
 
-    fn dynamic_call_slots(&self, _: u16) -> Option<(usize, usize)> {
-        None
+    fn dynamic_call_slots(&self, index: u16) -> Option<(usize, usize)> {
+        match self.0?.call_sites().get(index) {
+            Some(Given::Instance(captured)) => Some((captured.chunks(), 1)),
+            _ => Some((0, 1)),
+        }
     }
 }
 

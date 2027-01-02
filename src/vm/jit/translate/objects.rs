@@ -31,7 +31,7 @@ use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Layout;
 use crate::vm::jit::runtime::{class_of_a_cast, layout_of_new, IS_ONE, NOT_TOLD};
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, BlockArg, InstBuilder};
+use cranelift_codegen::ir::{types, BlockArg, InstBuilder, Value};
 
 /// Writes the machine code of the instruction `op` at `pc` with the operands `operands`, for
 /// an operand stack of `depth` slots, if it is one of this file whose class is kept. Returns
@@ -81,6 +81,28 @@ pub(super) fn translate(
 }
 
 impl Code<'_, '_> {
+    /// Writes a call of the function that makes an instance with the layout `layout`, and looks at
+    /// no frame. The reference that it returns is zero if the heap has no room.
+    pub(super) fn instance_with_no_frame(&mut self, layout: &'static Layout) -> Value {
+        let (signature, address) = self.of_new_with_no_frame;
+        let function = self.builder.ins().iconst(types::I64, address as i64);
+        let of_class = std::ptr::from_ref(layout) as i64;
+        let of_class = self.builder.ins().iconst(types::I64, of_class);
+        let nothing = self.builder.ins().iconst(types::I64, 0);
+        let arguments = [self.context, of_class, nothing];
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &arguments);
+        let reference = self.builder.inst_results(call)[0];
+        self.builder.ins().ireduce(types::I32, reference)
+    }
+
+    /// Whether the heap is collected at every poll (`-XX:+GCStressAtSafepoints`).
+    pub(super) fn collects_at_every_poll(&self) -> bool {
+        self.stress
+    }
+
     /// Writes a `new` of the class with the layout `layout`, for the instruction at `pc`, which the
     /// method runs with an operand stack of `depth` slots.
     fn new_instance(&mut self, layout: &'static Layout, pc: usize, depth: usize) {
@@ -89,18 +111,7 @@ impl Code<'_, '_> {
         let made = self.builder.append_block_param(done, types::I32);
         // with a collection at every poll, every instance is made with the frame there
         if !self.stress {
-            let (signature, address) = self.of_new_with_no_frame;
-            let function = self.builder.ins().iconst(types::I64, address as i64);
-            let of_class = std::ptr::from_ref(layout) as i64;
-            let of_class = self.builder.ins().iconst(types::I64, of_class);
-            let nothing = self.builder.ins().iconst(types::I64, 0);
-            let arguments = [self.context, of_class, nothing];
-            let call = self
-                .builder
-                .ins()
-                .call_indirect(signature, function, &arguments);
-            let reference = self.builder.inst_results(call)[0];
-            let reference = self.builder.ins().ireduce(types::I32, reference);
+            let reference = self.instance_with_no_frame(layout);
             let collects = self.builder.create_block();
             self.builder.set_cold_block(collects);
             let reference_is_there = [BlockArg::Value(reference)];

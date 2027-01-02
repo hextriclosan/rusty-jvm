@@ -4,6 +4,7 @@ use crate::vm::heap::by_class::ByClass;
 use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::jit;
 use crate::vm::jni::java_thread::JavaThread;
+use crate::vm::method_area::call_site_refs::CallSiteRefs;
 use crate::vm::method_area::class_refs::ClassRefs;
 use crate::vm::method_area::constant_refs::ConstantRefs;
 use crate::vm::method_area::field_refs::FieldRefs;
@@ -987,6 +988,11 @@ impl StackFrame {
     /// Where the classes the instructions of this frame name are kept once found, if anywhere.
     pub(crate) fn class_refs(&self) -> Option<&'static ClassRefs> {
         self.method.refs.map(Refs::classes)
+    }
+
+    /// Where what the call sites of this frame give is kept once they are linked, if anywhere.
+    pub(crate) fn call_site_refs(&self) -> Option<&'static CallSiteRefs> {
+        self.method.refs.map(Refs::call_sites)
     }
 
     /// Where the constants the instructions of this frame load are kept once found, if
