@@ -599,7 +599,35 @@ pub(crate) struct StoppedWorld {
     _safe: Safe,
 }
 
+/// What a thread of a stopped world holds by itself, and where it is.
+pub(crate) struct StoppedThread {
+    /// The `java.lang.Thread`, zero for a thread that has none yet.
+    pub(crate) thread_ref: i32,
+    /// The references it holds, those of its native code among them.
+    pub(crate) roots: Vec<i32>,
+    /// Where each of its frames is, the oldest first.
+    pub(crate) frames: Vec<FramePlace>,
+}
+
 impl StoppedWorld {
+    /// The threads of the world, in no order.
+    pub(crate) fn threads(&self) -> Vec<StoppedThread> {
+        let world = WORLD.lock();
+        let threads = world.mutators.values().map(|mutator| {
+            let on_file = mutator.on_file.as_ref();
+            let mut roots = on_file.map_or_else(Vec::new, |on_file| on_file.roots.clone());
+            if let Some(locals) = &mutator.locals {
+                roots.extend(locals.lock().targets());
+            }
+            StoppedThread {
+                thread_ref: mutator.thread_ref,
+                roots,
+                frames: on_file.map_or_else(Vec::new, |on_file| on_file.places.clone()),
+            }
+        });
+        threads.collect()
+    }
+
     /// Every object the threads of the world keep alive.
     pub(crate) fn roots(&self) -> &[i32] {
         &self.roots

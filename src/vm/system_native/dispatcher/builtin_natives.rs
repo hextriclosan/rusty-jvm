@@ -111,6 +111,7 @@ native_types! {
     memory_manager_array      : i32  | "[Ljava/lang/management/MemoryManagerMXBean;";
     memory_pool_array         : i32  | "[Ljava/lang/management/MemoryPoolMXBean;";
     thread_array              : i32  | "[Ljava/lang/Thread;";
+    diagnostic_command_info_array : i32 | "[Lcom/sun/management/internal/DiagnosticCommandInfo;";
     stack_trace_elements_array : i32 | "[[Ljava/lang/StackTraceElement;";
     thread_info_array         : i32  | "[Ljava/lang/management/ThreadInfo;";
     flag_array                : i32  | "[Lcom/sun/management/internal/Flag;";
@@ -952,6 +953,11 @@ builtin_natives! {
     "sun/management/ThreadImpl": static fn resetPeakThreadCount0() -> void => sn::management::threads::reset_peak_thread_count0;
     "sun/management/ThreadImpl": static fn findMonitorDeadlockedThreads0() -> thread_array => sn::management::threads::find_monitor_deadlocked_threads0;
     "sun/management/ThreadImpl": static fn findDeadlockedThreads0() -> thread_array => sn::management::threads::find_deadlocked_threads0;
+    "com/sun/management/internal/HotSpotDiagnostic": instance fn dumpHeap0(path: string, live: boolean) -> void => sn::management::diagnostics::dump_heap0;
+    "com/sun/management/internal/DiagnosticCommandImpl": instance fn setNotificationEnabled(enabled: boolean) -> void => sn::management::diagnostics::set_notification_enabled;
+    "com/sun/management/internal/DiagnosticCommandImpl": instance fn getDiagnosticCommands() -> string_array => sn::management::diagnostics::get_diagnostic_commands;
+    "com/sun/management/internal/DiagnosticCommandImpl": instance fn getDiagnosticCommandInfo(commands: string_array) -> diagnostic_command_info_array => sn::management::diagnostics::get_diagnostic_command_info;
+    "com/sun/management/internal/DiagnosticCommandImpl": instance fn executeDiagnosticCommand(command: string) -> string => sn::management::diagnostics::execute_diagnostic_command;
     "com/sun/management/internal/Flag": static fn initialize() -> void => sn::management::options::initialize;
     "com/sun/management/internal/Flag": static fn getInternalFlagCount() -> int => sn::management::options::get_internal_flag_count;
     "com/sun/management/internal/Flag": static fn getAllFlagNames() -> string_array => sn::management::options::get_all_flag_names;
