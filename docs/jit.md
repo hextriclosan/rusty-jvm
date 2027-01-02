@@ -437,6 +437,14 @@ With a collection at every poll, every call goes by the VM, which counts it.
   objects made the heap overfull, gets a limit that every call is past. The limit allows as much
   as is safe for either stack (`thread_stack::limit_of_calls_by_code`), so a very deep recursion goes by
   the VM for the last part of its way: the VM asks for each stack by itself.
+- **Where the next frame goes is in a register.** The code is handed the place, which is right after
+  the frame of the method for as long as the method runs (`Code::next`). Each call and each return
+  writes the place for the VM, and none reads it: the processor would have to wait for the write of the
+  call before.
+- **A call enters at the start.** The code asks for its first block before anything else. Only the
+  loop enters at another one, which the code finds by its number.
+- **Where the code of a method starts is one load away** (`FrameMethod::ENTRY_AT`), zero while the
+  method has none.
 - **A frame is a copy.** A method keeps the first eight words of a frame of it, as they are when it is
   called (`FrameMethod::FRAME_AT_ITS_START_AT`). The code copies them by four loads and four stores,
   and writes only where the slots are. A place with no frame in it says that it owns no slots and no
@@ -638,10 +646,10 @@ there, and it gets no code of its own by them.
 ### 4.5 Polls
 
 Compiled code polls where the interpreter's count of instructions does not reach: at every
-branch that does not go forward. A poll is two loads and a branch: the flag of the thread,
-which asks it to stop, and the flag of the heap, which says that it is overfull. Only when
-one is set does the code call the VM (`runtime::poll`), which writes the frame back. The
-code gets where the flag of its thread is as it is entered.
+branch that does not go forward. A poll looks at two flags: that of the thread, which asks it
+to stop, and that of the heap, which says that it is overfull. Only when one is set does the
+code call the VM (`runtime::poll`), which writes the frame back. The flag of the thread is in its
+safepoint, which the code finds by the context that it is handed.
 
 | Why the code calls | What the VM does |
 |---|---|
@@ -670,7 +678,7 @@ Generated code can read only memory whose layout is fixed:
 | the frames of a run | `StackFrames` and `StackFrame` have a fixed layout. The code gets where each field is as it is made (`StackFrames::PLACES`), and where the frames are from the context. |
 | the code of another method | a pointer at a fixed place, null until the method has code, read at each call: code that is made later is called from then on |
 | the pc, the depth of the operand stack | not read: the compiler knows both at every instruction, and hands them to the VM with each call |
-| the flag of a poll | its address, in what the code is handed |
+| the flag of a poll, and the limit of a call | in the safepoint of the thread, one load from what the code is handed |
 | an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words. Where it is tells the class of the object. An array has its length before its elements. |
 | the table of the heap | a plain array of pointers to objects, one for each reference ([object_layout.md](object_layout.md) §1). The code gets where it is when it is made. |
 | a static field | a word at a fixed place, read and written there once its class is initialized |
@@ -1431,7 +1439,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | lambdas in machine code (§4.7) | 30.9 → 25.3 ms, 12% fewer machine instructions. An object of a lambda: 3,301 → 685 machine instructions | merged ([#1290](https://github.com/hextriclosan/rusty-jvm/pull/1290)) |
 | calls on objects of many classes, each with a method of its own (§4.4) | 26.2 → 21.9 ms, 18% fewer machine instructions. A call on objects of twelve classes: 667 → 187 machine instructions | merged ([#1291](https://github.com/hextriclosan/rusty-jvm/pull/1291)) |
 | fields that are not `volatile` read and written plainly (§4.6) | 21.3 → 20.2 ms: the processor takes 5% fewer cycles | merged ([#1294](https://github.com/hextriclosan/rusty-jvm/pull/1294)) |
-| the class of an object told by where its layout is (§4.4): no load of what describes the object before a call | 20.6 → 20.3 ms, 2% fewer machine instructions | open ([#1295](https://github.com/hextriclosan/rusty-jvm/pull/1295)) |
+| the class of an object told by where its layout is (§4.4): no load of what describes the object before a call | 20.6 → 20.3 ms, 2% fewer machine instructions | merged ([#1295](https://github.com/hextriclosan/rusty-jvm/pull/1295)) |
+| where the next frame goes in a register, and no table of blocks for a call (§4.4) | 21.1 → 19.8 ms: the processor takes 4% fewer cycles | open ([#1296](https://github.com/hextriclosan/rusty-jvm/pull/1296)) |
 | objects made with no call of the VM, from the memory and the numbers of dead ones | tried, and left out: 13% fewer machine instructions, and no less time. The objects of the world are then spread over more memory | dropped for now |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |

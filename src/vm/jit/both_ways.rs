@@ -137,12 +137,18 @@ fn blocks_of(method: &FrameMethod) -> Blocks {
 /// A method of the code `bytecode` with the handlers `handlers`, compiled.
 fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'static FrameMethod {
     let method = method_of(bytecode, handlers);
+    compile_by_the_test(method);
+    method
+}
+
+/// Compiles `method`, which [`method_of`] made.
+fn compile_by_the_test(method: &FrameMethod) {
     let blocks = blocks_of(method);
     let generator = super::generator().unwrap();
     let slots = Slots::new(LOCALS);
     let translated = super::translate::translate(
         generator,
-        bytecode,
+        method.code(),
         &blocks,
         slots,
         None,
@@ -155,7 +161,6 @@ fn compiled_method(bytecode: &[u8], handlers: Vec<ExceptionTableRecord>) -> &'st
         translated.waiting,
         0,
     ));
-    method
 }
 
 /// What the compiler makes of a method of the code `bytecode`: how many of its instructions
@@ -402,6 +407,29 @@ fn entered_once_with(frames: &mut StackFrames, safepoint: &Safepoint) -> Ended {
     )
     .map_err(|error| error.to_string())?;
     Ok(last_value)
+}
+
+/// The code of a call finds the newest code of a method by one pointer in the method.
+#[test]
+fn should_tell_where_the_newest_code_of_a_method_starts() {
+    let told = |method: &FrameMethod| {
+        // SAFETY: a pointer in the method, which is there for good.
+        unsafe {
+            let at = std::ptr::from_ref(method).byte_add(FrameMethod::ENTRY_AT);
+            at.cast::<*const ()>().read()
+        }
+    };
+    let method = method_of(&[ICONST_1, IRETURN], Vec::new());
+    assert!(told(method).is_null());
+    let mut before = std::ptr::null();
+    for _ in 0..2 {
+        compile_by_the_test(method);
+        let entry = method.jit().compiled().unwrap().entry as *const ();
+        assert_eq!(told(method), entry);
+        // the code is other code each time
+        assert_ne!(entry, before);
+        before = entry;
+    }
 }
 
 ///  0 iconst_0, istore_1            sum = 0

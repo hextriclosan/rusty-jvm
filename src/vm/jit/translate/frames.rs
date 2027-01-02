@@ -86,17 +86,22 @@ impl Code<'_, '_> {
         self.builder.ins().iconst(of, number as i64)
     }
 
-    /// Where the frames of the run are told (`StackFrames`), and where the next frame goes: right
-    /// after the frame of the code.
-    fn frames_and_the_next(&mut self) -> (Value, Value) {
+    /// Tells the VM that the next frame goes to `next` (`StackFrames`): the frames before it are
+    /// those of the run.
+    fn the_frames_end_at(&mut self, next: Value) {
         let frames = self.load(types::I64, self.context, WAY.frames_at);
-        let next = self.load(types::I64, frames, WAY.next_at);
-        (frames, next)
+        self.store(next, frames, WAY.next_at);
     }
 
     /// Takes the frames away that [`make`] made, by what it returned.
-    pub(super) fn take_the_frames_away(&mut self, frames: Value, next: Value) {
-        self.store(next, frames, WAY.next_at);
+    pub(super) fn take_the_frames_away(&mut self, next: Value) {
+        self.the_frames_end_at(next);
+        self.next = next;
+    }
+
+    /// Where the safepoint of the thread is.
+    pub(super) fn safepoint(&mut self) -> Value {
+        self.load(types::I64, self.context, WAY.safepoint_at)
     }
 }
 
@@ -115,12 +120,9 @@ pub(super) fn return_(code: &mut Code<'_, '_>, op: u8, depth: usize) {
     let Some(first) = depth.checked_sub(slots) else {
         return;
     };
-    let (frames, next) = code.frames_and_the_next();
-    let own = code
-        .builder
-        .ins()
-        .iadd_imm_s(next, -i64::from(WAY.bytes_of_a_frame));
-    let in_the_way = code.load(types::I8, own, WAY.left_to_the_vm_at);
+    let next = code.next;
+    let of_the_frame = -WAY.bytes_of_a_frame;
+    let in_the_way = code.load(types::I8, next, of_the_frame + WAY.left_to_the_vm_at);
     let by_the_vm = code.builder.create_block();
     code.builder.set_cold_block(by_the_vm);
     let goes = code.builder.create_block();
@@ -135,7 +137,9 @@ pub(super) fn return_(code: &mut Code<'_, '_>, op: u8, depth: usize) {
         let held = code.slot(code.of_the_stack(first + slot));
         code.write_at(place, slot, held);
     }
-    code.store(own, frames, WAY.next_at);
+    let own = i64::from(of_the_frame);
+    let own = code.builder.ins().iadd_imm_s(next, own);
+    code.the_frames_end_at(own);
     let returned = RETURNED - slots as i64;
     let returned = code.builder.ins().iconst(types::I64, returned);
     code.builder.ins().return_(&[returned]);
@@ -307,15 +311,13 @@ pub(super) fn hash_told_to_call(called: &'static MethodRef, into: &mut impl Hash
 
 /// Writes where the code is entered whether the stacks have no room for the frames of methods inside,
 /// as many as the code ever makes at once (`inside.rs`): not zero then, or if the slots of the frame
-/// are not in the memory of the thread. `first_slot` is where the first slot of the frame is.
+/// are not in the memory of the thread. `first_slot` is where the first slot of the frame is, and
+/// `next` where the next frame goes.
 pub(super) fn has_no_room_for_frames(
     builder: &mut FunctionBuilder<'_>,
-    [context, first_slot, stop_flag]: [Value; 3],
+    [context, first_slot, next]: [Value; 3],
 ) -> Value {
     let flags = Code::flags();
-    let write = builder.ins();
-    let frames = write.load(types::I64, flags, context, WAY.frames_at);
-    let next = builder.ins().load(types::I64, flags, frames, WAY.next_at);
     let own_slots = WAY.own_slots_at - WAY.bytes_of_a_frame;
     let own_slots = builder.ins().load(types::I64, flags, next, own_slots);
     let has_own = builder.ins().icmp_imm_s(IntCC::NotEqual, own_slots, 0);
@@ -327,17 +329,18 @@ pub(super) fn has_no_room_for_frames(
     let machine_stack = builder.ins().ushr_imm_u(machine_stack, shift);
     let place = builder.ins().isub(place, machine_stack);
     // the limit that holds also while the thread is asked to stop: the code can run for long
-    let limit = WAY.usual_limit_at;
-    let limit = builder.ins().load(types::I64, flags, stop_flag, limit);
+    let (safepoint, limit) = (WAY.safepoint_at, WAY.usual_limit_at);
+    let safepoint = builder.ins().load(types::I64, flags, context, safepoint);
+    let limit = builder.ins().load(types::I64, flags, safepoint, limit);
     let past = builder.ins().icmp(IntCC::SignedGreaterThan, place, limit);
     builder.ins().bor(past, has_own)
 }
 
 /// Writes the frames of `methods`, each called by the one before it and the first by the method of
-/// the code: each is past its call, but for the last. Their slots are written. Returns where the
-/// frames of the run are told, and where the next frame went before.
-pub(super) fn make(code: &mut Code<'_, '_>, methods: &[MethodInside]) -> (Value, Value) {
-    let (frames, next) = code.frames_and_the_next();
+/// the code: each is past its call, but for the last. Their slots are written. Returns where the next
+/// frame went before.
+pub(super) fn make(code: &mut Code<'_, '_>, methods: &[MethodInside]) -> Value {
+    let next = code.next;
     let bytes = WAY.bytes_of_a_frame;
     let mut first_of_the_caller = 0;
     for (number, inside) in methods.iter().enumerate() {
@@ -357,9 +360,9 @@ pub(super) fn make(code: &mut Code<'_, '_>, methods: &[MethodInside]) -> (Value,
         first_of_the_caller = inside.first_local;
     }
     let bytes = i64::from(bytes) * methods.len() as i64;
-    let after = code.builder.ins().iadd_imm_s(next, bytes);
-    code.store(after, frames, WAY.next_at);
-    (frames, next)
+    code.next = code.builder.ins().iadd_imm_s(next, bytes);
+    code.the_frames_end_at(code.next);
+    next
 }
 
 /// Writes to the frame that is `at` bytes after `frames` that it is past the call at `pc`, and goes on
@@ -422,7 +425,7 @@ fn call_of(
 ) {
     let first_argument = code.of_the_stack(depth - chunks);
 
-    let (frames, next) = code.frames_and_the_next();
+    let next = code.next;
     let caller = code
         .builder
         .ins()
@@ -465,7 +468,8 @@ fn call_of(
     let place = code.builder.ins().isub(place, machine_stack);
     let of_the_frame = i64::from(WAY.bytes_of_a_frame);
     let place = code.builder.ins().iadd_imm_s(place, of_the_frame);
-    let limit = code.load(types::I64, code.stop_flag, WAY.limit_of_calls_at);
+    let safepoint = code.safepoint();
+    let limit = code.load(types::I64, safepoint, WAY.limit_of_calls_at);
     in_the_way.push(
         code.builder
             .ins()
@@ -473,9 +477,9 @@ fn call_of(
     );
     let own_slots = code.load(types::I64, caller, WAY.own_slots_at);
     in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::NotEqual, own_slots, 0));
-    // what is read by the pointer was written before the pointer: no order is asked for
-    let compiled = code.load(types::I64, the_method, WAY.compiled_at);
-    in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::Equal, compiled, 0));
+    // the code was written before it was told where it is: no order is asked for
+    let entry = code.load(types::I64, the_method, WAY.entry_at);
+    in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::Equal, entry, 0));
     if asks_for_null {
         let object = code.value_of(first_argument);
         in_the_way.push(code.builder.ins().icmp_imm_s(IntCC::Equal, object, 0));
@@ -511,13 +515,12 @@ fn call_of(
         .builder
         .ins()
         .iadd_imm_s(next, i64::from(WAY.bytes_of_a_frame));
-    code.store(after, frames, WAY.next_at);
+    code.the_frames_end_at(after);
 
-    let entry = code.load(types::I64, compiled, WAY.entry_at);
     let call_of_the_code = code.builder.ins().call_indirect(
         code.of_the_code,
         entry,
-        &[code.context, slots, code.stop_flag, none],
+        &[code.context, slots, after, none],
     );
     let gone = code.builder.inst_results(call_of_the_code)[0];
     let has_returned = code

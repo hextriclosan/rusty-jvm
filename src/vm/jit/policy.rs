@@ -242,6 +242,9 @@ pub(crate) struct OfMethod {
     /// for as long as the VM runs: a frame can be in the code that was made first when the
     /// next is made, and goes on in it.
     code: AtomicPtr<Compiled>,
+    /// Where the newest machine code starts, null until there is any: for compiled code, which calls
+    /// the method by it with one load.
+    entry: AtomicPtr<()>,
     /// How many instructions the code of the method did by the handler for want of what the
     /// interpreter had not found, since the newest code was made or the method was looked
     /// at again.
@@ -268,6 +271,7 @@ impl OfMethod {
         Self {
             count: AtomicU32::new(0),
             code: AtomicPtr::new(std::ptr::null_mut()),
+            entry: AtomicPtr::new(std::ptr::null_mut()),
             waited: AtomicU32::new(0),
             again: AtomicU32::new(0),
         }
@@ -278,6 +282,7 @@ impl OfMethod {
         Self {
             count: AtomicU32::new(NEVER),
             code: AtomicPtr::new(std::ptr::null_mut()),
+            entry: AtomicPtr::new(std::ptr::null_mut()),
             waited: AtomicU32::new(0),
             again: AtomicU32::new(0),
         }
@@ -291,17 +296,18 @@ impl OfMethod {
         unsafe { self.code.load(Ordering::Acquire).as_ref() }
     }
 
-    /// Where the pointer to the newest code of the method is, in bytes from the start of this: for
-    /// compiled code, which calls the method by it. It is null until there is any.
-    pub(crate) const CODE_AT: usize = std::mem::offset_of!(OfMethod, code);
+    /// Where it is told where the newest code of the method starts, in bytes from the start of this.
+    pub(crate) const ENTRY_AT: usize = std::mem::offset_of!(OfMethod, entry);
 
     /// Keeps `compiled` as the newest code of the method, and starts the count of its waits
     /// anew. The code that the method had before stays where it is, with what tells of it:
     /// a frame can be in it, and goes on in it until it leaves.
     pub(super) fn keep(&self, compiled: Compiled) {
+        let entry = compiled.entry as *mut ();
         let newest = Box::into_raw(Box::new(compiled));
         // what was there before is left where it is, for good
         let before = self.code.swap(newest, Ordering::AcqRel);
+        self.entry.store(entry, Ordering::Release);
         if !before.is_null() {
             self.again.fetch_add(1, Ordering::Relaxed);
         }

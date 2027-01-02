@@ -121,12 +121,11 @@ impl Safepoint {
         })
     }
 
-    /// Where the limit of the calls by compiled code is, in bytes from the flag that
-    /// [`Self::requested_flag`] gives.
-    pub(crate) const USUAL_LIMIT_AT: usize =
-        std::mem::offset_of!(Safepoint, usual_limit) - std::mem::offset_of!(Safepoint, requested);
-    pub(crate) const LIMIT_OF_CALLS_AT: usize = std::mem::offset_of!(Safepoint, limit_of_calls)
-        - std::mem::offset_of!(Safepoint, requested);
+    /// Where the flag is that asks the thread to stop, a byte, and the limit of the calls by compiled
+    /// code, in bytes from the start of this.
+    pub(crate) const REQUESTED_AT: usize = std::mem::offset_of!(Safepoint, requested);
+    pub(crate) const USUAL_LIMIT_AT: usize = std::mem::offset_of!(Safepoint, usual_limit);
+    pub(crate) const LIMIT_OF_CALLS_AT: usize = std::mem::offset_of!(Safepoint, limit_of_calls);
 
     /// Tells how far up its stacks this thread may go by the calls of compiled code.
     pub(crate) fn set_limit_of_calls(&self, limit: i64) {
@@ -148,14 +147,6 @@ impl Safepoint {
         if self.requested.load(Ordering::SeqCst) {
             self.let_no_code_call();
         }
-    }
-
-    /// Where the flag is that says that the thread was asked to stop: a byte that is zero for
-    /// as long as it was not. Compiled code reads it there at a branch backward, where
-    /// [`Self::poll`] reads it for the interpreter. It is there for as long as the thread
-    /// holds its safepoint.
-    pub(crate) fn requested_flag(&self) -> *const u8 {
-        self.requested.as_ptr().cast()
     }
 
     /// Whether the thread was asked to stop, as its flag says now. Compiled code that found a
@@ -784,7 +775,8 @@ mod tests {
     #[test]
     fn should_tell_where_the_flag_is_that_asks_the_thread_to_stop() {
         let safepoint = Safepoint::new();
-        let flag = safepoint.requested_flag();
+        let flag = std::ptr::from_ref(&*safepoint).cast::<u8>();
+        let flag = flag.wrapping_add(Safepoint::REQUESTED_AT);
         // SAFETY: the flag is a byte of the safepoint, which lives to the end of the test.
         assert_eq!(unsafe { flag.read() }, 0);
         assert!(!safepoint.asked_to_stop());
@@ -799,9 +791,9 @@ mod tests {
     #[test]
     fn should_have_every_call_past_the_limit_while_the_vm_has_to_see_the_calls() {
         let safepoint = Safepoint::new();
-        let flag = safepoint.requested_flag();
+        let start = std::ptr::from_ref(&*safepoint).cast::<u8>();
         let limit = || {
-            let at = flag.wrapping_add(Safepoint::LIMIT_OF_CALLS_AT);
+            let at = start.wrapping_add(Safepoint::LIMIT_OF_CALLS_AT);
             // SAFETY: a field of the safepoint, which lives to the end of the test.
             unsafe { at.cast::<i64>().read() }
         };

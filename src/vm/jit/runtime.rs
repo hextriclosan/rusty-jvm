@@ -35,14 +35,15 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use tracing::span::EnteredSpan;
 
-/// The machine code of a method. It gets what its calls of the VM are handed back, which only
-/// the VM reads, where the slots of the frame are, where the flag is that asks the thread to
-/// stop, and the number of the block to start at. It returns when it leaves.
+/// The machine code of a method. It gets what its calls of the VM are handed back, where the slots of
+/// the frame are, where the next frame goes, which is right after that of the method, and the number
+/// of the block to start at. It returns when it leaves.
 ///
 /// It returns [`RETURNED`] if the method returned by it: the frame is gone, and the caller has the
 /// value. It returns [`LEFT`] if it left in another way, or if the VM made the return: the frames
 /// tell which.
-pub(super) type Entry = unsafe extern "C" fn(*mut c_void, *mut Slot, *const u8, u64) -> i64;
+pub(super) type Entry =
+    unsafe extern "C" fn(*mut c_void, *mut Slot, *const StackFrame, u64) -> i64;
 
 /// What the code of a method returns when it has taken the frame of the method away, less the number
 /// of slots that it returned. Those are where the first locals of the method were, which is on top
@@ -60,19 +61,20 @@ fn slots_returned(gone: i64) -> Option<u32> {
 pub(super) struct WayToTheFrames {
     /// In the context: where the frames of the run are.
     pub(super) frames_at: i32,
-    /// From the flag that asks the thread to stop: how far up its stacks a call may go.
+    /// In the context: where the safepoint of the thread is.
+    pub(super) safepoint_at: i32,
+    /// In the safepoint: the flag that asks the thread to stop, a byte.
+    pub(super) requested_at: i32,
+    /// In the safepoint: how far up its stacks a call may go.
     pub(super) limit_of_calls_at: i32,
     /// The same limit as it is while nothing is asked of the thread.
     pub(super) usual_limit_at: i32,
-    /// In a method: where what tells of its code is, null until there is any, and the start of a
-    /// frame of it.
-    pub(super) compiled_at: i32,
+    /// In a method: where its code starts, null until there is any, and the start of a frame of it.
+    pub(super) entry_at: i32,
     pub(super) frame_at_its_start_at: i32,
     /// How many locals a frame of it has, and how many slots of operand stack: 64 bits each.
     pub(super) locals_at: i32,
     pub(super) operand_stack_at: i32,
-    /// In what tells of the code of a method: where the code starts.
-    pub(super) entry_at: i32,
     of_frames: PlacesOfFrames,
 }
 
@@ -86,13 +88,14 @@ impl std::ops::Deref for WayToTheFrames {
 
 pub(super) const WAY_TO_THE_FRAMES: WayToTheFrames = WayToTheFrames {
     frames_at: std::mem::offset_of!(Context<'_, '_>, frames) as i32,
+    safepoint_at: std::mem::offset_of!(Context<'_, '_>, safepoint) as i32,
+    requested_at: Safepoint::REQUESTED_AT as i32,
     limit_of_calls_at: Safepoint::LIMIT_OF_CALLS_AT as i32,
     usual_limit_at: Safepoint::USUAL_LIMIT_AT as i32,
-    compiled_at: FrameMethod::COMPILED_AT as i32,
+    entry_at: FrameMethod::ENTRY_AT as i32,
     frame_at_its_start_at: FrameMethod::FRAME_AT_ITS_START_AT as i32,
     locals_at: FrameMethod::LOCALS_AT as i32,
     operand_stack_at: FrameMethod::OPERAND_STACK_AT as i32,
-    entry_at: std::mem::offset_of!(Compiled, entry) as i32,
     of_frames: StackFrames::PLACES,
 };
 
@@ -166,7 +169,7 @@ impl Compiled {
 }
 
 /// What a run has for the code it enters, and what the code hands back to [`step`]. Generated
-/// code reads of it where the frames are, and the limit of the machine stack.
+/// code reads of it where the frames are, and where the safepoint is.
 struct Context<'r, 'a> {
     run: &'r mut Run<'a>,
     /// The safepoint whose flag the code looks at where it polls.
@@ -255,7 +258,7 @@ impl Context<'_, '_> {
         Some(Entered {
             entry: compiled.entry,
             slots: frame.slots_for_compiled_code(),
-            stop_flag: self.safepoint.requested_flag(),
+            next: self.frames.next(),
             block,
             height_of_the_caller,
         })
@@ -425,7 +428,7 @@ impl Context<'_, '_> {
 struct Entered {
     entry: Entry,
     slots: *mut Slot,
-    stop_flag: *const u8,
+    next: *const StackFrame,
     block: u64,
     /// How many frames the run had before the frame of the method was made.
     height_of_the_caller: usize,
@@ -894,8 +897,7 @@ unsafe fn enter_for_a_call(context: *mut c_void, entered: Option<Entered>, next_
     // of that frame, as `enter` has them. The context is the one that the code which calls
     // was handed. No reference to it is held here while the code of the method runs: that
     // code hands it to `step`, as every code does.
-    let gone =
-        unsafe { (entered.entry)(context, entered.slots, entered.stop_flag, entered.block) };
+    let gone = unsafe { (entered.entry)(context, entered.slots, entered.next, entered.block) };
     if slots_returned(gone).is_some() {
         return ON;
     }
@@ -997,6 +999,7 @@ pub(super) fn enter(
         return Ok(());
     };
     let slots = frame.slots_for_compiled_code();
+    let next = frames.next();
     #[cfg(test)]
     ENTERED.with(|entered| entered.set(entered.get() + 1));
     let mut context = Context {
@@ -1017,16 +1020,10 @@ pub(super) fn enter(
     // until the code has returned. `slots` is where the slots of that frame are, as many as
     // the method has locals and room on its operand stack. They stay there while the frame
     // lives, and the code leaves as soon as another frame is on top. Between two calls of
-    // `step` nothing but the code reads or writes them. The flag of the safepoint is a byte
-    // that the code only reads, and `safepoint` is held for as long as the code runs.
-    let gone = unsafe {
-        entry(
-            (&raw mut context).cast(),
-            slots,
-            safepoint.requested_flag(),
-            block,
-        )
-    };
+    // `step` nothing but the code reads or writes them. `next` is right after that frame, which
+    // is on top wherever the code goes on. Of the safepoint, which is held for as long as the
+    // code runs, the code only reads.
+    let gone = unsafe { entry((&raw mut context).cast(), slots, next, block) };
     if let Some(slots) = slots_returned(gone) {
         // a call returned to the frame that is on top now: the loop can enter its code there
         if let Some(caller) = context.frames.last_mut() {

@@ -179,8 +179,8 @@ impl Generator {
     }
 
     /// Generates the code of a method: a function of what the VM hands to the calls of the
-    /// code, of where the slots of the frame are, of where the flag is that asks the thread
-    /// to stop, and of the number of the block to start at, which returns how it left. `body` writes its
+    /// code, of where the slots of the frame are, of where the frame after it goes, and of the
+    /// number of the block to start at, which returns how it left. `body` writes its
     /// instructions, as for [`Self::generate`].
     /// Returns the code as a function that can be called, and how many bytes of machine code
     /// it is.

@@ -4,7 +4,8 @@
 //! What is made of a method is one function:
 //!
 //! ```text
-//!  function(context, slots, way in)
+//!  function(context, slots, the next frame, way in)
+//!      go to the first block if that is the way in, and to dispatch(way in) otherwise
 //!      dispatch(block):  go to the block of that number, or leave if there is none
 //!      a block:          for each of its instructions, one of two
 //!                            machine code that does to the slots what the interpreter does
@@ -73,7 +74,7 @@ use super::runtime::{
     given_by_a_call_site, instance_if_there_is_room, layout_of_new, leaves_at, leaves_inside_at,
     new_instance, overfull_flag, poll, return_, step, step_that_waits, store_a_reference,
     waits_for_a_constant, way_to_an_object, Entry, ToldBy, WayToAnObject, GOES_ON, IS_ONE, LEFT,
-    ON,
+    ON, WAY_TO_THE_FRAMES,
 };
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
@@ -258,8 +259,9 @@ struct Code<'a, 'b> {
     leaves_at: (SigRef, [usize; 2]),
     /// `runtime::poll`, as the code calls it.
     poll: (SigRef, usize),
-    /// Where the flag is that asks the thread to stop: a byte.
-    stop_flag: Value,
+    /// Where the next frame goes: right after the newest one, which is that of the method, or the last
+    /// one that the code made of those of the methods inside. The frames of a thread do not move.
+    next: Value,
     /// Whether the collector runs at every poll (`-XX:+GCStressAtSafepoints`): the code then
     /// calls the VM at each of its polls, with no look at a flag.
     stress: bool,
@@ -634,7 +636,10 @@ impl Code<'_, '_> {
         let is_inside = self.inside.is_some();
         match self.is_without_a_frame() {
             true => {
+                // the code that goes on beside this makes no frames
+                let next = self.next;
                 self.make_the_frames(depth);
+                self.next = next;
             }
             // with frames made, every slot is in them
             false if is_inside => {}
@@ -1032,7 +1037,12 @@ impl Code<'_, '_> {
             self.builder.switch_to_block(polls);
             if !self.stress {
                 let flags = Self::flags();
-                let asked = self.builder.ins().load(types::I8, flags, self.stop_flag, 0);
+                let safepoint = self.safepoint();
+                let requested = WAY_TO_THE_FRAMES.requested_at;
+                let asked = self
+                    .builder
+                    .ins()
+                    .load(types::I8, flags, safepoint, requested);
                 let overfull_flag = overfull_flag() as usize;
                 let overfull_flag = self.builder.ins().iconst(types::I64, overfull_flag as i64);
                 let overfull = self.builder.ins().load(types::I8, flags, overfull_flag, 0);
@@ -1422,7 +1432,7 @@ pub(in crate::vm::jit) fn translate_to_call(
     let mut made = Made::default();
     let mut waiting = 0;
     let (entry, bytes) = generator.method(|builder, given, call_conv| {
-        let (context, first_slot, stop_flag, way_in) = (given[0], given[1], given[2], given[3]);
+        let (context, first_slot, next, way_in) = (given[0], given[1], given[2], given[3]);
         let mut step_signature = Signature::new(call_conv);
         for _ in 0..4 {
             step_signature.params.push(AbiParam::new(types::I64));
@@ -1487,13 +1497,8 @@ pub(in crate::vm::jit) fn translate_to_call(
             .map(|block| block.depth.map(|_| builder.create_block()))
             .collect();
 
-        let given = [context, first_slot, stop_flag];
+        let given = [context, first_slot, next];
         let no_room_for_frames = frames::has_no_room_for_frames(builder, given);
-        builder.ins().jump(dispatch, &[BlockArg::Value(way_in)]);
-
-        // Any number that is not that of a block leaves: `LEFT`, which `step` gives when the
-        // frame is not the one on top, among them.
-        builder.switch_to_block(dispatch);
         let mut code_of_the_method = Code {
             builder,
             first_slot,
@@ -1508,7 +1513,7 @@ pub(in crate::vm::jit) fn translate_to_call(
                 ],
             ),
             poll: (poll_signature, poll as *const () as usize),
-            stop_flag,
+            next,
             stress: calls_at_every_poll(),
             blocks: TheBlocks::OfTheMethod(blocks),
             of_blocks,
@@ -1538,16 +1543,22 @@ pub(in crate::vm::jit) fn translate_to_call(
         };
         if let Some(words) = of_the_method.words_of_this {
             if reads_fields_of_this(code) {
-                // where the code leaves, the frame can be gone, and what its slots hold
-                let builder = &mut *code_of_the_method.builder;
-                let enters = builder.create_block();
-                let leaves = builder.ins().icmp_imm_s(IntCC::SignedLessThan, gone_to, 0);
-                builder.ins().brif(leaves, leave, &[], enters, &[]);
-                builder.switch_to_block(enters);
                 code_of_the_method.find_this(words);
             }
         }
         let known_where_entered = std::mem::take(&mut code_of_the_method.known);
+        // a call enters the method at its start, which is its first block
+        let first_block = code_of_the_method.of_blocks.first().copied().flatten();
+        let builder = &mut *code_of_the_method.builder;
+        let to = [BlockArg::Value(way_in)];
+        match first_block {
+            Some(first) => builder.ins().brif(way_in, dispatch, &to, first, &[]),
+            None => builder.ins().jump(dispatch, &to),
+        };
+
+        // Any number that is not that of a block leaves: `LEFT`, which `step` gives when the
+        // frame is not the one on top, among them.
+        builder.switch_to_block(dispatch);
         let mut by_number = Switch::new();
         for (number, of_block) in code_of_the_method.of_blocks.iter().enumerate() {
             if let Some(of_block) = of_block {

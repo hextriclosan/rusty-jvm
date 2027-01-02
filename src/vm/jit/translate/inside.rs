@@ -653,11 +653,11 @@ impl Code<'_, '_> {
     /// Makes the frame of the method inside whose instructions are written, which has `depth` slots
     /// on its operand stack, and that of each method that it is inside of: every slot is in the
     /// frame of the method of the code, or after it, and is where the frame of its method has it. The
-    /// stacks have room for them ([`Code::no_room_for_frames`]). Returns where the frames of the run
-    /// are told, and where the next frame went before: the frames are taken away by it.
+    /// stacks have room for them ([`Code::no_room_for_frames`]). Returns where the next frame went
+    /// before: the frames are taken away by it.
     ///
     /// What the code has in registers stays there.
-    pub(super) fn make_the_frames(&mut self, depth: usize) -> (Value, Value) {
+    pub(super) fn make_the_frames(&mut self, depth: usize) -> Value {
         let inside = self.inside.as_ref().expect("the call is one inside");
         let methods = inside.methods.clone();
         let first = methods[0].first_local;
@@ -689,7 +689,7 @@ impl Code<'_, '_> {
     ) {
         let mut before = self.held.clone();
         let mut known = self.known.clone();
-        let (frames, next) = self.make_the_frames(depth);
+        let next = self.make_the_frames(depth);
         self.has_frames_inside(true);
         // the frames have every slot: a copy of each is in its register still
         self.held.clear();
@@ -701,7 +701,7 @@ impl Code<'_, '_> {
         }
         writes(self);
 
-        self.take_the_frames_away(frames, next);
+        self.take_the_frames_away(next);
         self.has_frames_inside(false);
         let top = self.of_the_stack(depth - taken);
         let above = self.slots.above_the_bottom(top);

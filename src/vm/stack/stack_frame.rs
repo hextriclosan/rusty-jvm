@@ -181,9 +181,10 @@ impl FrameMethod {
         method
     }
 
-    /// Where the newest compiled code of the method is told, in bytes from the start of this.
-    pub(crate) const COMPILED_AT: usize =
-        std::mem::offset_of!(FrameMethod, jit) + jit::OfMethod::CODE_AT;
+    /// Where it is told where the newest compiled code of the method starts, in bytes from the start
+    /// of this.
+    pub(crate) const ENTRY_AT: usize =
+        std::mem::offset_of!(FrameMethod, jit) + jit::OfMethod::ENTRY_AT;
     /// Where the method has how many locals a frame of it has, and how many slots of operand stack,
     /// in bytes from the start of this.
     pub(crate) const LOCALS_AT: usize = std::mem::offset_of!(FrameMethod, locals);
@@ -539,6 +540,12 @@ impl StackFrames {
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.frames.has_none()
+    }
+
+    /// Where the next frame goes: right after the one on top.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) fn next(&self) -> *const StackFrame {
+        self.frames.next()
     }
 
     /// How high the frames of the segment go ([`Frames::height`]): to tell whether the frame on top
