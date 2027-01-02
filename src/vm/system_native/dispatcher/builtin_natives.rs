@@ -611,6 +611,7 @@ builtin_natives! {
     "sun/nio/ch/IOUtil": static fn initIDs() -> void => sn::io_util::init_ids; // todo: implement me
     "sun/nio/ch/IOUtil": static fn iovMax() -> int => sn::io_util::iov_max;
     "sun/nio/ch/IOUtil": static fn writevMax() -> long => sn::io_util::writev_max;
+    "sun/nio/ch/UnixDomainSockets": static fn init() -> boolean => sn::net::unix_domain_sockets_supported;
     }
 
     #[cfg(unix)]
@@ -1004,6 +1005,60 @@ builtin_natives! {
 
     #[cfg(windows)]
     {
+    "sun/nio/ch/Net": static fn initIDs() -> void => sn::net::windows::init_ids;
+    "sun/nio/ch/Net": static fn isIPv6Available0() -> boolean => sn::net::windows::is_ipv6_available0;
+    "sun/nio/ch/Net": static fn isReusePortAvailable0() -> boolean => sn::net::windows::is_reuse_port_available0;
+    "sun/nio/ch/Net": static fn isExclusiveBindAvailable() -> int => sn::net::windows::is_exclusive_bind_available;
+    "sun/nio/ch/Net": static fn shouldShutdownWriteBeforeClose0() -> boolean => sn::net::windows::should_shutdown_write_before_close0;
+    "sun/nio/ch/Net": static fn shouldSetBothIPv4AndIPv6Options0() -> boolean => sn::net::windows::should_set_both_ipv4_and_ipv6_options0;
+    "sun/nio/ch/Net": static fn canIPv6SocketJoinIPv4Group0() -> boolean => sn::net::windows::can_ipv6_socket_join_ipv4_group0;
+    "sun/nio/ch/Net": static fn canJoin6WithIPv4Group0() -> boolean => sn::net::windows::can_join6_with_ipv4_group0;
+    "sun/nio/ch/Net": static fn canUseIPv6OptionsWithIPv4LocalAddress0() -> boolean => sn::net::windows::can_use_ipv6_options_with_ipv4_local_address0;
+    "sun/nio/ch/Net": static fn pollinValue() -> short => sn::net::windows::pollin_value;
+    "sun/nio/ch/Net": static fn polloutValue() -> short => sn::net::windows::pollout_value;
+    "sun/nio/ch/Net": static fn pollerrValue() -> short => sn::net::windows::pollerr_value;
+    "sun/nio/ch/Net": static fn pollhupValue() -> short => sn::net::windows::pollhup_value;
+    "sun/nio/ch/Net": static fn pollnvalValue() -> short => sn::net::windows::pollnval_value;
+    "sun/nio/ch/Net": static fn pollconnValue() -> short => sn::net::windows::pollconn_value;
+    "sun/nio/ch/Net": static fn socket0(prefer_ipv6: boolean, stream: boolean, reuse: boolean, fast_loopback: boolean) -> int => sn::net::windows::socket0;
+    "sun/nio/ch/Net": static fn bind0(fd: file_descriptor, prefer_ipv6: boolean, use_exclusive_bind: boolean, address: inet_address, port: int) -> void => sn::net::windows::bind0;
+    "sun/nio/ch/Net": static fn listen(fd: file_descriptor, backlog: int) -> void => sn::net::windows::listen;
+    "sun/nio/ch/Net": static fn connect0(prefer_ipv6: boolean, fd: file_descriptor, address: inet_address, port: int) -> int => sn::net::windows::connect0;
+    "sun/nio/ch/Net": static fn accept(fd: file_descriptor, new_fd: file_descriptor, addresses: inet_socket_address_array) -> int => sn::net::windows::accept;
+    "sun/nio/ch/Net": static fn shutdown(fd: file_descriptor, how: int) -> void => sn::net::windows::shutdown;
+    "sun/nio/ch/Net": static fn localPort(fd: file_descriptor) -> int => sn::net::windows::local_port;
+    "sun/nio/ch/Net": static fn localInetAddress(fd: file_descriptor) -> inet_address => sn::net::windows::local_inet_address;
+    "sun/nio/ch/Net": static fn remotePort(fd: file_descriptor) -> int => sn::net::windows::remote_port;
+    "sun/nio/ch/Net": static fn remoteInetAddress(fd: file_descriptor) -> inet_address => sn::net::windows::remote_inet_address;
+    "sun/nio/ch/Net": static fn getIntOption0(fd: file_descriptor, may_need_conversion: boolean, level: int, option: int) -> int => sn::net::windows::get_int_option0;
+    "sun/nio/ch/Net": static fn setIntOption0(fd: file_descriptor, may_need_conversion: boolean, level: int, option: int, value: int, is_ipv6: boolean) -> void => sn::net::windows::set_int_option0;
+    "sun/nio/ch/Net": static fn poll(fd: file_descriptor, events: int, timeout: long) -> int => sn::net::windows::poll;
+    "sun/nio/ch/Net": static fn pollConnect(fd: file_descriptor, timeout: long) -> boolean => sn::net::windows::poll_connect;
+    "sun/nio/ch/Net": static fn available(fd: file_descriptor) -> int => sn::net::windows::available;
+    "sun/nio/ch/Net": static fn sendOOB(fd: file_descriptor, data: byte) -> int => sn::net::windows::send_oob;
+    "sun/nio/ch/Net": static fn discardOOB(fd: file_descriptor) -> boolean => sn::net::windows::discard_oob;
+
+    "sun/nio/ch/IOUtil": static fn fdVal(fd: file_descriptor) -> int => sn::net::windows::fd_val;
+    "sun/nio/ch/IOUtil": static fn setfdVal(fd: file_descriptor, value: int) -> void => sn::net::windows::setfd_val;
+    "sun/nio/ch/IOUtil": static fn configureBlocking(fd: file_descriptor, blocking: boolean) -> void => sn::net::windows::configure_blocking;
+    "sun/nio/ch/IOUtil": static fn configureBlocking(fd: int, blocking: boolean) -> void => sn::net::windows::configure_blocking_by_number;
+    "sun/nio/ch/IOUtil": static fn write1(fd: int, b: byte) -> int => sn::net::windows::write1;
+    "sun/nio/ch/IOUtil": static fn drain(fd: int) -> boolean => sn::net::windows::drain;
+
+    "sun/nio/ch/SocketDispatcher": static fn read0(fd: file_descriptor, address: long, len: int) -> int => sn::net::windows::read0;
+    "sun/nio/ch/SocketDispatcher": static fn readv0(fd: file_descriptor, address: long, len: int) -> long => sn::net::windows::readv0;
+    "sun/nio/ch/SocketDispatcher": static fn write0(fd: file_descriptor, address: long, len: int) -> int => sn::net::windows::write0;
+    "sun/nio/ch/SocketDispatcher": static fn writev0(fd: file_descriptor, address: long, len: int) -> long => sn::net::windows::writev0;
+    "sun/nio/ch/SocketDispatcher": static fn close0(fd: int) -> void => sn::net::windows::close0;
+
+    "sun/nio/ch/WEPoll": static fn eventSize() -> int => sn::net::wepoll::event_size;
+    "sun/nio/ch/WEPoll": static fn eventsOffset() -> int => sn::net::wepoll::events_offset;
+    "sun/nio/ch/WEPoll": static fn dataOffset() -> int => sn::net::wepoll::data_offset;
+    "sun/nio/ch/WEPoll": static fn create() -> long => sn::net::wepoll::create;
+    "sun/nio/ch/WEPoll": static fn ctl(epoll: long, opcode: int, socket: long, events: int) -> int => sn::net::wepoll::ctl;
+    "sun/nio/ch/WEPoll": static fn wait(epoll: long, address: long, max_events: int, timeout: int) -> int => sn::net::wepoll::wait;
+    "sun/nio/ch/WEPoll": static fn close(epoll: long) -> void => sn::net::wepoll::close;
+    "jdk/net/WindowsSocketOptions": static fn keepAliveOptionsSupported0() -> boolean => sn::net::extended_option_supported0;
     "sun/io/Win32ErrorMode": static fn setErrorMode(mode: long) -> long => sn::win32_error_mode::set_error_mode;
     "sun/security/provider/NativeSeedGenerator": static fn nativeGenerateSeed(bytes: byte_array) -> boolean => sn::native_seed_generator::native_generate_seed;
     }

@@ -21,6 +21,7 @@ pub(crate) fn is_ipv6_supported() -> Result<bool> {
 }
 
 /// Whether the system has IPv4.
+#[cfg(unix)]
 pub(crate) fn ipv4_available() -> Result<bool> {
     Ok(availability()?.ipv4)
 }
