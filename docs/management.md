@@ -129,7 +129,7 @@ attaches. The VM also starts it before `main`, if the command line has a system 
 | `DiagnosticCommandMBean` | the commands of `jcmd` (§2), but for the dump of the heap and those of the agent | `management/diagnostics.rs`, `attach/commands.rs` |
 
 The pool `CodeCache` has as *used* the bytes of the machine code, and as *committed* the whole pages
-that the code generator took for them. It is all that is told of the memory outside the heap.
+that they are on. It is all that is told of the memory outside the heap.
 
 The beans of the logging, of the buffers and those that a program registers need nothing of the VM.
 

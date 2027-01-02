@@ -74,6 +74,8 @@ cranelift-frontend = { version = "0.139.1", optional = true }
 cranelift-jit = { version = "0.139.1", optional = true }
 cranelift-module = { version = "0.139.1", optional = true }
 cranelift-native = { version = "0.139.1", optional = true }
+# what `cranelift-jit` itself tells the processor of new code with
+jit-icache-coherence = { version = "52.0.1", package = "wasmtime-internal-jit-icache-coherence", optional = true }
 
 [features]
 default = ["jit"]
@@ -85,6 +87,7 @@ jit = [
     "dep:cranelift-jit",
     "dep:cranelift-module",
     "dep:cranelift-native",
+    "dep:jit-icache-coherence",
 ]
 
 [target.'cfg(windows)'.dependencies]
