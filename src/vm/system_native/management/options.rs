@@ -89,6 +89,7 @@ pub(crate) fn all_as_given() -> String {
 }
 
 /// The option of the name `name` with its value.
+#[cfg(unix)]
 pub(crate) fn as_given(name: &str) -> Option<String> {
     let option = OPTIONS.iter().find(|option| option.name == name)?;
     Some(format!("-XX:{}={}\n", option.name, (option.value)()))

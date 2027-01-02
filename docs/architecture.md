@@ -1331,11 +1331,10 @@ sequenceDiagram
 - **Other programs start on Linux and macOS** (`system_native/process_impl.rs`), and always by a
   fork, whatever `jdk.lang.Process.launchMechanism` says. Windows has no natives for them, and of
   `ProcessHandle` only what tells of the process of the VM.
-- **Sockets are of TCP and of Linux and macOS** (`system_native/net/`). There are no natives
-  for datagrams, for multicast and for urgent data, none of the options that only some
-  systems have, and none for Windows, where the VM has no selectors either. The VM sends no signal to a thread that waits
-  in a call of the system (`NativeThread`), so on Linux such a thread can go on waiting after
-  another thread closes its socket.
+- **Sockets are of TCP** (`system_native/net/`). There are no natives for datagrams, for multicast
+  and for sockets that are named by a file, and none of the options that only some systems have.
+  The VM sends no signal to a thread that waits in a call of the system (`NativeThread`), so on
+  Linux such a thread can go on waiting after another thread closes its socket.
 - **An uncaught exception ends in an empty line** on the standard error, after its stack
   trace.
 - **The `IllegalArgumentException` of the native has less in it.** It has no cause, and it

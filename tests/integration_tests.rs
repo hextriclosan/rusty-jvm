@@ -4709,7 +4709,6 @@ fn should_support_file_dispatcher_for_various_os() {
     );
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
 #[test]
 fn should_force_and_lock_a_file_channel() {
     // What a file channel does beside reading and writing at its place. It writes at a place
@@ -4767,7 +4766,6 @@ fn should_give_the_entries_of_a_directory() {
     );
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
 #[cfg(unix)]
 #[test]
 fn should_read_and_change_the_attributes_of_files() {
@@ -4780,7 +4778,6 @@ fn should_read_and_change_the_attributes_of_files() {
     );
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
 #[test]
 fn should_move_and_copy_files_on_each_system() {
     // `Files.move` and `Files.copy` of files and directories: to a new name, over a file that is
@@ -4801,7 +4798,6 @@ fn should_copy_files() {
     utils::assert_same_as_reference_jvm_in_new_dir("samples.nio.filecopy.FileCopyExample", |_| {});
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
 #[cfg(unix)]
 #[test]
 fn should_move_and_link_files() {
@@ -4833,7 +4829,6 @@ fn should_move_and_link_files() {
     );
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
 #[test]
 fn should_read_and_write_many_buffers_of_a_file_at_once() {
     // `FileChannel.read` and `write` with an array of buffers: direct ones and ones on the heap,
@@ -4845,7 +4840,6 @@ fn should_read_and_write_many_buffers_of_a_file_at_once() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn should_send_requests_by_the_http_client() {
     // `java.net.http.HttpClient` and the HTTP server of the JDK in one program: bodies of text,
@@ -4880,7 +4874,6 @@ fn should_give_each_class_of_the_jdk_the_loader_of_its_module() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn should_connect_by_sockets() {
     // A server and a client of TCP on this machine, each in a thread of its own: by the
@@ -4888,6 +4881,14 @@ fn should_connect_by_sockets() {
     // end of one side; by the sockets of `java.net`, with a port that is taken and with limits
     // of time that run out; and by channels that do not wait. A port where nobody listens
     // refuses each of them.
+    if cfg!(windows) {
+        // the messages of the system differ there
+        return utils::assert_same_as_reference_jvm(
+            &[],
+            "samples.net.sockets.SocketsExample",
+            ExecutionResult::Success,
+        );
+    }
     assert_success(
         "samples.net.sockets.SocketsExample",
         "a server channel listens on 127.0.0.1, on a port of its own: true, reuses its address: true\n\
@@ -4913,14 +4914,20 @@ fn should_connect_by_sockets() {
     );
 }
 
-// On Windows the JDK has other natives for these, which the VM does not have yet.
-#[cfg(unix)]
 #[test]
 fn should_wait_for_many_channels_with_a_selector() {
     // What a selector tells of the two ends of a pipe: ready to write, ready to read, closed,
     // and nothing after its key is cancelled. A selector that waits comes back when it is
     // woken, when its thread is interrupted and when it is closed. A connect that a selector
     // waits for, and a server that has five clients in one thread.
+    if cfg!(windows) {
+        // the messages of the system differ there
+        return utils::assert_same_as_reference_jvm(
+            &[],
+            "samples.net.selectors.SelectorsExample",
+            ExecutionResult::Success,
+        );
+    }
     assert_success(
         "samples.net.selectors.SelectorsExample",
         "a pipe: 2 keys, ready 1, to write: true, to read: false\n\
@@ -8535,7 +8542,6 @@ fn should_write_objects_to_bytes_and_read_them_again() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn should_answer_a_tool_that_asks_the_beans_by_remote_calls() {
     // JMX over RMI, as JConsole asks a VM: the server and the client are in the one program

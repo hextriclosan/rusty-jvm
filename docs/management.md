@@ -147,4 +147,3 @@ world stopped for as long as it takes to copy where its frames are.
 - **What each thread allocates.**
 - **The memory outside the heap** that is not machine code, such as that of the classes.
 - **Thresholds of the memory, and notifications** of them and of collections.
-- **Remote calls on Windows,** where the VM has no sockets.

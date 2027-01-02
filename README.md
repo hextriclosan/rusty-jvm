@@ -153,16 +153,16 @@ cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm
 - [Method handles and `VarHandle`][java.lang.invoke-api], [reflection][java.lang.reflect-api] with proxies, annotations and hidden classes, `StackWalker`, the class file API
 - [Streams][java.util.stream-api], also parallel ones, collections, regular expressions, `java.time`, formats and locales
 - [Files][java.io-api] and [channels][java.nio-api]: mapped files, locks, links, attributes, and a watch on a directory
-- TCP sockets, `Selector`, the HTTP client and server of the JDK and `URLConnection`, on Linux and macOS
+- TCP sockets, `Selector`, the HTTP client and server of the JDK and `URLConnection`
 - Other processes: `ProcessBuilder` and `ProcessHandle`, on Linux and macOS
 - [Compression][java.util.zip-api], ZIP files as file systems, digests, ciphers and signatures, XML
 - `javac`, by `javax.tools`
-- [Java Object Serialization][java-serialization], and remote calls (RMI) over TCP on Linux and macOS
+- [Java Object Serialization][java-serialization], and remote calls (RMI) over TCP
 - [`java.lang.management`][java.lang.management-api], also from outside: [watch a program with JConsole](docs/management.md)
 
 **Not there yet**
 
-- UDP and Unix domain sockets, and any socket on Windows
+- UDP and Unix domain sockets
 - Calls of native code by `java.lang.foreign`. Its memory segments work
 - AWT and Swing
 - Threads of native code that attach themselves to the VM

@@ -202,6 +202,7 @@ pub(crate) fn is_daemon(thread_ref: i32) -> crate::vm::error::Result<bool> {
 }
 
 /// Makes the thread `thread_ref` is the `java.lang.Thread` of a daemon, though it is up already.
+#[cfg(unix)]
 pub(crate) fn make_daemon(thread_ref: i32) -> crate::vm::error::Result<()> {
     DAEMON_OF_A_HOLDER.set_int(HOLDER_OF_A_THREAD.reference(thread_ref)?, 1)
 }
