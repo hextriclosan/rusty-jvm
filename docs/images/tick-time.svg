@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 486" role="img" aria-labelledby="t d"><title id="t">Time of one Minecraft server tick on rusty-jvm, by compiler step</title><desc id="d">The compiler at first: 137 ms; Small methods compiled into their callers: 93 ms; Calls on objects of many classes: 71 ms; Each object looked up once: 60 ms; getClass() with no call: 50 ms; Calls at half the cost: 42 ms; Stack frames only where they are needed: 36 ms; The target: OpenJDK: 2.1 ms. A server must stay below 50 ms.</desc>
-<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif}</style><rect x="1" y="1" width="998" height="484" rx="12" fill="#14110f" stroke="#3a302a" stroke-width="2"/>
-<text x="28" y="42" font-size="22" font-weight="600" fill="#f5efe9">One server tick: from 137 ms to 36 ms, on the way to 2.1 ms</text><text x="28" y="68" font-size="15.5" fill="#c9bdb2">Time of a tick after each step of the JIT compiler, and the time on OpenJDK. Shorter is better.</text>
-<path d="M392 98V424" stroke="#3a302a" stroke-width="1.5"/>
-<path d="M577.0 98V432" stroke="#c9bdb2" stroke-width="1.5" stroke-dasharray="5 5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 566" role="img" aria-labelledby="t d"><title id="t">Time of one Minecraft server tick on rusty-jvm, by compiler step</title><desc id="d">The compiler at first: 137 ms; Small methods compiled into their callers: 93 ms; Calls on objects of many classes: 71 ms; Each object looked up once: 60 ms; getClass() with no call: 50 ms; Calls at half the cost: 42 ms; Stack frames only where they are needed: 36 ms; Lambdas with no method handle: 25 ms; Any method called by the class of its object: 22 ms; The target: OpenJDK: 2.1 ms. A server must stay below 50 ms.</desc>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif}</style><rect x="1" y="1" width="998" height="564" rx="12" fill="#14110f" stroke="#3a302a" stroke-width="2"/>
+<text x="28" y="42" font-size="22" font-weight="600" fill="#f5efe9">One server tick: from 137 ms to 22 ms, on the way to 2.1 ms</text><text x="28" y="68" font-size="15.5" fill="#c9bdb2">Time of a tick after the largest steps of the JIT compiler, and the time on OpenJDK. Shorter is better.</text>
+<path d="M392 98V504" stroke="#3a302a" stroke-width="1.5"/>
+<path d="M577.0 98V138M577.0 138V178M577.0 178V218M577.0 218V258M577.0 258V298M577.0 378V418M577.0 418V458M577.0 458V498" stroke="#c9bdb2" stroke-width="1.5" stroke-dasharray="5 5"/>
 <text x="378" y="127" font-size="16" fill="#c9bdb2"  text-anchor="end">The compiler at first</text>
 <path d="M392 110H894.9q4 0 4 4V128q0 4 -4 4H392Z" fill="#85584a"/>
 <text x="908.9" y="127" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">137 ms</text>
@@ -21,11 +21,17 @@
 <text x="378" y="327" font-size="16" fill="#c9bdb2"  text-anchor="end">Calls at half the cost</text>
 <path d="M392 310H543.4q4 0 4 4V328q0 4 -4 4H392Z" fill="#85584a"/>
 <text x="557.4" y="327" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">42 ms</text>
-<text x="378" y="367" font-size="16" fill="#f5efe9" font-weight="600" text-anchor="end">Stack frames only where they are needed</text>
-<path d="M392 350H521.2q4 0 4 4V368q0 4 -4 4H392Z" fill="#e2632b"/>
-<text x="535.2" y="367" font-size="16" fill="#f5efe9" font-weight="600" stroke="#14110f" stroke-width="5" paint-order="stroke">36 ms</text>
-<text x="378" y="407" font-size="16" fill="#f5efe9"  text-anchor="end">The target: OpenJDK</text>
-<path d="M392 390H395.8q4 0 4 4V408q0 4 -4 4H392Z" fill="#f5efe9"/>
-<text x="409.8" y="407" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">2.1 ms</text>
-<path d="M577.0 422V434" stroke="#c9bdb2" stroke-width="1.5"/><text x="577.0" y="454" font-size="15" fill="#c9bdb2" text-anchor="middle">50 ms: what a server has for a tick</text>
+<text x="378" y="367" font-size="16" fill="#c9bdb2"  text-anchor="end">Stack frames only where they are needed</text>
+<path d="M392 350H521.2q4 0 4 4V368q0 4 -4 4H392Z" fill="#85584a"/>
+<text x="535.2" y="367" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">36 ms</text>
+<text x="378" y="407" font-size="16" fill="#c9bdb2"  text-anchor="end">Lambdas with no method handle</text>
+<path d="M392 390H480.5q4 0 4 4V408q0 4 -4 4H392Z" fill="#85584a"/>
+<text x="494.5" y="407" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">25 ms</text>
+<text x="378" y="447" font-size="16" fill="#f5efe9" font-weight="600" text-anchor="end">Any method called by the class of its object</text>
+<path d="M392 430H469.4q4 0 4 4V448q0 4 -4 4H392Z" fill="#e2632b"/>
+<text x="483.4" y="447" font-size="16" fill="#f5efe9" font-weight="600" stroke="#14110f" stroke-width="5" paint-order="stroke">22 ms</text>
+<text x="378" y="487" font-size="16" fill="#f5efe9"  text-anchor="end">The target: OpenJDK</text>
+<path d="M392 470H395.8q4 0 4 4V488q0 4 -4 4H392Z" fill="#f5efe9"/>
+<text x="409.8" y="487" font-size="16" fill="#f5efe9" font-weight="400" stroke="#14110f" stroke-width="5" paint-order="stroke">2.1 ms</text>
+<path d="M577.0 502V514" stroke="#c9bdb2" stroke-width="1.5"/><text x="577.0" y="534" font-size="15" fill="#c9bdb2" text-anchor="middle">50 ms: what a server has for a tick</text>
 </svg>
