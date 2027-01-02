@@ -2066,9 +2066,8 @@ fn should_have_constructors_inside_when_a_class_with_a_finalizer_is_loaded() {
 #[test]
 #[cfg(feature = "jit")]
 fn should_call_on_objects_of_many_classes_from_the_code() {
-    // A call that has met objects of more than two classes finds the number of the method in a
-    // table by the class, and goes on with the method that has it: inside the code, or called by
-    // it. The fixture calls a method that nothing overrides, one that some classes override, one
+    // A call that has met objects of more than two classes finds the method in a table by the
+    // class, and goes on with it: inside the code, or called by it. The fixture calls a method that nothing overrides, one that some classes override, one
     // that each has its own of and one that is too large to be inside, on five classes, and on
     // one that comes when the code is made; `Enum.ordinal` and `name` on four enums; and a method
     // of an interface on 600 classes, which take the places of the table from each other. A call
@@ -2085,6 +2084,44 @@ fn should_call_on_objects_of_many_classes_from_the_code() {
             "/ by zero: perLeg",
             "enums: 276000",
             "hundreds: -3089651024382574680",
+        ],
+    );
+    for logged in [&before_it_ran, &after_it_ran] {
+        assert_in_machine_code_or_by_the_handler(&compiled_of_the_class(logged, CLASS));
+    }
+}
+
+#[test]
+#[cfg(feature = "jit")]
+fn should_call_any_method_that_it_finds_by_the_class_of_the_object() {
+    // One call on objects of eleven classes, each with a method of its own, which the code knows
+    // nothing of but where it is: with no local beside the arguments and with many, with a loop, one
+    // that throws, one that is `synchronized`, one that makes objects, and two that make the same
+    // call again, one of them until the stack is full. Also the native `hashCode` among others, calls
+    // after collections, streams of eight lambdas, and a call that meets new classes long after it
+    // was compiled. The three ways write what the reference JVM writes.
+    const CLASS: &str = "samples.jit.CallsOfAnyMethodExample";
+    let (before_it_ran, after_it_ran) = run_three_ways(
+        CLASS,
+        &[
+            "Plain 42903490293598",
+            "One 42906412195064",
+            "Many 128727624158709",
+            "Loop 2649816330722680388",
+            "Throws 309",
+            "Locked 44619174",
+            "Makes 41086346",
+            "Nested 42892052434770",
+            "Nested 3289",
+            "Nested 128693304668518",
+            "null 0",
+            "thrown 1033, nulls 2727",
+            "the stack was full 3 times",
+            "and is not now: 9",
+            "hash codes 30000 10677003000",
+            "after collections 10137469648685",
+            "streams 2226442294326652623",
+            "classes that came late 151479505228410",
         ],
     );
     for logged in [&before_it_ran, &after_it_ran] {

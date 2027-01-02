@@ -184,6 +184,10 @@ impl FrameMethod {
     /// Where the newest compiled code of the method is told, in bytes from the start of this.
     pub(crate) const COMPILED_AT: usize =
         std::mem::offset_of!(FrameMethod, jit) + jit::OfMethod::CODE_AT;
+    /// Where the method has how many locals a frame of it has, and how many slots of operand stack,
+    /// in bytes from the start of this.
+    pub(crate) const LOCALS_AT: usize = std::mem::offset_of!(FrameMethod, locals);
+    pub(crate) const OPERAND_STACK_AT: usize = std::mem::offset_of!(FrameMethod, operand_stack);
     /// Where the words are that a frame of the method starts with, in bytes from the start of this.
     pub(crate) const FRAME_AT_ITS_START_AT: usize =
         std::mem::offset_of!(FrameMethod, frame_at_its_start);

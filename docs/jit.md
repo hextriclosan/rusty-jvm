@@ -424,7 +424,7 @@ beside it, `runtime::return_`), which does the same with all that the interprete
 | no room for the frame, or not much: on the Java stack or on the machine stack | the frame is the first one of a run |
 | the callee has no code yet, or the slots of the caller are not in the memory of the thread | the slots of the frame are not in the memory of the thread |
 | the object of the call is null | the method is the constructor of `Object`, which notes an object with a finalizer |
-| the class of the object is not one of the first two that the instruction met | |
+| the instruction had met one class or two, and the object is of another; or the table has no method for its class | |
 
 With a collection at every poll, every call goes by the VM, which counts it.
 
@@ -593,9 +593,10 @@ flowchart TD
 - A class at hand whose method is not one to have inside goes the way of any other class.
   If no class at hand has such a method, the code only makes the call, with no question.
 - A class that the instruction meets after the code was made goes the way of any other
-  class: the function of the VM calls its method. The code is right for every object.
+  class: the code finds its method in a table (see below), or the function of the VM calls it. The code is
+  right for every object.
 - An instruction that had met three classes or more when its method was compiled asks for the
-  number of the method, and not for the class (see below).
+  method, and not for the class (see below).
 - The ways come together after the call. The code has what was on the operand stack below
   the arguments in registers, as before the call, and what the method returned.
 
@@ -604,19 +605,31 @@ object of a class with a finalizer. No object has one until a class that declare
 finalizer is loaded, which a flag tells. Once the flag is set, the code asks the class of the
 object (`Layout::HAS_FINALIZER_AT`), and makes the call for one with a finalizer.
 
-**A call on objects of many classes.** Many classes often have few methods: none of the classes
-of the mobs of a game overrides the method that gives the level of a mob. So a constant that was
-called by on objects of more than two classes numbers the methods that it runs, and has a table
-of 256 places, by the last bits of the id of a class (`MethodRef::of_many_classes`). A place has
-the id of a class and the number of its method in one word of 64 bits. The code reads the place
-of the class of the object, takes the id off it, and has the number, or a number of no method if
-another class has the place. It goes on with the method of that number:
+**A call on objects of many classes.** One call in the code of a stream or of a map meets objects of
+dozens of classes, each with a method of its own. So a constant that was called by on objects of more
+than two classes has a table of 128 places, by the last bits of the id of a class
+(`MethodRef::of_many_classes`). A place leads to the id of a class and to its method:
+
+```mermaid
+flowchart LR
+    O["the object"] --> L["what describes it:<br/>the id of its class"]
+    L -- "the last 7 bits" --> P["a place<br/>of the table"]
+    P --> F["a class and its method<br/>(Found)"]
+    F --> Q{"the class<br/>of the object?"}
+    Q -- yes --> M["the method: how many slots<br/>its frame has, and its code"]
+    Q -- no --> V["the VM makes the call,<br/>and writes the place"]
+```
+
+The code is made for no method: it asks the method that it found for what a frame of it has, makes the
+frame, and calls its code. So it calls every method that the instruction meets, also those that come
+after the code was made. Only the two methods that the most classes have can be inside the code: it
+compares what it found with them first.
 
 | The method | |
 |---|---|
 | one of the two that the most classes have, among those to have inside | its instructions |
-| one of the three that the most classes have | a call that the code makes by itself |
-| any other, and that of a class that has no place in the table | the call by the function of the VM, which writes the place of the class again |
+| any other | a call that the code makes by itself |
+| that of a class whose place another one has, or that has no code yet, and a native or `synchronized` one | the call by the function of the VM |
 
 A method that is inside its callers is not called by them, so its calls are not counted
 there, and it gets no code of its own by them.
@@ -1377,7 +1390,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 475 million now. A tick has to take less than 50 ms for a server to
+counted too: 400 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1395,7 +1408,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | 35.2 → 33.5 ms, 7% fewer machine instructions. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | merged ([#1278](https://github.com/hextriclosan/rusty-jvm/pull/1278)) |
 | the code of the methods in one piece of memory (§6) | 32.2 → 31.1 ms: the processor takes 4% fewer cycles for an instruction. A start of a small program under `-Xcomp` has its 5.2 MB of machine code in 5.3 MB of memory, where it took 51 MB | merged ([#1288](https://github.com/hextriclosan/rusty-jvm/pull/1288)) |
 | lambdas in machine code (§4.7) | 30.9 → 25.3 ms, 12% fewer machine instructions. An object of a lambda: 3,301 → 685 machine instructions | merged ([#1290](https://github.com/hextriclosan/rusty-jvm/pull/1290)) |
-| calls that the VM makes for compiled code: on objects of many methods | | next |
+| calls on objects of many classes, each with a method of its own (§4.4) | 26.2 → 21.9 ms, 18% fewer machine instructions. A call on objects of twelve classes: 667 → 187 machine instructions | merged ([#1291](https://github.com/hextriclosan/rusty-jvm/pull/1291)) |
+| objects made with no call of the VM | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
 
