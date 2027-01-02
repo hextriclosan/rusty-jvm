@@ -38,7 +38,7 @@ knows. This is the real, unmodified server of Minecraft:
 | run a server in production | ☕ OpenJDK |
 
 > [!TIP]
-> The race has started: a tick of that server took 137 ms, and [takes 36 ms now](#-how-fast-is-it).
+> The race has started: a tick of that server took 137 ms, and [takes 22 ms now](#-how-fast-is-it).
 > **Give the project a ⭐** to follow it, and to help others find it.
 
 ## 🚀 Try it in one minute
@@ -204,7 +204,7 @@ OpenJDK is the goal, and it is still far ahead. The server of Minecraft is how t
 measured: it does its work in ticks, and has 50 ms for each. With 300 mobs in 256 chunks:
 
 <p align="center">
-  <picture><img src="docs/images/tick-time.svg" alt="Time of a server tick after each step of the compiler: 137, 93, 71, 60, 50, 42 and 36 ms. OpenJDK, the target, takes 2.1 ms. A server has 50 ms for a tick." width="860"></picture>
+  <picture><img src="docs/images/tick-time.svg" alt="Time of a server tick after the largest steps of the compiler: 137, 93, 71, 60, 50, 42, 36, 25 and 22 ms. OpenJDK, the target, takes 2.1 ms. A server has 50 ms for a tick." width="860"></picture>
 </p>
 
 The next mark is 6.4 ms, which OpenJDK takes with its first compiler alone.
