@@ -8452,6 +8452,29 @@ fn should_give_the_stack_of_every_thread() {
 }
 
 #[test]
+fn should_dump_the_heap_to_a_file_that_tools_read() {
+    // `HotSpotDiagnosticMXBean.dumpHeap`: the fixture reads the file, looks whether all that it
+    // refers to is there, and prints the objects of its own classes with their fields. Output
+    // matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.HeapDumpExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
+fn should_do_the_commands_of_jcmd_for_a_bean() {
+    // `DiagnosticCommandMBean`, as JConsole shows it: what the commands tell of themselves, what
+    // some of them give, and the ones that are refused. Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.javacore.management.DiagnosticCommandsExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_tell_of_a_thread_that_was_joined_as_of_one_that_ended() {
     // Two thousand threads, each started and joined: from then on it has no processor time and
     // no information, is not among the live threads and is not counted with them. A thread that

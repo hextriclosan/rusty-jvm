@@ -174,6 +174,34 @@ fn should_do_the_commands_of_jcmd() {
 }
 
 #[test]
+fn should_give_jmap_a_dump_and_a_histogram() {
+    // and `jcmd`, which takes no file that is there unless it is told to
+    let target = Target::on_this_vm();
+    let id = target.id();
+    let directory = tempfile::tempdir().expect("no directory");
+    let path = directory.path().canonicalize().expect("no directory");
+    let path = path.join("dump.hprof");
+    let path = path.to_str().expect("a path in UTF-8");
+
+    let (code, text) = run("jmap", &[&format!("-dump:live,file={path}"), &id]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("\nHeap dump file created ["), "{text}");
+    let dump = std::fs::read(path).expect("no dump");
+    assert!(dump.starts_with(b"JAVA PROFILE 1.0.2\0"));
+
+    let (_, text) = run("jcmd", &[&id, "GC.heap_dump", path]);
+    let refused = format!("\nUnable to create {path}: File exists\n");
+    assert!(text.ends_with(&refused), "{text}");
+    let (_, text) = run("jcmd", &[&id, "GC.heap_dump", "-overwrite", path]);
+    assert!(text.contains("\nHeap dump file created ["), "{text}");
+
+    let (_, text) = run("jmap", &["-histo", &id]);
+    let of_strings = |line: &str| line.contains("  java.lang.String (java.base@");
+    assert!(text.lines().any(of_strings), "{text}");
+    assert_eq!(target.end(), "done\n");
+}
+
+#[test]
 fn should_write_the_threads_for_a_signal() {
     // `kill -3`, and the program goes on. With `-Xrs` the signal is not caught, and ends it
     let quit = |target: &Target| {

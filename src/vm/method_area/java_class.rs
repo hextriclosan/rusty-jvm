@@ -824,10 +824,23 @@ impl JavaClass {
 
     /// The instance fields this class declares, each with its type, in the order of the class
     /// file.
-    fn declared_instance_fields(&self) -> impl Iterator<Item = (String, &TypeDescriptor)> {
+    pub(crate) fn declared_instance_fields(
+        &self,
+    ) -> impl Iterator<Item = (String, &TypeDescriptor)> {
         self.instance_fields.iter().filter_map(|name| {
             let descriptor = self.instance_field_descriptor(name)?;
             Some((name.clone(), descriptor))
+        })
+    }
+
+    /// The static fields this class declares, each with its type and its value, in the order of the
+    /// class file.
+    pub(crate) fn declared_static_fields(
+        &self,
+    ) -> impl Iterator<Item = (&str, &TypeDescriptor, &FieldValue)> {
+        self.static_fields.iter().filter_map(|(name, value)| {
+            let info = self.fields_info.get(name)?;
+            Some((name.as_str(), info.type_descriptor(), &**value))
         })
     }
 

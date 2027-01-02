@@ -1,5 +1,5 @@
-//! What lets a tool of the JDK that runs beside this VM ask it: `jcmd`, `jstack` and `jinfo`, and
-//! the list of the local processes of JConsole.
+//! What lets a tool of the JDK that runs beside this VM ask it: `jcmd`, `jstack`, `jmap` and
+//! `jinfo`, and the list of the local processes of JConsole.
 //!
 //! ```text
 //!  a tool                                            this VM
@@ -19,12 +19,9 @@
 //! On Windows the tools attach by code that they start inside of the process, which calls a
 //! function of the library of HotSpot. This VM has no such library, and cannot be attached to.
 
-// A tool asks for the commands by the listener alone, which Windows does not have.
-#[cfg_attr(windows, allow(dead_code))]
-mod commands;
+pub(crate) mod commands;
 #[cfg(unix)]
 mod listener;
-#[cfg_attr(windows, allow(dead_code))]
 mod thread_dump;
 
 use crate::Arguments;

@@ -58,6 +58,7 @@
 //! No class is ever unloaded, and no interned string is ever dropped.
 
 pub(crate) mod finalization;
+pub(crate) mod heap_dump;
 mod history;
 mod log;
 mod marks;
@@ -93,6 +94,10 @@ pub(crate) enum Cause {
     AllocationFailure,
     /// `-XX:+GCStressAtSafepoints` is on.
     Stress,
+    /// Somebody wants a dump of the heap with no garbage in it.
+    HeapDump,
+    /// Somebody wants to know what is on the heap, garbage left out.
+    HeapInspection,
 }
 
 impl Display for Cause {
@@ -101,6 +106,8 @@ impl Display for Cause {
             Cause::SystemGc => "System.gc()",
             Cause::AllocationFailure => "Allocation Failure",
             Cause::Stress => "GCStressAtSafepoints",
+            Cause::HeapDump => "Heap Dump Initiated GC",
+            Cause::HeapInspection => "Heap Inspection Initiated GC",
         })
     }
 }

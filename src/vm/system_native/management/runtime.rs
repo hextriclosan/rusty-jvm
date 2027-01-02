@@ -192,7 +192,7 @@ pub(crate) fn get_version0() -> Result<i32> {
 /// `sun.management.VMManagementImpl.initOptionalSupportFields()V`
 ///
 /// Sets a static field for each optional part that the VM has. The others are `false` already: the
-/// VM does not count what each thread allocates, and has no diagnostic commands.
+/// VM does not count what each thread allocates, and sends no notifications of its collections.
 pub(crate) fn init_optional_support_fields() -> Result<()> {
     for field in [
         "compTimeMonitoringSupport",
@@ -201,6 +201,7 @@ pub(crate) fn init_optional_support_fields() -> Result<()> {
         "otherThreadCpuTimeSupport",
         "objectMonitorUsageSupport",
         "synchronizerUsageSupport",
+        "remoteDiagnosticCommandsSupport",
     ] {
         if let Some((_, value)) =
             lookup_for_static_field("sun/management/VMManagementImpl", field)?

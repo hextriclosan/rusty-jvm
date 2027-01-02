@@ -45,13 +45,15 @@ Deadlock* finds the threads that wait for one another:
 
 ![The Threads tab of JConsole with two threads in a deadlock, and the stack and the locks of one of them](images/jconsole-threads.png)
 
-## 2. Ask a program with `jcmd` and `jstack`
+## 2. Ask a program with `jcmd`, `jstack` and `jmap`
 
 On Linux and macOS the tools of the JDK attach to a program on `rusty-jvm`:
 
 ```sh
 "$JAVA_HOME/bin/jps" -l               # the programs that run, with their numbers
 "$JAVA_HOME/bin/jstack" <pid>         # every thread, its stack and its locks, and deadlocks
+"$JAVA_HOME/bin/jmap" -histo <pid>    # how many objects of each class there are
+"$JAVA_HOME/bin/jmap" -dump:live,file=heap.hprof <pid>
 "$JAVA_HOME/bin/jinfo" <pid>          # the system properties
 "$JAVA_HOME/bin/jcmd" <pid> help      # what else can be asked
 kill -3 <pid>                         # the threads, on the standard output of the program
@@ -60,6 +62,7 @@ kill -3 <pid>                         # the threads, on the standard output of t
 | Command of `jcmd` | What it does |
 |---|---|
 | `Thread.print` | the same as `jstack` |
+| `GC.class_histogram`, `GC.heap_dump` | the same as `jmap` |
 | `GC.run`, `GC.heap_info` | collects the garbage, tells how full the heap is |
 | `VM.version`, `VM.uptime`, `VM.command_line`, `VM.flags`, `VM.system_properties` | tells of the VM and its start |
 | `ManagementAgent.start_local`, `start`, `stop`, `status` | starts and stops the agent that JConsole talks to |
@@ -75,6 +78,13 @@ sequenceDiagram
     T->>L: a command, by the socket
     L-->>T: 0 or -1, and the text
 ```
+
+A dump of the heap is a file of the format HPROF, which Eclipse MAT, VisualVM and other tools read.
+It has every object with its fields, every class with its static fields, the stacks of the threads
+and the roots. The world is stopped while the file is written. A program dumps its heap by
+`HotSpotDiagnosticMXBean.dumpHeap`, on Windows too. The code is in `vm/gc/heap_dump.rs`.
+
+JConsole has the commands in the tab *MBeans*, in `com.sun.management.DiagnosticCommand`.
 
 The files are in the directory of the system for temporary files. Only the user of the process and
 `root` can ask. All threads of Java have the signal blocked, so it interrupts nothing that they
@@ -115,7 +125,8 @@ attaches. The VM also starts it before `main`, if the command line has a system 
 | `MemoryMXBean`, `MemoryPoolMXBean`, `GarbageCollectorMXBean` | the heap as one pool, `Heap`, and its one collector, `Mark Sweep` ([garbage_collection.md](garbage_collection.md) §8). The machine code as the pool `CodeCache`, outside the heap. | `management/memory.rs` |
 | `ThreadMXBean` | the threads, their states, stacks, locks and CPU time, and deadlocks ([threading.md](threading.md) §11) | `management/threads.rs` |
 | `OperatingSystemMXBean` | the memory, the load and the processors of the machine, and what the process takes of them | `management/operating_system.rs` |
-| `HotSpotDiagnosticMXBean` | three options: `InitialHeapSize`, `MaxHeapSize`, `ThreadStackSize` | `management/options.rs` |
+| `HotSpotDiagnosticMXBean` | the dump of the heap, and three options: `InitialHeapSize`, `MaxHeapSize`, `ThreadStackSize` | `management/diagnostics.rs`, `management/options.rs` |
+| `DiagnosticCommandMBean` | the commands of `jcmd` (§2), but for the dump of the heap and those of the agent | `management/diagnostics.rs`, `attach/commands.rs` |
 
 The pool `CodeCache` has as *used* the bytes of the machine code, and as *committed* the whole pages
 that the code generator took for them. It is all that is told of the memory outside the heap.
@@ -131,7 +142,8 @@ world stopped for as long as it takes to copy where its frames are.
 - **Tools that attach on Windows.** They start code inside of the process, which calls a function of
   the library of HotSpot.
 - **Agents that a tool loads,** in Java or as a library.
-- **Heap dumps and `jmap`,** and the commands of `DiagnosticCommandMBean`.
+- **A dump of the heap when it is full** (`-XX:+HeapDumpOnOutOfMemoryError`), and one that is
+  compressed.
 - **What each thread allocates.**
 - **The memory outside the heap** that is not machine code, such as that of the classes.
 - **Thresholds of the memory, and notifications** of them and of collections.
