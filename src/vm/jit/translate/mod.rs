@@ -78,9 +78,10 @@ use super::runtime::{
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
+use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::heap::layout::{Kind, Layout};
 use crate::vm::method_area::class_refs::ClassRef;
-use crate::vm::method_area::class_refs::{BITS_BELOW_A_PLACE, PLACES_OF_ANSWERS};
+use crate::vm::method_area::class_refs::PLACES_OF_ANSWERS;
 use crate::vm::method_area::java_class::Refs;
 use crate::vm::method_area::method_refs::{Found, MethodRef, PLACES_OF_CLASSES};
 use crate::vm::stack::slot::Slot;
@@ -749,36 +750,21 @@ impl Code<'_, '_> {
         object
     }
 
-    /// The id of the class of an instance, by what describes the instance, at
-    /// `described_by`: 64 bits.
-    fn class_of_an_instance(&mut self, described_by: Value) -> Value {
-        let at = self.to_an_object.class_at;
-        self.builder
-            .ins()
-            .load(types::I64, Self::flags(), described_by, at)
-    }
-
-    /// What tells the method of a call on an instance, by what describes the instance, at
+    /// What tells the method of a call on an object, by what describes the object, at
     /// `described_by`, and as `told_by` says: 64 bits that are what [`MethodsOfObjects`] has with
-    /// the method.
+    /// the method. Nothing is asked of what describes the object: where it is tells the class, and
+    /// whether the object is an instance.
     ///
     /// A place of the table leads to a class with its method (`method_refs::Found`). That is the method
-    /// if the class is the one of the instance. If another class has the place, or none, the code has
-    /// zero, which is no method.
+    /// if the class is the one of the object. If another class has the place, or none, the code has
+    /// zero, which is no method. So it is for an array: none has a place.
     ///
     /// [`MethodsOfObjects`]: crate::vm::jit::runtime::MethodsOfObjects
     fn told_of_the_method(&mut self, described_by: Value, told_by: ToldBy) -> Value {
-        let class = self.class_of_an_instance(described_by);
         let ToldBy::ATable(table) = told_by else {
-            return class;
+            return described_by;
         };
-        let place = self
-            .builder
-            .ins()
-            .band_imm_u(class, PLACES_OF_CLASSES as i64 - 1);
-        let place = self.builder.ins().ishl_imm_u(place, 3);
-        let table = self.builder.ins().iconst(types::I64, table as i64);
-        let place = self.builder.ins().iadd(table, place);
+        let place = self.place_of_a_class(described_by, table, PLACES_OF_CLASSES);
         // Another thread can write the place. What is read by it was written before it, and never
         // changes: no order is asked for.
         let flags = Self::flags();
@@ -786,9 +772,23 @@ impl Code<'_, '_> {
         let (class_at, method_at) = (Found::CLASS_AT as i32, Found::METHOD_AT as i32);
         let its_class = self.builder.ins().load(types::I64, flags, found, class_at);
         let method = self.builder.ins().load(types::I64, flags, found, method_at);
-        let is_it = self.builder.ins().icmp(IntCC::Equal, its_class, class);
+        let is_it = self
+            .builder
+            .ins()
+            .icmp(IntCC::Equal, its_class, described_by);
         let none = self.builder.ins().iconst(types::I64, 0);
         self.builder.ins().select(is_it, method, none)
+    }
+
+    /// Where the place is of the class of an object, by what describes the object, at `described_by`, in
+    /// the table at `table`, which has `places` places of 64 bits ([`ClassKey::place`]).
+    fn place_of_a_class(&mut self, described_by: Value, table: usize, places: usize) -> Value {
+        let below = i64::from(ClassKey::BITS_BELOW_A_PLACE);
+        let place = self.builder.ins().ushr_imm_u(described_by, below);
+        let place = self.builder.ins().band_imm_u(place, places as i64 - 1);
+        let place = self.builder.ins().ishl_imm_u(place, 3);
+        let table = self.builder.ins().iconst(types::I64, table as i64);
+        self.builder.ins().iadd(table, place)
     }
 
     /// Whether what describes an object, at `described_by`, is not of the kind `kind`: not
@@ -1186,18 +1186,8 @@ impl Code<'_, '_> {
         // the place of what describes the object, and what is there: that, with the answer in its
         // last bit, or something else
         let described_by = self.what_describes(object);
-        let places = class.answers().places() as i64;
-        let places = self.builder.ins().iconst(types::I64, places);
-        let place = self
-            .builder
-            .ins()
-            .ushr_imm_u(described_by, i64::from(BITS_BELOW_A_PLACE));
-        let place = self
-            .builder
-            .ins()
-            .band_imm_u(place, PLACES_OF_ANSWERS as i64 - 1);
-        let place = self.builder.ins().ishl_imm_u(place, 3);
-        let place = self.builder.ins().iadd(places, place);
+        let places = class.answers().places() as usize;
+        let place = self.place_of_a_class(described_by, places, PLACES_OF_ANSWERS);
         let there = self.builder.ins().load(types::I64, Self::flags(), place, 0);
         let answered = self.builder.ins().bxor(there, described_by);
         let is_another =

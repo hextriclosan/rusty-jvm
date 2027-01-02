@@ -10,6 +10,7 @@ use super::known::known;
 use super::{calls_at_every_poll, frames, waits_for_what_is_not_found};
 use crate::vm::execution_engine::bytecode::{go_on_from, instruction_length};
 use crate::vm::execution_engine::opcode::*;
+use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::blocks::{moved, Blocks, Constants};
 use crate::vm::jit::runtime::{
@@ -54,7 +55,7 @@ pub(super) struct Fact {
     /// Whether it refers to an object for sure: a read or a write of a field of it cannot fail.
     pub(super) checked: bool,
     /// The class of the object, if it is known.
-    pub(super) class: Option<usize>,
+    pub(super) class: Option<ClassKey>,
 }
 
 /// What a slot of a method inside holds, as the plan follows it: the argument of that number,
@@ -537,7 +538,8 @@ pub(super) fn plan_on_an_object(
     let count = met.methods.len();
     let plans: Vec<_> = (met.methods.into_iter())
         .filter_map(|(told, method)| {
-            let class = (told_by == ToldBy::TheClass).then_some(told as usize);
+            let class = ClassKey::Instance(told as usize);
+            let class = (told_by == ToldBy::TheClass).then_some(class);
             Some((told, plan_for_an_object(method, class, facts, before)?))
         })
         .take(MOST_METHODS)
@@ -565,7 +567,7 @@ pub(super) fn plan_on_an_object(
 /// Plans `method` for a call on an object of the class `class`, if that is known.
 fn plan_for_an_object(
     method: &'static FrameMethod,
-    class: Option<usize>,
+    class: Option<ClassKey>,
     facts: &[Fact],
     before: Before<'_>,
 ) -> Option<Plan> {
@@ -635,7 +637,7 @@ impl Run<'_> {
                 let made = self.plan.arguments + number;
                 state.facts[made] = Fact {
                     checked: true,
-                    class: Some(layout.klass_id()),
+                    class: Some(ClassKey::of_layout(layout)),
                 };
                 state.slots.push(Some(made));
                 // where the heap has no room, it is collected with the frame of the method there
@@ -798,7 +800,7 @@ impl Run<'_> {
         if let ([(class, _)], true, Some(Some(argument))) =
             (&within.plans[..], goes_on_for_it_only, arguments.first())
         {
-            self.state.facts[*argument].class = Some(*class as usize);
+            self.state.facts[*argument].class = Some(ClassKey::Instance(*class as usize));
         }
         let first = within.plans[0].1.returns;
         let same = plans().all(|plan| plan.returns == first);

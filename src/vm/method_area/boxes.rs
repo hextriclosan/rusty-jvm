@@ -19,7 +19,6 @@ use crate::vm::error::{Error, Result};
 use crate::vm::execution_engine::executor::Executor;
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::ClassKey;
 use crate::vm::method_area::java_method::JavaMethod;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
@@ -243,7 +242,7 @@ impl Wrapper {
 /// The value in the box `reference` refers to, with its type. `None` if the object is not a
 /// box, or `reference` is null.
 pub(crate) fn opened(reference: i32) -> Result<Option<(Primitive, StackValueKind)>> {
-    let Some(ClassKey::Instance(klass_id)) = HEAP.class_key(reference) else {
+    let Some(klass_id) = HEAP.klass_id(reference) else {
         return Ok(None);
     };
     let Some(wrapper) = Wrapper::of_class(klass_id)? else {

@@ -573,8 +573,9 @@ has that frame in its stack trace, and those of the methods that it called.
 **A call on an object.** An `invokevirtual` or an `invokeinterface` runs the method of the
 class of its object. An instruction that has met objects of one class or of two mostly
 meets no other, and its constant keeps the method of each of those classes at hand
-(`MethodRef::of_the_first_classes`). So the code asks the object for its class, which
-what describes an instance has as a number (`Layout::CLASS_AT`):
+(`MethodRef::of_the_first_classes`). An object begins with the address of what describes it, which
+is one for each class (`ClassKey`). So the code compares that address with the two of those classes,
+and reads nothing of what is there:
 
 ```mermaid
 flowchart TD
@@ -607,13 +608,13 @@ object (`Layout::HAS_FINALIZER_AT`), and makes the call for one with a finalizer
 
 **A call on objects of many classes.** One call in the code of a stream or of a map meets objects of
 dozens of classes, each with a method of its own. So a constant that was called by on objects of more
-than two classes has a table of 128 places, by the last bits of the id of a class
-(`MethodRef::of_many_classes`). A place leads to the id of a class and to its method:
+than two classes has a table of 128 places, by seven bits of the address of what describes the
+object (`MethodRef::of_many_classes`). A place leads to a class and to its method:
 
 ```mermaid
 flowchart LR
-    O["the object"] --> L["what describes it:<br/>the id of its class"]
-    L -- "the last 7 bits" --> P["a place<br/>of the table"]
+    O["the object"] --> L["what describes it:<br/>one for each class"]
+    L -- "7 bits of its address" --> P["a place<br/>of the table"]
     P --> F["a class and its method<br/>(Found)"]
     F --> Q{"the class<br/>of the object?"}
     Q -- yes --> M["the method: how many slots<br/>its frame has, and its code"]
@@ -670,7 +671,7 @@ Generated code can read only memory whose layout is fixed:
 | the code of another method | a pointer at a fixed place, null until the method has code, read at each call: code that is made later is called from then on |
 | the pc, the depth of the operand stack | not read: the compiler knows both at every instruction, and hands them to the VM with each call |
 | the flag of a poll | its address, in what the code is handed |
-| an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words and the id of its class. An array has its length before its elements. |
+| an object | one block: a pointer to what describes it, then its words. What describes it has its kind first, and for an instance the number of its words. Where it is tells the class of the object. An array has its length before its elements. |
 | the table of the heap | a plain array of pointers to objects, one for each reference ([object_layout.md](object_layout.md) §1). The code gets where it is when it is made. |
 | a static field | a word at a fixed place, read and written there once its class is initialized |
 
@@ -1430,6 +1431,7 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | lambdas in machine code (§4.7) | 30.9 → 25.3 ms, 12% fewer machine instructions. An object of a lambda: 3,301 → 685 machine instructions | merged ([#1290](https://github.com/hextriclosan/rusty-jvm/pull/1290)) |
 | calls on objects of many classes, each with a method of its own (§4.4) | 26.2 → 21.9 ms, 18% fewer machine instructions. A call on objects of twelve classes: 667 → 187 machine instructions | merged ([#1291](https://github.com/hextriclosan/rusty-jvm/pull/1291)) |
 | fields that are not `volatile` read and written plainly (§4.6) | 21.3 → 20.2 ms: the processor takes 5% fewer cycles | merged ([#1294](https://github.com/hextriclosan/rusty-jvm/pull/1294)) |
+| the class of an object told by where its layout is (§4.4): no load of what describes the object before a call | 20.6 → 20.3 ms, 2% fewer machine instructions | open ([#1295](https://github.com/hextriclosan/rusty-jvm/pull/1295)) |
 | objects made with no call of the VM, from the memory and the numbers of dead ones | tried, and left out: 13% fewer machine instructions, and no less time. The objects of the world are then spread over more memory | dropped for now |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |

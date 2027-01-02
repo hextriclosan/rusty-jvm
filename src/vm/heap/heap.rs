@@ -274,14 +274,12 @@ impl Heap {
         self.objects.get(reference).map(HeapValue::class_key)
     }
 
-    /// [`Self::class_key`], with where what describes the object is, which tells its class as well:
-    /// compiled code goes by that.
-    pub(crate) fn class_key_and_what_describes(
-        &self,
-        reference: i32,
-    ) -> Option<(ClassKey, usize)> {
-        let object = self.objects.get(reference)?;
-        Some((object.class_key(), object.described_at()))
+    /// The id of the class of the instance at `reference`, `None` if there is no instance there.
+    pub(crate) fn klass_id(&self, reference: i32) -> Option<usize> {
+        match self.objects.get(reference)? {
+            Object(instance) => Some(instance.klass_id()),
+            Arr(_) => None,
+        }
     }
 
     pub fn get_instance_name(&self, objectref: i32) -> Result<String> {
@@ -988,8 +986,9 @@ mod tests {
         use crate::vm::heap::layout::testing::layout;
         let heap = Heap::default();
         // classes of their own for this test: the answers are those of the whole process
-        let circle = heap.create_instance(JavaInstance::new(layout(0x7101, 16, &[])));
-        let other_circle = heap.create_instance(JavaInstance::new(layout(0x7101, 16, &[])));
+        let of_a_circle = layout(0x7101, 16, &[]);
+        let circle = heap.create_instance(JavaInstance::new(of_a_circle));
+        let other_circle = heap.create_instance(JavaInstance::new(of_a_circle));
         let square = heap.create_instance(JavaInstance::new(layout(0x7102, 16, &[])));
         let text = heap.create_instance(JavaInstance::new(layout(0x7103, 16, &[])));
         let elements = |array: i32| -> Vec<i32> {
@@ -1243,11 +1242,15 @@ mod tests {
             heap.inspect(reference, |object| matches!(object, Arr(_)))
         };
         let heap = Heap::default();
-        let instance = heap.create_instance(JavaInstance::new(layout(3, 16, &[])));
+        let of_the_class = layout(3, 16, &[]);
+        let instance = heap.create_instance(JavaInstance::new(of_the_class));
         let array = heap.create_array("[I", 3);
         assert_eq!(is_array(&heap, instance), Some(false));
         assert_eq!(is_array(&heap, array), Some(true));
-        assert_eq!(heap.class_key(instance), Some(ClassKey::Instance(3)));
+        let of_the_class = ClassKey::of_layout(of_the_class);
+        assert_eq!(heap.class_key(instance), Some(of_the_class));
+        assert_eq!(heap.klass_id(instance), Some(3));
+        assert_eq!(heap.klass_id(array), None);
 
         // both go, and each of their references goes to an object of the other kind
         let mut dead = sweep(&heap, |_| false);
