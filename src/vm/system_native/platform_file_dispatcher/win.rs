@@ -1,27 +1,35 @@
 use crate::vm::error::Result;
 use crate::vm::exception::pending_helpers::set_pending_io_exception;
+use crate::vm::heap::heap::HEAP;
 use crate::vm::helper::get_handle;
 use crate::vm::safepoint;
 use crate::vm::system_native::platform_native_dispatcher::windows_helpers::{
-    error_message, get_last_error,
+    error_message, get_last_error, message_of_the_system,
 };
 use std::mem::zeroed;
 use std::ptr::null_mut;
 use winapi::shared::minwindef::{DWORD, FALSE, LPCVOID, LPVOID};
-use winapi::shared::winerror::{ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_NO_DATA};
+use winapi::shared::winerror::{
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_LOCK_VIOLATION,
+    ERROR_NOT_LOCKED, ERROR_NO_DATA,
+};
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::fileapi::{
-    GetFileSizeEx, ReadFile, SetFileInformationByHandle, SetFilePointerEx, WriteFile,
-    FILE_END_OF_FILE_INFO,
+    FlushFileBuffers, GetFileInformationByHandle, GetFileSizeEx, GetFileType, LockFileEx,
+    ReadFile, SetFileInformationByHandle, SetFilePointerEx, UnlockFileEx, WriteFile,
+    BY_HANDLE_FILE_INFORMATION, FILE_END_OF_FILE_INFO,
 };
 use winapi::um::handleapi::{DuplicateHandle, INVALID_HANDLE_VALUE};
-use winapi::um::minwinbase::{FileEndOfFileInfo, OVERLAPPED};
+use winapi::um::minwinbase::{
+    FileEndOfFileInfo, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, OVERLAPPED,
+};
 use winapi::um::processthreadsapi::GetCurrentProcess;
-use winapi::um::winbase::{FILE_BEGIN, FILE_CURRENT};
+use winapi::um::winbase::{FILE_BEGIN, FILE_CURRENT, FILE_TYPE_DISK};
 use winapi::um::winnt::{DUPLICATE_SAME_ACCESS, HANDLE, LARGE_INTEGER};
 
 const IOS_EOF: i32 = -1; // End of file
 const IOS_UNAVAILABLE: i32 = -2; // Nothing available (non-blocking)
+const IOS_THROWN: i32 = -5; // The native threw
 
 /// `sun.nio.ch.FileDispatcherImpl.maxDirectTransferSize0()I`
 pub(crate) fn max_direct_transfer_size0() -> Result<i32> {
@@ -198,6 +206,250 @@ pub(crate) fn pread0(fd_ref: i32, address: i64, len: i32, offset: i64) -> Result
     }
 
     Ok(if read == 0 { IOS_EOF } else { read as i32 })
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.pwrite0(Ljava/io/FileDescriptor;JIJ)I`
+///
+/// Writes at the place `offset` of the file, and leaves the place that the channel is at.
+pub(crate) fn pwrite0(fd_ref: i32, address: i64, len: i32, offset: i64) -> Result<i32> {
+    let Some(handle) = valid_handle(fd_ref)? else {
+        return Ok(IOS_THROWN);
+    };
+    let Some(place) = place_of(handle) else {
+        return throw("Seek failed");
+    };
+    let mut at = overlapped_at(offset);
+    let mut written: DWORD = 0;
+    // What went wrong is asked for right after the call, before anything else the thread does
+    // changes it.
+    let error = safepoint::blocking(|| {
+        // SAFETY: the JDK gives memory of its own of that length, and the rest lives until the
+        // call returns.
+        let result = unsafe {
+            WriteFile(
+                handle,
+                address as usize as LPCVOID,
+                len as DWORD,
+                &mut written,
+                &mut at,
+            )
+        };
+        (result == 0).then(last_error)
+    });
+    // the write moved the place of the file, which one that is told where to write must not
+    if !set_place(handle, place) && error.is_none() {
+        return throw("Seek failed");
+    }
+    match error {
+        Some(error) => throw_for(error, "Write failed"),
+        None => Ok(written as i32),
+    }
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.force0(Ljava/io/FileDescriptor;Z)I`
+///
+/// Has the system write the file to the device. A file that is open only to be read has nothing to
+/// write.
+pub(crate) fn force0(fd_ref: i32, _metadata: bool) -> Result<i32> {
+    let Some(handle) = valid_handle(fd_ref)? else {
+        return Ok(IOS_THROWN);
+    };
+    let error = safepoint::blocking(|| {
+        // SAFETY: the call takes a handle.
+        (unsafe { FlushFileBuffers(handle) } == 0).then(last_error)
+    });
+    match error {
+        None | Some(ERROR_ACCESS_DENIED) => Ok(0),
+        Some(error) => throw_for(error, "Force failed"),
+    }
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.available0(Ljava/io/FileDescriptor;)I`
+///
+/// How much of a file is left after the place it is at, and 0 for what is no file.
+pub(crate) fn available0(fd_ref: i32) -> Result<i32> {
+    let handle = get_handle(fd_ref)? as usize as HANDLE;
+    // SAFETY: the call takes a handle.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return Ok(0);
+    }
+    // SAFETY: the call writes one number, of which zero is a value.
+    let (size, has_size) = unsafe {
+        let mut size: LARGE_INTEGER = zeroed();
+        let has_size = GetFileSizeEx(handle, &mut size) != 0;
+        (*size.QuadPart(), has_size)
+    };
+    match place_of(handle) {
+        Some(place) if has_size => Ok((size - place).clamp(0, i32::MAX.into()) as i32),
+        _ => throw("Available failed"),
+    }
+}
+
+/// `sun.nio.ch.FileDispatcher.LOCKED` and `NO_LOCK`.
+const LOCKED: i32 = 0;
+const NO_LOCK: i32 = -1;
+
+/// `sun.nio.ch.FileDispatcherImpl.lock0(Ljava/io/FileDescriptor;ZJJZ)I`
+///
+/// Locks `size` bytes of the file from `pos` on. Waits for whoever has them if `blocking` is set,
+/// and returns [`NO_LOCK`] otherwise.
+pub(crate) fn lock0(
+    fd_ref: i32,
+    blocking: bool,
+    pos: i64,
+    size: i64,
+    shared: bool,
+) -> Result<i32> {
+    let handle = get_handle(fd_ref)? as usize as HANDLE;
+    let mut flags = 0;
+    if !blocking {
+        flags |= LOCKFILE_FAIL_IMMEDIATELY;
+    }
+    if !shared {
+        flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    }
+    let mut at = overlapped_at(pos);
+    let error = safepoint::blocking(|| {
+        // SAFETY: the structure lives until the call returns. The file is not open for calls that
+        // go on after they returned.
+        let result = unsafe {
+            LockFileEx(
+                handle,
+                flags,
+                0,
+                size as DWORD,
+                (size >> 32) as DWORD,
+                &mut at,
+            )
+        };
+        (result == 0).then(last_error)
+    });
+    match error {
+        None => Ok(LOCKED),
+        Some(ERROR_LOCK_VIOLATION) if !blocking => Ok(NO_LOCK),
+        Some(error) => {
+            throw_for(error, "Lock failed")?;
+            Ok(NO_LOCK)
+        }
+    }
+}
+
+/// `sun.nio.ch.FileDispatcherImpl.release0(Ljava/io/FileDescriptor;JJ)V`
+pub(crate) fn release0(fd_ref: i32, pos: i64, size: i64) -> Result<()> {
+    let handle = get_handle(fd_ref)? as usize as HANDLE;
+    let mut at = overlapped_at(pos);
+    // SAFETY: as in `lock0`.
+    let result = unsafe { UnlockFileEx(handle, 0, size as DWORD, (size >> 32) as DWORD, &mut at) };
+    if result == 0 {
+        let error = last_error();
+        if error != ERROR_NOT_LOCKED {
+            throw_for(error, "Release failed")?;
+        }
+    }
+    Ok(())
+}
+
+/// What a native returns whose file cannot do it: the JDK does it another way.
+const IOS_UNSUPPORTED_CASE: i32 = -6;
+
+/// `sun.nio.ch.FileDispatcherImpl.transferTo0(Ljava/io/FileDescriptor;JJLjava/io/FileDescriptor;Z)J`
+///
+/// The VM does not have the system send a file to a socket: the JDK reads and writes then.
+pub(crate) fn transfer_to0(
+    _from_ref: i32,
+    _position: i64,
+    _count: i64,
+    _to_ref: i32,
+    _append: bool,
+) -> Result<i64> {
+    Ok(IOS_UNSUPPORTED_CASE.into())
+}
+
+/// `sun.nio.ch.FileKey.init(Ljava/io/FileDescriptor;[I)V`
+///
+/// Writes the three numbers that tell a file from every other one to `info_ref`: two channels of one
+/// file share its locks.
+pub(crate) fn init_file_key(fd_ref: i32, info_ref: i32) -> Result<()> {
+    let handle = get_handle(fd_ref)? as usize as HANDLE;
+    // SAFETY: the call writes one structure of numbers, of which zero is a value of each.
+    let (info, is_known) = unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
+        let is_known = GetFileInformationByHandle(handle, &mut info) != 0;
+        (info, is_known)
+    };
+    if !is_known {
+        throw("GetFileInformationByHandle failed")?;
+        return Ok(());
+    }
+    let numbers = [
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ];
+    for (index, number) in numbers.into_iter().enumerate() {
+        HEAP.set_array_value(info_ref, index as i32, vec![number as i32])?;
+    }
+    Ok(())
+}
+
+/// The handle of the `java.io.FileDescriptor` `fd_ref`, or none with an exception.
+fn valid_handle(fd_ref: i32) -> Result<Option<HANDLE>> {
+    let handle = get_handle(fd_ref)? as usize as HANDLE;
+    if handle == INVALID_HANDLE_VALUE {
+        set_pending_io_exception("Invalid handle")?;
+        return Ok(None);
+    }
+    Ok(Some(handle))
+}
+
+/// The place that the file is at.
+fn place_of(handle: HANDLE) -> Option<i64> {
+    // SAFETY: the call reads and writes one number each.
+    unsafe {
+        let mut place: LARGE_INTEGER = zeroed();
+        let result = SetFilePointerEx(handle, zeroed(), &mut place, FILE_CURRENT);
+        (result != 0).then(|| *place.QuadPart())
+    }
+}
+
+/// Moves the file to `place`. Returns whether the system did it.
+fn set_place(handle: HANDLE, place: i64) -> bool {
+    // SAFETY: the call reads one number.
+    unsafe {
+        let mut to: LARGE_INTEGER = zeroed();
+        *to.QuadPart_mut() = place;
+        SetFilePointerEx(handle, to, null_mut(), FILE_BEGIN) != 0
+    }
+}
+
+/// What tells a call the place in a file that it is for.
+fn overlapped_at(offset: i64) -> OVERLAPPED {
+    // SAFETY: a structure of numbers and of a handle, of which zero is a value of each, and a
+    // union whose two halves are written.
+    unsafe {
+        let mut at: OVERLAPPED = zeroed();
+        at.u.s_mut().Offset = offset as DWORD;
+        at.u.s_mut().OffsetHigh = (offset >> 32) as DWORD;
+        at
+    }
+}
+
+fn last_error() -> DWORD {
+    // SAFETY: the call takes nothing.
+    unsafe { GetLastError() }
+}
+
+/// Throws an `IOException` for what went wrong last. Returns [`IOS_THROWN`].
+fn throw(what: &str) -> Result<i32> {
+    throw_for(last_error(), what)
+}
+
+/// Throws an `IOException` with the words of the system for `error`, or with `what` if it has none.
+/// Returns [`IOS_THROWN`].
+fn throw_for(error: DWORD, what: &str) -> Result<i32> {
+    let message = message_of_the_system(error);
+    set_pending_io_exception(&message.unwrap_or_else(|| what.to_string()))?;
+    Ok(IOS_THROWN)
 }
 
 /// `sun.nio.ch.FileDispatcherImpl.size0(Ljava/io/FileDescriptor;)J`

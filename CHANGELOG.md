@@ -1,6 +1,8 @@
 # Unreleased
 
 ## What's Changed
+* On Windows a `FileChannel` locks a file, writes at a place, forces what was written to the device, and its stream tells how much is left to read
+* The heap can be dumped to a file that Eclipse MAT and VisualVM read, and its objects counted by class: by `HotSpotDiagnosticMXBean.dumpHeap`, and on Linux and macOS by `jmap` and `jcmd`. JConsole has the commands of `jcmd` among its MBeans
 * JConsole lists a program on Linux and macOS among the local processes, and connects to it with no options. `jstack`, `jinfo`, `jps` and 13 commands of `jcmd` work with it too, and `kill -3` writes what each thread does
 * `Thread.getAllStackTraces` gives the stack of every thread. It failed with an `UnsatisfiedLinkError`
 * `java.io.tmpdir` is `/tmp` on Linux, whatever `TMPDIR` says, as with HotSpot

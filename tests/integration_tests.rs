@@ -4710,7 +4710,6 @@ fn should_support_file_dispatcher_for_various_os() {
 }
 
 // On Windows the JDK has other natives for these, which the VM does not have yet.
-#[cfg(unix)]
 #[test]
 fn should_force_and_lock_a_file_channel() {
     // What a file channel does beside reading and writing at its place. It writes at a place

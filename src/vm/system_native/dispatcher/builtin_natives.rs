@@ -707,6 +707,13 @@ builtin_natives! {
     "sun/nio/ch/FileDispatcherImpl": static fn unmap0(address: long, length: long) -> int => sn::platform_file_dispatcher::unmap0;
     "sun/nio/ch/FileDispatcherImpl": static fn isOther0(fd: file_descriptor) -> boolean => sn::platform_file_dispatcher::is_other0;
     "sun/nio/ch/FileDispatcherImpl": static fn seek0(fd: file_descriptor, off: long) -> long => sn::platform_file_dispatcher::seek0;
+    "sun/nio/ch/FileDispatcherImpl": static fn pwrite0(fd: file_descriptor, address: long, len: int, offset: long) -> int => sn::platform_file_dispatcher::win::pwrite0;
+    "sun/nio/ch/FileDispatcherImpl": static fn force0(fd: file_descriptor, metadata: boolean) -> int => sn::platform_file_dispatcher::win::force0;
+    "sun/nio/ch/FileDispatcherImpl": static fn available0(fd: file_descriptor) -> int => sn::platform_file_dispatcher::win::available0;
+    "sun/nio/ch/FileDispatcherImpl": static fn lock0(fd: file_descriptor, blocking: boolean, pos: long, size: long, shared: boolean) -> int => sn::platform_file_dispatcher::win::lock0;
+    "sun/nio/ch/FileDispatcherImpl": static fn release0(fd: file_descriptor, pos: long, size: long) -> void => sn::platform_file_dispatcher::win::release0;
+    "sun/nio/ch/FileDispatcherImpl": static fn transferTo0(from: file_descriptor, position: long, count: long, to: file_descriptor, append: boolean) -> long => sn::platform_file_dispatcher::win::transfer_to0;
+    "sun/nio/ch/FileKey": static fn init(fd: file_descriptor, info: int_array) -> void => sn::platform_file_dispatcher::win::init_file_key;
     "sun/nio/ch/FileDispatcherImpl": static fn duplicateHandle(handle: long) -> long => sn::platform_file_dispatcher::win::duplicate_handle;
     }
 
