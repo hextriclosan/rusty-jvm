@@ -82,7 +82,7 @@ use crate::vm::heap::layout::Layout;
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::class_refs::{BITS_BELOW_A_PLACE, PLACES_OF_ANSWERS};
 use crate::vm::method_area::java_class::Refs;
-use crate::vm::method_area::method_refs::{MethodRef, BITS_OF_A_METHOD_NUMBER, METHOD_NUMBERS};
+use crate::vm::method_area::method_refs::{Found, MethodRef, PLACES_OF_CLASSES};
 use crate::vm::stack::slot::Slot;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
@@ -737,33 +737,33 @@ impl Code<'_, '_> {
     /// `described_by`, and as `told_by` says: 64 bits that are what [`MethodsOfObjects`] has with
     /// the method.
     ///
-    /// A place of the table of numbers has the id of a class above the number of its method. The code
-    /// takes the id of the class of the instance off it: what is left is the number if the place is
-    /// that of this class, and a number of no method for any other.
+    /// A place of the table leads to a class with its method (`method_refs::Found`). That is the method
+    /// if the class is the one of the instance. If another class has the place, or none, the code has
+    /// zero, which is no method.
     ///
     /// [`MethodsOfObjects`]: crate::vm::jit::runtime::MethodsOfObjects
     fn told_of_the_method(&mut self, described_by: Value, told_by: ToldBy) -> Value {
         let class = self.class_of_an_instance(described_by);
-        let ToldBy::ANumber(table) = told_by else {
+        let ToldBy::ATable(table) = told_by else {
             return class;
         };
         let place = self
             .builder
             .ins()
-            .band_imm_u(class, METHOD_NUMBERS as i64 - 1);
+            .band_imm_u(class, PLACES_OF_CLASSES as i64 - 1);
         let place = self.builder.ins().ishl_imm_u(place, 3);
         let table = self.builder.ins().iconst(types::I64, table as i64);
         let place = self.builder.ins().iadd(table, place);
-        // a word that another thread can write
-        let held = self
-            .builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::new(), place);
-        let shifted = self
-            .builder
-            .ins()
-            .ishl_imm_u(class, i64::from(BITS_OF_A_METHOD_NUMBER));
-        self.builder.ins().isub(held, shifted)
+        // Another thread can write the place. What is read by it was written before it, and never
+        // changes: no order is asked for.
+        let flags = Self::flags();
+        let found = self.builder.ins().load(types::I64, flags, place, 0);
+        let (class_at, method_at) = (Found::CLASS_AT as i32, Found::METHOD_AT as i32);
+        let its_class = self.builder.ins().load(types::I64, flags, found, class_at);
+        let method = self.builder.ins().load(types::I64, flags, found, method_at);
+        let is_it = self.builder.ins().icmp(IntCC::Equal, its_class, class);
+        let none = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().select(is_it, method, none)
     }
 
     /// Whether what describes an object, at `described_by`, is not of the kind `kind`: not

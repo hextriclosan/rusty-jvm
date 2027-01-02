@@ -68,6 +68,9 @@ pub(super) struct WayToTheFrames {
     /// frame of it.
     pub(super) compiled_at: i32,
     pub(super) frame_at_its_start_at: i32,
+    /// How many locals a frame of it has, and how many slots of operand stack: 64 bits each.
+    pub(super) locals_at: i32,
+    pub(super) operand_stack_at: i32,
     /// In what tells of the code of a method: where the code starts.
     pub(super) entry_at: i32,
     of_frames: PlacesOfFrames,
@@ -87,6 +90,8 @@ pub(super) const WAY_TO_THE_FRAMES: WayToTheFrames = WayToTheFrames {
     usual_limit_at: Safepoint::USUAL_LIMIT_AT as i32,
     compiled_at: FrameMethod::COMPILED_AT as i32,
     frame_at_its_start_at: FrameMethod::FRAME_AT_ITS_START_AT as i32,
+    locals_at: FrameMethod::LOCALS_AT as i32,
+    operand_stack_at: FrameMethod::OPERAND_STACK_AT as i32,
     entry_at: std::mem::offset_of!(Compiled, entry) as i32,
     of_frames: StackFrames::PLACES,
 };
@@ -379,11 +384,14 @@ impl Context<'_, '_> {
         }
         let class = HEAP.class_key(reference)?;
         let method = called.of_class(class)?;
-        if let Implementation::Shared(method) = &method {
-            // the code looked for the class in the table of the constant, and found another there
-            called.number_the_method(class, method);
+        if !runs_in_a_frame(&method, chunks) {
+            return None;
         }
-        runs_in_a_frame(&method, chunks).then_some(method)
+        // the code looked for the class in the table of the constant, and did not find it there
+        if let Ok(method) = method.frame_method_of_code() {
+            called.have_the_code_find(class, method);
+        }
+        Some(method)
     }
 
     /// Makes the call `called` of `Object.hashCode` if it is one, on an object whose class has no
@@ -562,16 +570,16 @@ pub(super) fn method_to_have_inside(
 pub(super) enum ToldBy {
     /// By the id of the class of the object: the call has met one class or two.
     TheClass,
-    /// By the number of the method, which the table at this place has for the class of the object
+    /// By the method itself, which the table at this place has for the class of the object
     /// (`MethodRef::of_many_classes`): the call has met more.
-    ANumber(usize),
+    ATable(usize),
 }
 
 /// The methods that a call on an object runs, as the interpreter has met them.
 pub(super) struct MethodsOfObjects {
     pub(super) told_by: ToldBy,
     /// Each method that the code can call by itself ([`runs_in_a_frame`]), with what tells it: the id
-    /// of a class, or the number of the method. Those that the most classes have come first.
+    /// of a class, or where the method is. Those that the most classes have come first.
     pub(super) methods: Vec<(u64, &'static FrameMethod)>,
     /// Whether these are all that the call has met.
     pub(super) all: bool,
@@ -611,13 +619,14 @@ pub(super) fn methods_of_objects(called: &'static MethodRef) -> MethodsOfObjects
             chunks,
         };
     };
-    many.sort_by_key(|(_, _, classes)| std::cmp::Reverse(*classes));
+    many.sort_by_key(|(_, classes)| std::cmp::Reverse(*classes));
     let methods: Vec<_> = many
         .iter()
-        .filter_map(|(number, method, _)| Some((*number as u64 + 1, callable(method)?)))
+        .filter_map(|(method, _)| callable(method))
+        .map(|method| (std::ptr::from_ref(method) as u64, method))
         .collect();
     MethodsOfObjects {
-        told_by: ToldBy::ANumber(table),
+        told_by: ToldBy::ATable(table),
         all: methods.len() == many.len(),
         methods,
         chunks,
