@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* The machine code of the methods is in one piece of memory, where each method had pages of its own. 5.2 MB of code take 5.3 MB of memory, where they took 51 MB, and a tick of a Minecraft server takes 31.1 ms, where it took 32.2 ms
 * On Windows a `FileChannel` locks a file, writes at a place, forces what was written to the device, and its stream tells how much is left to read
 * Sockets work on Windows: `Socket`, `ServerSocket`, channels, `Selector` and `Pipe`, and with them the HTTP client and server of the JDK, remote calls, and JConsole by an address
 * A Unix domain socket throws an `UnsupportedOperationException`. It failed with an `UnsatisfiedLinkError`

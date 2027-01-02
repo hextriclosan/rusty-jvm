@@ -1778,6 +1778,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "wasmtime-internal-jit-icache-coherence",
  "wepoll-ffi",
  "whoami",
  "winapi",

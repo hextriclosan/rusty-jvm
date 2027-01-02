@@ -742,7 +742,8 @@ Green is the rest of the VM, red is the folder, yellow is the code generator (§
 | `policy.rs` | the counters, the threshold and the options: when a method is compiled, and when again | no |
 | `blocks.rs` | the bytecode of a method as blocks, its ways in, the depth of its operand stack at every instruction | no |
 | `translate/` | a block to Cranelift's intermediate code. One file for each processor of the interpreter: `constants.rs`, `loads.rs`, `stores.rs`, `stack.rs`, `math.rs`, `conversions.rs`, `comparisons.rs`, `control.rs`, `references.rs`, `extended.rs`. `known.rs` has the methods of the JDK that the compiler knows (§4.4). | yes |
-| `code.rs` | the Cranelift module and the memory of the code | yes |
+| `code.rs` | the Cranelift module | yes |
+| `memory.rs` | the memory of the machine code (§6) | yes |
 | `runtime.rs` | the functions of the VM that compiled code calls: one instruction by its handler, a poll, a field, an element, `new`, the frame of a call. The code of a method as the method keeps it, and the loop of a run that enters it. | no |
 | `frame.rs` | what compiled code knows of a frame: the layout of a slot | no |
 | `log.rs` | `-Xlog:jit` | no |
@@ -785,14 +786,14 @@ The rules that keep it so:
 
 The compiler does not write machine code. It writes the intermediate code of
 [Cranelift](https://cranelift.dev), which makes the machine code, puts the values in
-registers and gives memory that can be run.
+registers and writes it to memory that `memory.rs` gives.
 
 ```mermaid
 flowchart LR
     B["bytecode"] -- "blocks.rs" --> BL["blocks,<br/>ways in"]
     BL -- "translate/" --> IR["Cranelift's<br/>intermediate code"]
     IR -- "Cranelift" --> MC["machine code<br/>x86-64 · aarch64 · s390x"]
-    MC -- "code.rs" --> MEM["memory<br/>that can be run"]
+    MC -- "memory.rs" --> MEM["memory<br/>that can be run"]
 
     classDef ours fill:#fde2e2,stroke:#c0392b,color:#000
     classDef ext fill:#fff3cd,stroke:#b7950b,color:#000
@@ -813,6 +814,23 @@ Cranelift can verify the intermediate code of a function before it makes machine
 it. What its verifier finds is a fault of `translate/`, not of a program, and it takes a
 third of the time of a compile. So it runs in a build with debug assertions, which is every
 build that CI tests and a debug build, and not in a plain release build (`code.rs`).
+
+**The memory of the code** is in pieces of 2 MB (`memory.rs`). The code of a method is right after
+that of the method that was compiled before it, at the start of a line of the cache. So a page has
+the code of many methods, and a thread that writes code never writes to a line that another thread
+runs. Code is never freed, as no class is ever unloaded.
+
+```text
+ a piece of 2 MB
+ ┌──────────┬────┬─────────────────┬───────┬─────────────────────────┐
+ │ method 1 │ 2  │ method 3        │ 4     │ no code yet: no memory  │
+ └──────────┴────┴─────────────────┴───────┴─────────────────────────┘
+```
+
+A piece can be written to and run from the start, as the code cache of HotSpot can. The code of one
+method is written while threads run that of another on the same page, so the page cannot change from
+one to the other. On a Mac with an ARM processor a thread says by itself which of the two it does
+(`MAP_JIT`): the thread that compiles writes, and the others run code meanwhile.
 
 ---
 
@@ -1359,6 +1377,7 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | calls that cost less (§4.4) | 45 → 42 ms, and 9% fewer machine instructions | merged ([#1266](https://github.com/hextriclosan/rusty-jvm/pull/1266)) |
 | frames of methods inside only where one is needed (§4.4): methods inside that make objects, call others or fail after a write | 42 → 36 ms, 4% fewer machine instructions and 11% fewer cycles. 0.55 million calls for 1.52 million | merged ([#1268](https://github.com/hextriclosan/rusty-jvm/pull/1268)) |
 | `Thread.currentThread`, identity hash codes and stores of references without the interpreter (§4.4) | 35.2 → 33.5 ms, 7% fewer machine instructions. An operation: 684 → 28, 778 → 49 and 366 → 161 machine instructions | merged ([#1278](https://github.com/hextriclosan/rusty-jvm/pull/1278)) |
+| the code of the methods in one piece of memory (§6) | 32.2 → 31.1 ms: the processor takes 4% fewer cycles for an instruction. A start of a small program under `-Xcomp` has its 5.2 MB of machine code in 5.3 MB of memory, where it took 51 MB | merged ([#1288](https://github.com/hextriclosan/rusty-jvm/pull/1288)) |
 | calls that the VM makes for compiled code: on objects of many methods, and of lambdas | | next |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
@@ -1485,7 +1504,6 @@ flowchart TD
 | The handlers are most of the time after phase 1 | the performance tests of 1.9 | that is expected: phases 2 and 3 are for it, and 0.2 before them |
 | A write-back is missing | the runs with GC stress, from phase 4 | |
 | A pause while a method is compiled on the thread that runs it | the times of `-Xlog:jit`. In 1.2 a method takes 8 microseconds an instruction: 0.1 s for the largest of a start, of 11,000 instructions. | a compiler thread (§8) |
-| The memory of the code: a start under `-Xjit -Xcomp` takes 211 MB at its peak where an interpreted one takes 74 MB, for 4.3 MB of machine code (1.2) | what holds it: the pages that `cranelift-jit` gives each function, what it keeps of a function, the blocks kept with a method | a memory provider that packs the code of many methods in a page |
 | A test under `-Xcomp` on a debug build takes 30 s where it takes 2: Cranelift is fifteen times as slow there | the time of the coverage job, which is the one that runs that build | the crates of Cranelift are built with optimizations in a debug build |
 | The compiler slows the start of a small program | `start` of the performance tests | the bar of phase 5 is not met, and `-Xjit` stays an option |
 | The big-endian job takes twenty times as long under emulation, and more with `-Xcomp` | the first run of it | a part of the suite under `-Xcomp` there |

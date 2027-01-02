@@ -6,6 +6,7 @@
 //! that the two work, which the VM takes when the compiler is turned on
 //! ([`Generator::tries_itself`]).
 
+use super::memory::{CodeMemory, Writing};
 use super::runtime::Entry;
 use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Value};
 use cranelift_codegen::isa::CallConv;
@@ -83,7 +84,9 @@ impl Generator {
             .finish(settings::Flags::new(flags))
             .map_err(|error| error.to_string())?;
         let machine = isa.triple().to_string();
-        let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+        let mut builder = JITBuilder::with_isa(isa, default_libcall_names());
+        builder.memory_provider(Box::new(CodeMemory::new()));
+        let module = JITModule::new(builder);
         Ok(Self {
             module: Mutex::new(Backend(module)),
             machine,
@@ -143,6 +146,7 @@ impl Generator {
         let id = module
             .declare_function(&name, Linkage::Local, &context.func.signature)
             .map_err(|error| error.to_string())?;
+        let writing = Writing::start();
         module
             .define_function(id, &mut context)
             .map_err(|error| format!("{error:?}"))?;
@@ -153,6 +157,7 @@ impl Generator {
         module
             .finalize_definitions()
             .map_err(|error| error.to_string())?;
+        drop(writing);
         Ok(Generated {
             code: module.get_finalized_function(id),
             bytes,
