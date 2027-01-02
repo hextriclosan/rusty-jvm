@@ -6,7 +6,11 @@ A program asks the VM about itself by the beans of `java.lang.management` and
 ## 1. Watch a program with JConsole
 
 JConsole is a part of the JDK. On Linux and macOS it finds the program by itself: start JConsole, and
-choose the program in the list of the local processes. Or give it the number of the process:
+choose the program in the list of the local processes:
+
+<img src="images/jconsole-local.png" alt="The dialog New Connection of JConsole, with a program on rusty-jvm in the list of the local processes" width="423">
+
+Or give it the number of the process:
 
 ```sh
 "$JAVA_HOME/bin/jconsole" <pid>
@@ -28,8 +32,8 @@ Then connect to it by its address:
 "$JAVA_HOME/bin/jconsole" 127.0.0.1:9010
 ```
 
-JConsole first tries a connection with encryption. As this program has none, choose *Insecure
-connection*.
+JConsole first tries a connection with encryption, to a local program too. As the program has none,
+choose *Insecure connection*.
 
 > With no password and no encryption, whoever gets to the port can control the program. Keep it on
 > this machine, as the option for the host above does. To let others in, use the options of the JDK
@@ -37,13 +41,28 @@ connection*.
 
 ![The Overview tab of JConsole with the heap, the threads, the classes and the CPU usage of a program on rusty-jvm](images/jconsole-overview.png)
 
-The heap goes up as the program makes objects, and down at each collection. *Perform GC* in the
-tab *Memory* starts one.
+The heap goes up as the program makes objects, and down at each collection. The tab *Memory* tells how
+many collections there were and how long they took, and *Perform GC* starts one. *Chart* also has the
+machine code of the compiler, as the memory pool `CodeCache`:
+
+![The Memory tab of JConsole with the heap of a program, which goes down at each collection, and 17 collections in 0.092 seconds](images/jconsole-memory.png)
 
 The tab *Threads* has the stack of each thread, the lock that it waits for and who owns it. *Detect
 Deadlock* finds the threads that wait for one another:
 
 ![The Threads tab of JConsole with two threads in a deadlock, and the stack and the locks of one of them](images/jconsole-threads.png)
+
+The tab *VM Summary* has the VM with its compiler and its collector, the options of the program, and
+the machine:
+
+![The VM Summary tab of JConsole: rusty-jvm version 0.7.0 with the rusty-jvm Cranelift Compiler and the collector Mark Sweep](images/jconsole-summary.png)
+
+The tab *MBeans* has every bean with what it tells and what it can do. `dumpHeap` of
+`com.sun.management.HotSpotDiagnostic` writes the heap to a file (§2). Its two values are the name of
+the file, which ends in `.hprof` and is in the directory of the program if it has no other, and whether
+only the objects that are in use are written:
+
+![The MBeans tab of JConsole after dumpHeap wrote the heap to the file heap.hprof, with the commands of DiagnosticCommand in the tree](images/jconsole-mbeans.png)
 
 ## 2. Ask a program with `jcmd`, `jstack` and `jmap`
 
@@ -84,7 +103,9 @@ It has every object with its fields, every class with its static fields, the sta
 and the roots. The world is stopped while the file is written. A program dumps its heap by
 `HotSpotDiagnosticMXBean.dumpHeap`, on Windows too. The code is in `vm/gc/heap_dump.rs`.
 
-JConsole has the commands in the tab *MBeans*, in `com.sun.management.DiagnosticCommand`.
+JConsole has the commands in the tab *MBeans*, in `com.sun.management.DiagnosticCommand`. It runs those
+that take no options, as `gcHeapInfo` and `gcRun`. The button of any other is gray, as JConsole cannot
+hand over a list of options: use `jcmd` for these.
 
 The files are in the directory of the system for temporary files. Only the user of the process and
 `root` can ask. All threads of Java have the signal blocked, so it interrupts nothing that they
