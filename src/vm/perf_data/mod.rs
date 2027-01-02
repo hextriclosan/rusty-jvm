@@ -43,12 +43,32 @@ pub(crate) fn init_perf_file(arguments: &Arguments) -> Result<()> {
     guard.create_string("sun.rt.javaCommand", &java_command)?;
 
     let vm_args = arguments.jvm_options().join(" ");
-    guard.create_string("sun.rt.vmArgs", &vm_args)?;
+    guard.create_string("java.rt.vmArgs", &vm_args)?;
 
     let vm_flags = arguments.advanced_jvm_options().join(" ");
-    guard.create_string("sun.rt.vmFlags", &vm_flags)?;
+    guard.create_string("java.rt.vmFlags", &vm_flags)?;
 
     Ok(())
+}
+
+/// Tells the tools that look for VMs whether they can attach to this one: the first of the
+/// capabilities of a VM, each a digit.
+#[cfg(unix)]
+pub(crate) fn tell_that_tools_can_attach(can_attach: bool) {
+    const CAPABILITIES: usize = 64;
+    let capabilities = format!("{:0<CAPABILITIES$}", i32::from(can_attach));
+    if let Some(Ok(mut file)) = PERF_FILE.get().map(Mutex::lock) {
+        if let Err(error) = file.create_string("sun.rt.jvmCapabilities", &capabilities) {
+            tracing::debug!("the tools do not know that they can attach: {error}");
+        }
+    }
+}
+
+/// Removes the file that the tools find this VM by: the process ends.
+pub(crate) fn end() {
+    if let Some(Ok(file)) = PERF_FILE.get().map(Mutex::lock) {
+        file.remove();
+    }
 }
 
 pub(crate) fn create_long_in_perf_file(

@@ -1,6 +1,9 @@
 # Unreleased
 
 ## What's Changed
+* JConsole lists a program on Linux and macOS among the local processes, and connects to it with no options. `jstack`, `jinfo`, `jps` and 13 commands of `jcmd` work with it too, and `kill -3` writes what each thread does
+* `Thread.getAllStackTraces` gives the stack of every thread. It failed with an `UnsatisfiedLinkError`
+* `java.io.tmpdir` is `/tmp` on Linux, whatever `TMPDIR` says, as with HotSpot
 * A program and JConsole can ask for the just-in-time compiler: how long it worked, by `CompilationMXBean`, and how much memory its machine code takes, by the memory pool `CodeCache`
 * `java.net.http.HttpClient` works on Linux and macOS, and so does `javac` by `javax.tools`: a class of a module of the JDK has the class loader of its module, also if the VM found it itself
 * A `FileChannel` reads into and writes from many buffers at once

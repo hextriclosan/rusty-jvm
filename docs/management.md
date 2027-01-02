@@ -5,7 +5,14 @@ A program asks the VM about itself by the beans of `java.lang.management` and
 
 ## 1. Watch a program with JConsole
 
-JConsole is a part of the JDK. Start the program with the options of the agent:
+JConsole is a part of the JDK. On Linux and macOS it finds the program by itself: start JConsole, and
+choose the program in the list of the local processes. Or give it the number of the process:
+
+```sh
+"$JAVA_HOME/bin/jconsole" <pid>
+```
+
+For a program on another machine, or on Windows, start the program with the options of the agent:
 
 ```sh
 rusty-jvm -Dcom.sun.management.jmxremote.port=9010 \
@@ -15,8 +22,7 @@ rusty-jvm -Dcom.sun.management.jmxremote.port=9010 \
           -Dcom.sun.management.jmxremote.ssl=false Main
 ```
 
-Then connect to it by its address. A program on `rusty-jvm` is not in the list of the local
-processes that JConsole shows.
+Then connect to it by its address:
 
 ```sh
 "$JAVA_HOME/bin/jconsole" 127.0.0.1:9010
@@ -39,7 +45,44 @@ Deadlock* finds the threads that wait for one another:
 
 ![The Threads tab of JConsole with two threads in a deadlock, and the stack and the locks of one of them](images/jconsole-threads.png)
 
-## 2. How the tool gets its answers
+## 2. Ask a program with `jcmd` and `jstack`
+
+On Linux and macOS the tools of the JDK attach to a program on `rusty-jvm`:
+
+```sh
+"$JAVA_HOME/bin/jps" -l               # the programs that run, with their numbers
+"$JAVA_HOME/bin/jstack" <pid>         # every thread, its stack and its locks, and deadlocks
+"$JAVA_HOME/bin/jinfo" <pid>          # the system properties
+"$JAVA_HOME/bin/jcmd" <pid> help      # what else can be asked
+kill -3 <pid>                         # the threads, on the standard output of the program
+```
+
+| Command of `jcmd` | What it does |
+|---|---|
+| `Thread.print` | the same as `jstack` |
+| `GC.run`, `GC.heap_info` | collects the garbage, tells how full the heap is |
+| `VM.version`, `VM.uptime`, `VM.command_line`, `VM.flags`, `VM.system_properties` | tells of the VM and its start |
+| `ManagementAgent.start_local`, `start`, `stop`, `status` | starts and stops the agent that JConsole talks to |
+
+```mermaid
+sequenceDiagram
+    participant T as jcmd
+    participant D as the dispatcher of SIGQUIT
+    participant L as the thread "Attach Listener"
+    Note over T: reads hsperfdata_user/pid:<br/>the VM can be attached to
+    T->>D: .attach_pid, and SIGQUIT
+    D->>L: starts it, with the socket .java_pid
+    T->>L: a command, by the socket
+    L-->>T: 0 or -1, and the text
+```
+
+The files are in the directory of the system for temporary files. Only the user of the process and
+`root` can ask. All threads of Java have the signal blocked, so it interrupts nothing that they
+wait for: one thread of the VM takes it. With no file `.attach_pid` the signal asks for the dump of the
+threads. `-Xrs` leaves the signal to the system, which ends the process, and
+`-XX:+DisableAttachMechanism` lets no tool attach. The code is in `vm/attach/`.
+
+## 3. How JConsole gets its answers
 
 ```mermaid
 flowchart LR
@@ -58,11 +101,11 @@ flowchart LR
     class N vm
 ```
 
-The agent, the server and the beans are Java code of the JDK. The VM starts the agent before `main`,
-if the command line has a system property that starts with `com.sun.management`
+The agent, the server and the beans are Java code of the JDK. JConsole asks for the agent when it
+attaches. The VM also starts it before `main`, if the command line has a system property that starts with `com.sun.management`
 (`management::runtime::start_the_agent`), and it has the natives that the beans ask.
 
-## 3. What each bean tells
+## 4. What each bean tells
 
 | Bean | What it tells here | Where |
 |---|---|---|
@@ -83,11 +126,12 @@ The counts that cost something are made only if somebody asks. How long a thread
 measured after `setThreadContentionMonitoringEnabled(true)`. The stack of a thread is read with the
 world stopped for as long as it takes to copy where its frames are.
 
-## 4. What is not there yet
+## 5. What is not there yet
 
-- **The list of local processes of JConsole, and `jcmd`, `jstack` and `jmap`.** They attach to a
-  process by a way of HotSpot that the VM does not have.
-- **Heap dumps,** and the commands of `DiagnosticCommandMBean`.
+- **Tools that attach on Windows.** They start code inside of the process, which calls a function of
+  the library of HotSpot.
+- **Agents that a tool loads,** in Java or as a library.
+- **Heap dumps and `jmap`,** and the commands of `DiagnosticCommandMBean`.
 - **What each thread allocates.**
 - **The memory outside the heap** that is not machine code, such as that of the classes.
 - **Thresholds of the memory, and notifications** of them and of collections.

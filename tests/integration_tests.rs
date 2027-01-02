@@ -8442,6 +8442,17 @@ fn should_tell_a_program_of_the_vm_and_of_the_machine() {
 }
 
 #[test]
+fn should_give_the_stack_of_every_thread() {
+    // `Thread.getAllStackTraces`: the calling thread, one that is parked, and none that has ended.
+    // Output matches the reference JVM.
+    utils::assert_same_as_reference_jvm(
+        &[],
+        "samples.concurrency.threads.AllStackTracesExample",
+        ExecutionResult::Success,
+    );
+}
+
+#[test]
 fn should_tell_of_a_thread_that_was_joined_as_of_one_that_ended() {
     // Two thousand threads, each started and joined: from then on it has no processor time and
     // no information, is not among the live threads and is not counted with them. A thread that

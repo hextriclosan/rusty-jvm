@@ -4,6 +4,7 @@ use crate::vm::heap::heap::HEAP;
 use crate::vm::method_area::known_field::KnownField;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::method_area::with_method_area;
+use crate::vm::system_native::string::get_utf8_string_by_ref;
 use crate::vm::system_native::throwable;
 
 const NATIVE_MARKER: i32 = -2;
@@ -60,6 +61,22 @@ impl Origin {
             module_version_ref,
         })
     }
+}
+
+/// The name of the module that the class `class_name` is in, and its version if it has one. `None`
+/// for the unnamed module.
+pub(crate) fn module_and_version_of(class_name: &str) -> Result<Option<(String, Option<String>)>> {
+    let class_ref = CLASSES.get(class_name)?.mirror_clazz_ref()?;
+    let module_ref = MODULE_OF_A_CLASS.reference(class_ref)?;
+    let name_ref = match module_ref {
+        0 => 0,
+        _ => NAME_OF_A_MODULE.reference(module_ref)?,
+    };
+    if name_ref == 0 {
+        return Ok(None);
+    }
+    let version = with_method_area(|area| area.modules().version_of(module_ref));
+    Ok(Some((get_utf8_string_by_ref(name_ref)?, version)))
 }
 
 /// `java.lang.StackTraceElement.initStackTraceElements([Ljava/lang/StackTraceElement;Ljava/lang/Object;I)V`

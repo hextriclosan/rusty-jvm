@@ -3,14 +3,15 @@ use crate::vm::perf_data::perf_file::DataTypes::{Byte, Long};
 use crate::vm::perf_data::perf_file::Flags::{FNone, FSupported};
 use crate::vm::perf_data::perf_file::Units::UString;
 use crate::vm::perf_data::perf_file::Variability::VConstant;
+use crate::vm::system_native::properties_provider::properties::tmp_dir;
 use memmap2::MmapMut;
 use once_cell::sync::Lazy;
 use std::collections::HashSet;
+use std::fs;
 use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
-use std::{env, fs};
+use std::path::{Path, PathBuf};
 use tracing::debug;
 
 static PERFDATA_CAPACITY: Lazy<usize> = Lazy::new(|| {
@@ -149,6 +150,14 @@ impl Drop for PerfFile {
 }
 
 impl PerfFile {
+    /// Removes the file, and leaves its memory as it is: a thread can still count in it. Windows
+    /// removes no file whose memory is in use, and there the next VM does it.
+    pub(super) fn remove(&self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     /// Like HotSpot, falls back to memory of this process only when the shared file can't be
     /// created, e.g. for a user without a name, so tools like jstat just don't see this VM.
     pub(crate) fn default() -> Result<Self> {
@@ -272,7 +281,7 @@ impl PerfFile {
 }
 
 fn get_hsperfdata_dir() -> Result<PathBuf> {
-    let tmp_dir = env::temp_dir();
+    let tmp_dir = Path::new(tmp_dir());
     let username =
         resolve_username().ok_or_else(|| Error::new_execution("Failed to get the user name"))?;
     let safe_username: String = username
@@ -387,7 +396,7 @@ fn resolve_username() -> Option<String> {
 /// the process.
 #[cfg(windows)]
 fn resolve_username() -> Option<String> {
-    env::var_os("USERNAME")
+    std::env::var_os("USERNAME")
         .filter(|name| !name.is_empty())
         .map(|name| name.to_string_lossy().into_owned())
         .or_else(|| whoami::username().ok())

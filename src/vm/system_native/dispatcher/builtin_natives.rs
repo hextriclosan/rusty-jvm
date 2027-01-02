@@ -111,6 +111,7 @@ native_types! {
     memory_manager_array      : i32  | "[Ljava/lang/management/MemoryManagerMXBean;";
     memory_pool_array         : i32  | "[Ljava/lang/management/MemoryPoolMXBean;";
     thread_array              : i32  | "[Ljava/lang/Thread;";
+    stack_trace_elements_array : i32 | "[[Ljava/lang/StackTraceElement;";
     thread_info_array         : i32  | "[Ljava/lang/management/ThreadInfo;";
     flag_array                : i32  | "[Lcom/sun/management/internal/Flag;";
     memory_usage_array        : i32  | "[Ljava/lang/management/MemoryUsage;";
@@ -362,6 +363,8 @@ builtin_natives! {
     "java/lang/Thread": instance fn interrupt0() -> void => sn::thread::interrupt0;
     "java/lang/Thread": instance fn getStackTrace0() -> object => sn::thread::get_stack_trace0; // JDK 25-26
     "java/lang/Thread": instance fn getStackTrace0() -> stack_trace_element_array => sn::thread::get_stack_trace0; // JDK 27+
+    "java/lang/Thread": static fn getThreads() -> thread_array => sn::management::threads::get_threads;
+    "java/lang/Thread": static fn dumpThreads(threads: thread_array) -> stack_trace_elements_array => sn::thread::dump_threads;
     "java/lang/Thread": static fn clearInterruptEvent() -> void => sn::thread::clear_interrupt_event;
     "java/lang/Thread": instance fn start0() -> void => sn::thread::start0;
 

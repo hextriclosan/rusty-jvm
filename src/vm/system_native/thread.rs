@@ -155,6 +155,31 @@ pub(crate) fn get_stack_trace0(this: i32) -> Result<i32> {
     stack_trace_of(&frames)
 }
 
+/// `java/lang/Thread.dumpThreads([Ljava/lang/Thread;)[[Ljava/lang/StackTraceElement;`
+///
+/// The stack of each thread of `threads_ref`, which `Thread.getAllStackTraces` asks for, with every
+/// frame: those of lambdas too, which [`get_stack_trace0`] leaves out as HotSpot does. Null for a
+/// thread that has ended.
+pub(crate) fn dump_threads(threads_ref: i32) -> Result<i32> {
+    if threads_ref == 0 {
+        set_pending_null_pointer_exception()?;
+        return Ok(0);
+    }
+    let count = HEAP.get_array_len(threads_ref)?;
+    let stacks_ref = HEAP.create_array("[[Ljava/lang/StackTraceElement;", count);
+    for index in 0..count {
+        let thread_ref = HEAP.get_array_value(threads_ref, index)?[0];
+        if thread_ref == 0 {
+            set_pending_null_pointer_exception()?;
+            return Ok(0);
+        }
+        if let Some((frames, _)) = safepoint::dump_stack_with_monitors(thread_ref, usize::MAX) {
+            HEAP.set_array_value(stacks_ref, index, vec![stack_trace_of(&frames)?])?;
+        }
+    }
+    Ok(stacks_ref)
+}
+
 /// The `StackTraceElement[]` of a stack trace of `frames`.
 pub(super) fn stack_trace_of(frames: &[StackElement]) -> Result<i32> {
     let depth = frames.len() as i32;

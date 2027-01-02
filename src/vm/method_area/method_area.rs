@@ -276,6 +276,14 @@ impl MethodArea {
             })
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn system_thread_group_id(&self) -> Result<i32> {
+        self.system_thread_group_id
+            .get()
+            .copied()
+            .ok_or_else(|| Error::new_execution("system_thread_group_id wasn't set"))
+    }
+
     pub(crate) fn main_thread_group_id(&self) -> Result<i32> {
         self.main_thread_group_id
             .get()

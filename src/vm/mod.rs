@@ -1,4 +1,5 @@
 mod assertions;
+mod attach;
 mod commons;
 mod contention;
 mod error;
@@ -98,6 +99,8 @@ pub fn run(arguments: &Arguments, java_home: &Path) -> Result<()> {
 
 /// Runs the program on Java's main thread, from starting the VM up to shutting it down.
 fn run_main(arguments: &Arguments) -> Result<()> {
+    // first of all: the threads that this one starts take it over
+    attach::keep_the_signal_off(arguments);
     // it runs Java from here on, and can be stopped with the rest of the world
     let _attached = safepoint::attach(None);
     if let Err(e) = prelude() {
@@ -107,6 +110,7 @@ fn run_main(arguments: &Arguments) -> Result<()> {
     let main_thread = JavaThread::current_thread()
         .ok_or_else(|| Error::new_execution("the main thread has no java.lang.Thread"))?;
 
+    attach::init(arguments);
     if let Err(e) = management::runtime::start_the_agent(arguments) {
         dispatch_if_uncaught(&e);
         return Err(e);
@@ -128,7 +132,14 @@ fn run_main(arguments: &Arguments) -> Result<()> {
     if let Err(e) = shut_down() {
         tracing::error!("Failed to shut the VM down: {e}");
     }
+    take_the_files_away();
     result
+}
+
+/// Removes the files by which tools find this VM: the process is about to end.
+pub(crate) fn take_the_files_away() {
+    attach::end();
+    perf_data::end();
 }
 
 /// Ends the VM, after the main thread did. As with HotSpot, a thread of the name `DestroyJavaVM`
