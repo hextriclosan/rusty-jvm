@@ -28,12 +28,12 @@
 //! object of the class. The type keeps the answers of the interpreter: where it has none for the
 //! class yet, and where the answer is no, the code leaves as above.
 
-use super::Code;
+use super::{Code, Written};
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::heap::layout::Kind;
 use crate::vm::jit::runtime::IS_STORED;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, InstBuilder, MemFlagsData};
+use cranelift_codegen::ir::{types, InstBuilder};
 
 /// Writes the machine code of the instruction `op` at `pc`, for an operand stack of `depth`
 /// slots, if it is one of this file. Returns whether it is.
@@ -75,8 +75,8 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize
         _ => None,
     };
     let element = code.element_of_an_array((reference, index), bytes, unsigned, pc, depth);
-    // An element is read and written whole, in one step that no other thread gets into,
-    // as the interpreter reads and writes it.
+    // An element is read and written whole, in one step that no other thread gets into. None is
+    // `volatile`: what asks for an order goes by a `VarHandle`.
     let of = match bytes {
         1 => types::I8,
         2 => types::I16,
@@ -93,15 +93,10 @@ pub(super) fn translate(code: &mut Code<'_, '_>, op: u8, pc: usize, depth: usize
             1 | 2 => code.builder.ins().ireduce(of, value),
             _ => value,
         };
-        code.builder
-            .ins()
-            .atomic_store(MemFlagsData::new(), value, element);
+        code.write_to_the_heap(value, element, Written::Number);
         return true;
     }
-    let held = code
-        .builder
-        .ins()
-        .atomic_load(of, MemFlagsData::new(), element);
+    let held = code.read_from_the_heap(of, element, false);
     match (kind, bytes) {
         (Kind::Wide, _) => code.put_long(slot, held),
         (Kind::Reference, _) => code.put_reference(slot, held),

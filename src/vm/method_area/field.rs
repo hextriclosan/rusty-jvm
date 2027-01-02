@@ -11,6 +11,10 @@ use jdescriptor::TypeDescriptor;
 use once_cell::sync::OnceCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The flags of a field (JVMS §4.5) that the VM goes by.
+const ACC_STATIC: u16 = 0x0008;
+const ACC_VOLATILE: u16 = 0x0040;
+
 #[derive(Debug, Getters, CopyGetters)]
 pub(crate) struct FieldInfo {
     #[get = "pub"]
@@ -35,6 +39,8 @@ pub(crate) struct FieldInfo {
 pub(crate) struct FieldValue {
     word: AtomicU64,
     kind: Kind,
+    /// Whether the field is `volatile`.
+    is_volatile: bool,
 }
 
 impl FieldValue {
@@ -44,7 +50,20 @@ impl FieldValue {
         Ok(Self {
             word: AtomicU64::new(0),
             kind: Kind::of(&type_descriptor),
+            is_volatile: false,
         })
+    }
+
+    /// The same, of a field that is `volatile` if `is_volatile` is set.
+    pub(crate) fn of_a_volatile_field(mut self, is_volatile: bool) -> Self {
+        self.is_volatile = is_volatile;
+        self
+    }
+
+    /// Whether the field is `volatile`.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) fn is_volatile(&self) -> bool {
+        self.is_volatile
     }
 
     /// What the word holds.
@@ -126,6 +145,16 @@ impl FieldInfo {
             signature,
             annotations_raw,
         }
+    }
+
+    /// Whether the field is `volatile` (JVMS §4.5).
+    pub(crate) fn is_volatile(&self) -> bool {
+        self.flags & ACC_VOLATILE != 0
+    }
+
+    /// Whether the field is static.
+    pub(crate) fn is_static(&self) -> bool {
+        self.flags & ACC_STATIC != 0
     }
 
     /// The root `Field` of this field, if it has been made: an object only the VM holds.

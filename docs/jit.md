@@ -690,6 +690,26 @@ and lives while a frame refers to it. The next field of the object is one load.
 
 Where two ways meet, the code goes on with what it knew before they parted.
 
+**In which order other threads see it.** Java promises an order for the accesses to `volatile` fields
+(JLS §17.4), and almost none for the others. The interpreter gives every access the strict order. In
+compiled code each has the one that it needs (`Code::read_from_the_heap`, `write_to_the_heap`):
+
+| The access | The order | On ARM | On x86-64 |
+|---|---|---|---|
+| a read or a write of a `volatile` field | all threads see one order of all of these | `ldar`, `stlr` | `mov`, and a fence after a write |
+| a write of a reference to another field | what was written before it is seen before it | `stlr` | `mov` |
+| a write of a number to another field or element | none | `str` | `mov` |
+| a read of another field or element | none | `ldr` | `mov` |
+
+- **Whoever finds a reference finds a whole object.** The VM writes the slot of an object and what
+  describes it, the constructor writes the fields, and the reference is written after all of that. The
+  thread that reads the reference goes on to the slot and to the object by what it read, and a
+  processor does that in this order. So the `final` fields are there as well (JLS §17.5).
+- **A read after a strict write waits** until the write is done if it is strict itself. That is why a
+  plain field is read plainly: a write to memory that is in no cache would hold up every read after it.
+- **The code can read a plain field once for two reads,** as Java allows, if there is no call, no
+  `volatile` field and no write between them. A loop reads it again in each round, as it polls.
+
 The rules for all generated code:
 
 - **It never traps.** Every check is a branch, and a failed check leaves (§4.1). The VM has
@@ -1390,7 +1410,7 @@ is chosen by the profile of a running server, and judged by the time of its tick
 and 300 mobs, warm, on a laptop with macOS. The reference JVM takes 2.1 ms, 6.4 ms with its
 first compiler only, and 156 ms interpreted. The time
 of one build differs by some 3% from run to run, so the machine instructions of a tick are
-counted too: 400 million now. A tick has to take less than 50 ms for a server to
+counted too: 390 million now. A tick has to take less than 50 ms for a server to
 keep up: that is the first aim, and the first compiler of the reference JVM the second.
 
 | Step | A tick | Status |
@@ -1409,7 +1429,8 @@ keep up: that is the first aim, and the first compiler of the reference JVM the 
 | the code of the methods in one piece of memory (§6) | 32.2 → 31.1 ms: the processor takes 4% fewer cycles for an instruction. A start of a small program under `-Xcomp` has its 5.2 MB of machine code in 5.3 MB of memory, where it took 51 MB | merged ([#1288](https://github.com/hextriclosan/rusty-jvm/pull/1288)) |
 | lambdas in machine code (§4.7) | 30.9 → 25.3 ms, 12% fewer machine instructions. An object of a lambda: 3,301 → 685 machine instructions | merged ([#1290](https://github.com/hextriclosan/rusty-jvm/pull/1290)) |
 | calls on objects of many classes, each with a method of its own (§4.4) | 26.2 → 21.9 ms, 18% fewer machine instructions. A call on objects of twelve classes: 667 → 187 machine instructions | merged ([#1291](https://github.com/hextriclosan/rusty-jvm/pull/1291)) |
-| objects made with no call of the VM | | next |
+| fields that are not `volatile` read and written plainly (§4.6) | 21.3 → 20.2 ms: the processor takes 5% fewer cycles | merged ([#1294](https://github.com/hextriclosan/rusty-jvm/pull/1294)) |
+| objects made with no call of the VM, from the memory and the numbers of dead ones | tried, and left out: 13% fewer machine instructions, and no less time. The objects of the world are then spread over more memory | dropped for now |
 | other natives that many calls go to | | next |
 | the pauses of the collector shared by some threads ([garbage_collection.md](garbage_collection.md) §1) | 48 → 47 ms. The longest ticks, with a pause in them, 349 → 130 ms | merged ([#1264](https://github.com/hextriclosan/rusty-jvm/pull/1264)) |
 

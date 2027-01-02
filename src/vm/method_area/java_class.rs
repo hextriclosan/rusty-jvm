@@ -392,7 +392,9 @@ impl JavaClass {
                 static_constants.push((field.name.clone(), constant_value));
             }
             if is_static {
-                static_values.insert(field.name, Arc::new(FieldValue::new(field.descriptor)?));
+                let is_volatile = info[&field.name].is_volatile();
+                let value = FieldValue::new(field.descriptor)?.of_a_volatile_field(is_volatile);
+                static_values.insert(field.name, Arc::new(value));
             } else {
                 instance_fields.insert(field.name);
             }
@@ -929,7 +931,7 @@ mod tests {
             word: 2,
             kind: Kind::Wide,
         };
-        refs.fields().note(3, field);
+        refs.fields().note(3, field, false);
         assert_eq!(refs.fields().get(3), Some(field));
         // and a constant that the class does not have names nothing
         assert_eq!(refs.fields().get(4), None);

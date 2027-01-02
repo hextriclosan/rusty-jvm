@@ -43,8 +43,10 @@ pub(crate) struct FieldRefs {
 const FOUND: u32 = 1 << 31;
 /// Where the kind of the field is, above its word.
 const KIND_SHIFT: u32 = 29;
+/// Marks a field of an instance that is `volatile`.
+const VOLATILE: u32 = 1 << 28;
 /// The bits of the word of the field.
-const WORD_BITS: u32 = (1 << KIND_SHIFT) - 1;
+const WORD_BITS: u32 = VOLATILE - 1;
 /// What a static field has where a field of an instance has its kind, above its place.
 const STATIC: u32 = 3;
 
@@ -149,11 +151,25 @@ impl FieldRefs {
         unpack(found.load(Ordering::Relaxed))
     }
 
-    /// Keeps `field` as what the constant at `index` means. Two threads may find it at the same
-    /// time, and both find the same.
-    pub(crate) fn note(&self, index: u16, field: Field) {
+    /// Whether the field that was found for the constant at `index` is `volatile`. So is one that
+    /// was not found, for whoever asks.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) fn is_volatile(&self, index: u16) -> bool {
+        let found = self.found.get().and_then(|all| all.get(usize::from(index)));
+        let found = found.map_or(0, |found| found.load(Ordering::Relaxed));
+        unpack(found).is_none() || found & VOLATILE != 0
+    }
+
+    /// Keeps `field` as what the constant at `index` means, with whether it is `volatile`. Two
+    /// threads may find it at the same time, and both find the same.
+    pub(crate) fn note(&self, index: u16, field: Field, is_volatile: bool) {
         let Some(packed) = pack(field) else {
             return;
+        };
+        let packed = if is_volatile {
+            packed | VOLATILE
+        } else {
+            packed
         };
         if let Some(found) = self.found().get(usize::from(index)) {
             found.store(packed, Ordering::Relaxed);
@@ -175,9 +191,9 @@ mod tests {
         assert_eq!(refs.get(3), None);
         assert!(refs.found.get().is_none(), "nothing is made for nothing");
 
-        refs.note(3, field(2, Kind::Reference));
-        refs.note(4, field(1, Kind::Narrow));
-        refs.note(9, field(700, Kind::Wide));
+        refs.note(3, field(2, Kind::Reference), false);
+        refs.note(4, field(1, Kind::Narrow), false);
+        refs.note(9, field(700, Kind::Wide), false);
         assert_eq!(refs.get(3), Some(field(2, Kind::Reference)));
         assert_eq!(refs.get(4), Some(field(1, Kind::Narrow)));
         assert_eq!(refs.get(9), Some(field(700, Kind::Wide)));
@@ -187,10 +203,24 @@ mod tests {
     }
 
     #[test]
+    fn should_tell_which_field_is_volatile() {
+        let refs = FieldRefs::new(4, 4);
+        // what is not found is taken for one
+        assert!(refs.is_volatile(0) && refs.is_volatile(9));
+        refs.note(0, field(5, Kind::Wide), false);
+        refs.note(1, field(5, Kind::Wide), true);
+        assert!(!refs.is_volatile(0));
+        assert!(refs.is_volatile(1));
+        // and the field is the same
+        assert_eq!(refs.get(0), refs.get(1));
+        assert!(refs.is_volatile(2));
+    }
+
+    #[test]
     fn should_tell_the_first_field_of_a_class_from_no_field() {
         // word 1 is where the first field is, and a narrow one is all zeros but for its word
         let refs = FieldRefs::new(2, 2);
-        refs.note(0, field(1, Kind::Narrow));
+        refs.note(0, field(1, Kind::Narrow), false);
         assert_eq!(refs.get(0), Some(field(1, Kind::Narrow)));
         assert_eq!(refs.get(1), None);
     }
@@ -198,13 +228,13 @@ mod tests {
     #[test]
     fn should_keep_nothing_for_a_constant_the_class_has_not() {
         let refs = FieldRefs::new(4, 4);
-        refs.note(4, field(1, Kind::Narrow));
-        refs.note(u16::MAX, field(1, Kind::Narrow));
+        refs.note(4, field(1, Kind::Narrow), false);
+        refs.note(u16::MAX, field(1, Kind::Narrow), false);
         assert_eq!(refs.get(4), None);
         assert_eq!(refs.get(u16::MAX), None);
         // nor of a class without constants
         let none = FieldRefs::new(0, 0);
-        none.note(0, field(1, Kind::Narrow));
+        none.note(0, field(1, Kind::Narrow), false);
         assert_eq!(none.get(0), None);
     }
 
@@ -282,7 +312,7 @@ mod tests {
     fn should_tell_a_static_field_from_a_field_of_an_instance() {
         let refs = FieldRefs::new(10, 4);
         let value = static_value();
-        refs.note(1, field(0, Kind::Wide));
+        refs.note(1, field(0, Kind::Wide), false);
         refs.keep_static(2, &value);
         assert_eq!(refs.get(1), Some(field(0, Kind::Wide)));
         assert!(refs.static_at(1).is_none());
@@ -322,9 +352,9 @@ mod tests {
     fn should_not_keep_a_field_whose_word_does_not_fit() {
         let refs = FieldRefs::new(4, 4);
         let last = WORD_BITS as usize;
-        refs.note(1, field(last, Kind::Wide));
+        refs.note(1, field(last, Kind::Wide), false);
         assert_eq!(refs.get(1), Some(field(last, Kind::Wide)));
-        refs.note(2, field(last + 1, Kind::Wide));
+        refs.note(2, field(last + 1, Kind::Wide), false);
         assert_eq!(refs.get(2), None);
     }
 }

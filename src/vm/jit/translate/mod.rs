@@ -78,7 +78,7 @@ use super::runtime::{
 use crate::vm::execution_engine::bytecode::instruction_length;
 use crate::vm::execution_engine::opcode::*;
 use crate::vm::gc;
-use crate::vm::heap::layout::Layout;
+use crate::vm::heap::layout::{Kind, Layout};
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::class_refs::{BITS_BELOW_A_PLACE, PLACES_OF_ANSWERS};
 use crate::vm::method_area::java_class::Refs;
@@ -94,6 +94,31 @@ use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hasher};
 use std::ops::Deref;
 use std::rc::Rc;
+
+/// What is written to a field or to an element, for the order in which other threads see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Written {
+    /// The value of a `volatile` field: all threads see it in one order with every other access to
+    /// such a field.
+    Volatile,
+    /// A reference. Whoever finds it goes on to the object, so all that was written before it is
+    /// there by then: the object, its slot in the table, and what its constructor wrote, as the JLS
+    /// asks for the `final` fields (§17.5).
+    Reference,
+    /// Anything else, which tells nothing of what was written before it.
+    Number,
+}
+
+impl Written {
+    /// Of a field of the kind `kind`, which is `volatile` if `is_volatile` is set.
+    fn to(kind: Kind, is_volatile: bool) -> Self {
+        match kind {
+            _ if is_volatile => Written::Volatile,
+            Kind::Reference => Written::Reference,
+            Kind::Narrow | Kind::Wide => Written::Number,
+        }
+    }
+}
 
 /// What became of a method.
 pub(in crate::vm::jit) struct Translated {
@@ -1069,21 +1094,32 @@ impl Code<'_, '_> {
         self.put(slot, Slot::TAG_OF_A_REFERENCE, reference);
     }
 
-    /// Reads the word of 64 bits at `place`, a place of the VM that stays for as long as the
-    /// VM runs, as one step that no other thread gets into.
-    fn word_at(&mut self, place: usize) -> Value {
-        let place = self.builder.ins().iconst(types::I64, place as i64);
-        self.builder
-            .ins()
-            .atomic_load(types::I64, MemFlagsData::new(), place)
+    /// Reads a field or an element of the type `of` at `place`, in one step that no other thread
+    /// gets into. A `volatile` one is seen in one order by all threads, and nothing that comes
+    /// after it is read before it (JLS §17.4). For any other there is no such order, and the code
+    /// is free to read it once for two reads.
+    fn read_from_the_heap(&mut self, of: types::Type, place: Value, is_volatile: bool) -> Value {
+        let write = self.builder.ins();
+        match is_volatile {
+            true => write.atomic_load(of, MemFlagsData::new(), place),
+            false => write.load(of, Self::flags(), place, 0),
+        }
     }
 
-    /// Writes `word`, 64 bits, to the place `place` of the VM, as [`Self::word_at`] reads it.
-    fn put_word_at(&mut self, place: usize, word: Value) {
-        let place = self.builder.ins().iconst(types::I64, place as i64);
-        self.builder
-            .ins()
-            .atomic_store(MemFlagsData::new(), word, place);
+    /// Writes `value` to a field or an element at `place`, as [`Self::read_from_the_heap`] reads it:
+    /// what `written` tells is in order.
+    fn write_to_the_heap(&mut self, value: Value, place: Value, written: Written) {
+        let is_in_order = match written {
+            Written::Volatile => false,
+            // the machine has all writes of a thread in their order, or has to be told
+            Written::Reference => cfg!(any(target_arch = "x86_64", target_arch = "s390x")),
+            Written::Number => true,
+        };
+        let write = self.builder.ins();
+        match is_in_order {
+            true => write.store(Self::flags(), value, place, 0),
+            false => write.atomic_store(MemFlagsData::new(), value, place),
+        };
     }
 
     /// Has the function of the VM for `new` make an instance by `layout` for the instruction
@@ -1748,7 +1784,7 @@ mod tests {
         // a field of an instance that is found
         let of_a_class = layout(990_600, 16, &[("Waits", &[("number", "I")])]);
         refs.fields()
-            .note(2, of_a_class.field("Waits", "number").unwrap());
+            .note(2, of_a_class.field("Waits", "number").unwrap(), false);
         assert!(!waits(GETFIELD, 2) && !waits(PUTFIELD, 2));
         // which is no static field
         assert!(waits(GETSTATIC, 2));

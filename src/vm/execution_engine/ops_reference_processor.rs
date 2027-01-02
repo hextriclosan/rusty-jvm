@@ -17,6 +17,7 @@ use crate::vm::heap::layout::{Field, Kind};
 use crate::vm::method_area::class_refs::ClassRef;
 use crate::vm::method_area::field::FieldValue;
 use crate::vm::method_area::instance_checker::InstanceChecker;
+use crate::vm::method_area::java_class::JavaClass;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup;
 use crate::vm::method_area::method_refs::{Implementation, MethodRef, Target};
@@ -676,17 +677,22 @@ fn instance_field(stack_frame: &mut StackFrame) -> Result<Field> {
         return Ok(field);
     }
 
-    let field = find_instance_field(stack_frame.current_class_name(), fieldref_constpool_index)?;
+    let (field, is_volatile) =
+        find_instance_field(stack_frame.current_class_name(), fieldref_constpool_index)?;
     if let Some(found) = field_refs {
-        found.note(fieldref_constpool_index, field);
+        found.note(fieldref_constpool_index, field, is_volatile);
     }
     Ok(field)
 }
 
 /// The instance field the constant at `fieldref_constpool_index` of the class
 /// `current_class_name` names: the one the class it names declares, or else the nearest class
-/// above that (JVMS §5.4.3.2). Its word is the same in the instances of every class below.
-fn find_instance_field(current_class_name: &str, fieldref_constpool_index: u16) -> Result<Field> {
+/// above that (JVMS §5.4.3.2), and whether it is `volatile`. Its word is the same in the instances
+/// of every class below.
+fn find_instance_field(
+    current_class_name: &str,
+    fieldref_constpool_index: u16,
+) -> Result<(Field, bool)> {
     let klass = CLASSES.get(current_class_name)?;
     let (class_name, field_name, _) = klass
         .constant_pool()
@@ -696,15 +702,30 @@ fn find_instance_field(current_class_name: &str, fieldref_constpool_index: u16) 
                 "Error getting full field info by index {fieldref_constpool_index}"
             ))
         })?;
-    CLASSES
-        .get(&class_name)?
-        .layout()?
-        .field(&class_name, &field_name)
-        .ok_or_else(|| {
-            Error::new_execution(&format!(
-                "instance field {class_name}.{field_name} not found"
-            ))
-        })
+    let klass = CLASSES.get(&class_name)?;
+    let field = klass.layout()?.field(&class_name, &field_name);
+    let field = field.ok_or_else(|| {
+        Error::new_execution(&format!(
+            "instance field {class_name}.{field_name} not found"
+        ))
+    })?;
+    Ok((field, is_volatile(klass, &field_name)?))
+}
+
+/// Whether the instance field `field_name` is `volatile` that `klass` declares, or else the nearest
+/// class above it.
+fn is_volatile(mut klass: Arc<JavaClass>, field_name: &str) -> Result<bool> {
+    loop {
+        let declared = klass.field_info(field_name);
+        if let Some(field) = declared.filter(|field| !field.is_static()) {
+            return Ok(field.is_volatile());
+        }
+        let Some(above) = klass.parent() else {
+            // nobody declares it: it is taken for what is right for every field
+            return Ok(true);
+        };
+        klass = CLASSES.get(above)?;
+    }
 }
 
 /// The static field a `getstatic` or a `putstatic` means: kept with the class of the

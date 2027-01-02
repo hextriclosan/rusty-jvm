@@ -161,10 +161,11 @@ re-acquire window is real).
 ## 7. Atomicity and the memory model
 
 A field of an object and an element of an array are atomics
-([object_layout.md](object_layout.md) §4, §5): a read is a load and a write a store,
-each ordered as strictly as an access to a `volatile` variable has to be, so
-cross-thread visibility holds for every one of them. A static field is such an atomic
-word too. The one thing that needs more than a single access is **compare-and-swap**,
+([object_layout.md](object_layout.md) §4, §5): a read is a load and a write a store. A static
+field is such an atomic word too. The interpreter and the natives order each access as strictly as one
+to a `volatile` variable has to be. Compiled code does so for the fields that are `volatile`, and has a
+weaker order for the others ([jit.md](jit.md) §4.6). `OrderOfAccessesExample` looks for what no thread
+may see. The one thing that needs more than a single access is **compare-and-swap**,
 which must be atomic across its read-compare-write:
 
 - `JavaInstance::exchange` and `Array::exchange_at` are one compare-and-exchange of the

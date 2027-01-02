@@ -1081,7 +1081,7 @@ fn should_count_the_instructions_that_wait_as_it_makes_the_code() {
     // a field of an instance is found: its instruction is machine code
     let of_a_class = layout(990_610, 16, &[("Test", &[("number", "I")])]);
     refs.fields()
-        .note(2, of_a_class.field("Test", "number").unwrap());
+        .note(2, of_a_class.field("Test", "number").unwrap(), false);
     let (waiting, made) = made_now(Some(refs));
     assert_eq!(waiting, 7);
     assert_eq!(made.by_the_handler, 9);
@@ -1561,7 +1561,7 @@ fn should_have_the_methods_of_a_call_on_an_object_inside_one_another() {
     // a class with a field that the interpreter has found, by the constant 9
     let of_a_class = layout(990_350, 24, &[("Test", &[("number", "I")])]);
     let number = of_a_class.field("Test", "number").unwrap();
-    class.refs.fields().note(9, number);
+    class.refs.fields().note(9, number, false);
     let object = HEAP.create_instance(JavaInstance::new(of_a_class));
     // As a constructor and the one of its superclass:  0 return, which `invokespecial`
     // calls, and  0 aload_0, 1 invokespecial #1, 4 aload_0, 5 iload_1, 6 putfield #9, 9 return
@@ -1735,7 +1735,7 @@ fn should_call_a_method_that_is_too_deep_or_too_long() {
         (&calls_and_returns[..], (3, 0, 1)),
     ] {
         let class = Calls::new();
-        class.refs.fields().note(9, number);
+        class.refs.fields().note(9, number, false);
         class.small_method(1, 1, "(I)I", &TWICE, Called::Static);
         class.small_method(2, 4, "(Ljava/lang/Object;I)V", &writes, Called::Static);
         class.small_method(2, 3, signature, third, Called::Static);
@@ -2281,8 +2281,8 @@ fn should_write_every_field_of_the_object_of_a_method_inside() {
     // a class with two fields that the interpreter has found, by the constants 9 and 10
     let of_a_class = layout(990_360, 32, &[("Test", &[("x", "I"), ("y", "J")])]);
     let [x, y] = ["x", "y"].map(|name| of_a_class.field("Test", name).unwrap());
-    class.refs.fields().note(9, x);
-    class.refs.fields().note(10, y);
+    class.refs.fields().note(9, x, false);
+    class.refs.fields().note(10, y, false);
     let object = HEAP.create_instance(JavaInstance::new(of_a_class));
     // As a constructor: the object is no null, so no write after the first can fail.
     //  0 aload_0, 1 iload_1, 2 putfield #9, 5 aload_0, 6 lload_2, 7 putfield #10, 10 return
@@ -2352,7 +2352,7 @@ fn should_make_the_frames_of_the_methods_inside_where_a_check_fails_after_a_writ
     let class = Calls::new();
     let of_a_class = layout(990_372, 24, &[("Test", &[("number", "I")])]);
     let number = of_a_class.field("Test", "number").unwrap();
-    class.refs.fields().note(9, number);
+    class.refs.fields().note(9, number, false);
     let object = HEAP.create_instance(JavaInstance::new(of_a_class));
 
     // With a local that is never written, and a `long` and a reference in others:
@@ -2451,8 +2451,8 @@ fn should_ask_an_object_that_was_found_for_no_more_than_it_has() {
     let of_two_fields = layout(990_370, 32, &[("Test", &[("x", "I"), ("y", "I")])]);
     let of_one_field = layout(990_371, 24, &[("Test", &[("x", "I")])]);
     let [x, y] = ["x", "y"].map(|name| of_two_fields.field("Test", name).unwrap());
-    class.refs.fields().note(9, x);
-    class.refs.fields().note(10, y);
+    class.refs.fields().note(9, x, false);
+    class.refs.fields().note(10, y, false);
     let [two, one, another] = [of_two_fields, of_one_field, of_two_fields]
         .map(|layout| HEAP.create_instance(JavaInstance::new(layout)));
     for (object, value) in [(two, 70), (one, 80), (another, 90)] {
@@ -2513,7 +2513,7 @@ fn should_read_a_field_of_the_object_by_a_method_inside_a_call_on_it() {
     // a class with a field that the interpreter has found, by the constant 9
     let of_a_class = layout(990_340, 24, &[("Test", &[("number", "I")])]);
     let number = of_a_class.field("Test", "number").unwrap();
-    class.refs.fields().note(9, number);
+    class.refs.fields().note(9, number, false);
     let object = HEAP.create_instance(JavaInstance::new(of_a_class));
     HEAP.set_object_field_word(object, number.word, 4_321)
         .unwrap();

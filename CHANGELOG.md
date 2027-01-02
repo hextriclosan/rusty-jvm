@@ -1,6 +1,7 @@
 # Unreleased
 
 ## What's Changed
+* Compiled code reads and writes a field as a `volatile` one only if it is one: a tick of a Minecraft server takes 20.2 ms on an ARM processor, where it took 21.3 ms
 * Compiled code calls a method on objects of many classes by itself, whatever method each has: a call takes 187 machine instructions, where it took 667. A tick of a Minecraft server takes 21.9 ms, where it took 26.2 ms
 * The machine code of the methods is in one piece of memory, where each method had pages of its own. 5.2 MB of code take 5.3 MB of memory, where they took 51 MB, and a tick of a Minecraft server takes 31.1 ms, where it took 32.2 ms
 * A lambda costs what the object of it costs: one that captures something takes 690 machine instructions in compiled code, where it took 3,300, and one that captures nothing is a constant. A tick of a Minecraft server takes 25.3 ms, where it took 30.9 ms, and its start 23 s, where it took 24 s
