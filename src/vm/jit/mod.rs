@@ -23,6 +23,7 @@ mod code;
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 mod frame;
 mod log;
+#[cfg(feature = "jit")]
 mod memory;
 mod policy;
 // A build without the feature has nothing that makes code, so nothing there calls what keeps
