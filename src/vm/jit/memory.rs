@@ -11,11 +11,11 @@
 //! both at once for one thread: a thread says which of the two it wants, for itself alone
 //! ([`Writing`]), so the others run code while one writes some.
 
+use super::totals::count_memory;
 use cranelift_jit::{BranchProtection, JITMemoryKind, JITMemoryProvider};
 use cranelift_module::ModuleResult;
 use std::io;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many bytes of memory are asked of the system at a time. A page of it takes memory of
 /// the machine only when code is written to it.
@@ -25,14 +25,6 @@ const PIECE: usize = 2 << 20;
 /// writes code never writes to a line that another one runs, which a processor is slow at.
 const LINE: usize = 64;
 
-/// The bytes of the pages that have code, of all pieces.
-static TAKEN: AtomicU64 = AtomicU64::new(0);
-
-/// The bytes of the pages that have code.
-pub(super) fn taken() -> u64 {
-    TAKEN.load(Ordering::Relaxed)
-}
-
 /// The memory that code is written to. It is never given back: no class is ever unloaded.
 pub(super) struct CodeMemory {
     /// Where the piece begins that code is written to now.
@@ -41,7 +33,9 @@ pub(super) struct CodeMemory {
     size: usize,
     /// How many bytes of the piece are in use.
     used: usize,
-    /// How many bytes of the piece are counted in [`TAKEN`]: whole pages.
+    /// How many bytes of the piece are counted in the [totals]: whole pages.
+    ///
+    /// [totals]: super::totals::count_memory
     counted: usize,
     /// What was given out and is not ready to run yet: where it begins, and its bytes.
     written: Vec<(*mut u8, usize)>,
@@ -87,7 +81,7 @@ impl JITMemoryProvider for CodeMemory {
         }
         self.used = start + size;
         let pages = self.used.next_multiple_of(page);
-        TAKEN.fetch_add((pages - self.counted) as u64, Ordering::Relaxed);
+        count_memory(pages - self.counted);
         self.counted = pages;
         // SAFETY: `start + size` is within the piece.
         let code = unsafe { self.piece.add(start) };
@@ -242,14 +236,11 @@ mod tests {
 
     #[test]
     fn should_count_the_pages_that_have_code() {
-        // other tests of this process take memory too: the count only grows
-        let before = taken();
         let mut memory = CodeMemory::new();
         code(&mut memory, 1);
         assert_eq!(memory.counted, page_size::get());
         code(&mut memory, page_size::get());
         assert_eq!(memory.counted, 2 * page_size::get());
-        assert!(taken() >= before + 2 * page_size::get() as u64);
     }
 
     #[test]

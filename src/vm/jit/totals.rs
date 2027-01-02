@@ -1,7 +1,6 @@
 //! What the compiler did since the VM started, for who asks the VM about itself: how long it
 //! compiled, and how much memory the code takes.
 
-use super::memory;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -10,6 +9,9 @@ static NANOS: AtomicU64 = AtomicU64::new(0);
 
 /// The bytes of machine code of all methods.
 static BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the pages that have code.
+static TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// The memory of the code of methods, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,12 @@ pub(super) fn count(took: Duration, bytes: usize) {
     BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
 }
 
+/// Counts `bytes` of memory, whole pages, that got their first code.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+pub(super) fn count_memory(bytes: usize) {
+    TAKEN.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
 /// How long the compiler worked since the VM started.
 pub(crate) fn compile_time() -> Duration {
     Duration::from_nanos(NANOS.load(Ordering::Relaxed))
@@ -37,7 +45,7 @@ pub(crate) fn code_memory() -> CodeMemory {
     let used = BYTES.load(Ordering::Relaxed);
     CodeMemory {
         used,
-        taken: memory::taken().max(used),
+        taken: TAKEN.load(Ordering::Relaxed).max(used),
     }
 }
 
@@ -51,9 +59,10 @@ mod tests {
         let (time, memory) = (compile_time(), code_memory());
         count(Duration::from_millis(3), 100);
         count(Duration::from_millis(2), 0);
+        count_memory(4096);
         assert!(compile_time() >= time + Duration::from_millis(5));
         let now = code_memory();
         assert!(now.used >= memory.used + 100);
-        assert!(now.taken >= now.used);
+        assert!(now.taken >= memory.taken + 4096);
     }
 }
