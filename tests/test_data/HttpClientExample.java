@@ -109,7 +109,8 @@ public class HttpClientExample {
         try {
             client.send(never, BodyHandlers.discarding());
         } catch (HttpTimeoutException e) {
-            System.out.println("never: " + e);
+            // it is an HttpConnectTimeoutException if the time was over before the connection was made
+            System.out.println("never: " + (e.getMessage().endsWith("timed out")));
         }
     }
 
