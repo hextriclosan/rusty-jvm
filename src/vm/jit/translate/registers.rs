@@ -123,22 +123,6 @@ impl Code<'_, '_> {
         described_by
     }
 
-    /// What describes the instance that `reference` refers to. The code leaves at the instruction
-    /// at `pc`, with an operand stack of `depth` slots, where there is no instance: the reference
-    /// is null, or that of an array.
-    pub(super) fn instance_of(&mut self, reference: Value, pc: usize, depth: usize) -> Value {
-        let mut leaving = None;
-        let object = self.object_at(reference, &mut leaving, pc, depth);
-        let described_by = self.what_describes(object);
-        if self.known.words(reference).is_none() {
-            let instance = self.to_an_object.kind_of_an_instance;
-            let is_no_instance = self.is_not_of_the_kind(described_by, instance);
-            self.leave_by(&mut leaving, is_no_instance, pc, depth);
-            self.known.note_an_instance(reference, 0);
-        }
-        described_by
-    }
-
     /// Has the code know what it knew before a call, after which it goes on, whichever way the call
     /// was made: the operand stack is another.
     pub(super) fn goes_on_after_a_call(&mut self, before: Known) {

@@ -112,24 +112,21 @@ pub(crate) struct ClassRef {
 /// How many places [`Answers`] has: a power of two.
 pub(crate) const PLACES_OF_ANSWERS: usize = 32;
 
-/// How many of the last bits of the address of what describes an object say nothing of its place in
-/// [`Answers`]: the allocator gives addresses that are a multiple of sixteen.
-pub(crate) const BITS_BELOW_A_PLACE: u32 = 4;
-
 /// Whether an object is one of a class, by what describes the object: the address of its `Layout`,
 /// or of its `ArrayType`, with one added if it is one of the class. The address tells the
-/// place, by its last bits. Two classes with the same bits take the place from each other:
+/// place ([`ClassKey::place`]). Two classes with the same place take it from each other:
 /// whoever finds another class there asks the VM. A place that was not written is zero, which is no
 /// address.
 #[derive(Debug, Default)]
 pub(crate) struct Answers([AtomicU64; PLACES_OF_ANSWERS]);
 
 impl Answers {
-    /// Keeps `is` for the objects that `described_at` describes.
-    fn keep(&self, described_at: usize, is: bool) {
-        debug_assert_eq!(described_at & 1, 0);
-        let place = (described_at >> BITS_BELOW_A_PLACE) % PLACES_OF_ANSWERS;
-        self.0[place].store(described_at as u64 | u64::from(is), Ordering::Relaxed);
+    /// Keeps `is` for the objects of the class `of_object`.
+    fn keep(&self, of_object: ClassKey, is: bool) {
+        let address = of_object.address() as u64;
+        debug_assert_eq!(address & 1, 0);
+        let place = of_object.place(PLACES_OF_ANSWERS);
+        self.0[place].store(address | u64::from(is), Ordering::Relaxed);
     }
 
     /// Where the places are, 64 bits each.
@@ -198,15 +195,10 @@ impl ClassRef {
         self.for_compiled_code.get_or_init(Box::default)
     }
 
-    /// [`Self::is_instance`] for an object that `described_at` describes, with the answer kept for
-    /// compiled code too.
-    pub(crate) fn is_instance_for_compiled_code(
-        &self,
-        of_object: ClassKey,
-        described_at: usize,
-    ) -> Option<bool> {
+    /// [`Self::is_instance`], with the answer kept for compiled code too.
+    pub(crate) fn is_instance_for_compiled_code(&self, of_object: ClassKey) -> Option<bool> {
         let is = self.is_instance(of_object)?;
-        self.answers().keep(described_at, is);
+        self.answers().keep(of_object, is);
         Some(is)
     }
 }
@@ -219,31 +211,31 @@ mod tests {
     fn should_keep_the_answers_for_compiled_code_by_what_describes_an_object() {
         let class = ClassRef::new("Shape".to_string());
         // addresses of three places, and one that shares the place of the first
-        let step = 1 << BITS_BELOW_A_PLACE;
+        let step = 1 << ClassKey::BITS_BELOW_A_PLACE;
         let [one, other, unknown] = [1, 2, 3].map(|place| 0x7000 + place * step);
         let shares = one + PLACES_OF_ANSWERS * step;
         let key = ClassKey::Instance;
-        class.keep_is_instance(key(1), true);
-        class.keep_is_instance(key(2), false);
-        class.keep_is_instance(key(4), false);
-        let there = |described_at: usize| {
-            let place = (described_at >> BITS_BELOW_A_PLACE) % PLACES_OF_ANSWERS;
+        class.keep_is_instance(key(one), true);
+        class.keep_is_instance(key(other), false);
+        class.keep_is_instance(key(shares), false);
+        let there = |address: usize| {
+            let place = key(address).place(PLACES_OF_ANSWERS);
             class.answers().0[place].load(Ordering::Relaxed)
         };
         assert_eq!(there(one), 0);
 
-        let ask = |id, at| class.is_instance_for_compiled_code(key(id), at);
-        assert_eq!(ask(1, one), Some(true));
-        assert_eq!(ask(2, other), Some(false));
+        let ask = |address| class.is_instance_for_compiled_code(key(address));
+        assert_eq!(ask(one), Some(true));
+        assert_eq!(ask(other), Some(false));
         assert_eq!(there(one), one as u64 + 1);
         assert_eq!(there(other), other as u64);
         // no answer is kept for this class, and none is written
-        assert_eq!(ask(3, unknown), None);
+        assert_eq!(ask(unknown), None);
         assert_eq!(there(unknown), 0);
         // the last to be asked has the place
-        assert_eq!(ask(4, shares), Some(false));
+        assert_eq!(ask(shares), Some(false));
         assert_eq!(there(one), shares as u64);
-        assert_eq!(ask(1, one), Some(true));
+        assert_eq!(ask(one), Some(true));
         assert_eq!(there(one), one as u64 + 1);
     }
     use crate::vm::heap::layout::testing::layout;

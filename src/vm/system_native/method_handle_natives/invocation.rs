@@ -9,7 +9,7 @@ use crate::vm::execution_engine::invoker::{invoke, Arguments, SignatureOrigin};
 use crate::vm::execution_engine::static_init::StaticInit;
 use crate::vm::gc;
 use crate::vm::heap::heap::HEAP;
-use crate::vm::heap::java_instance::{ClassKey, HeapValue, JavaInstance};
+use crate::vm::heap::java_instance::{HeapValue, JavaInstance};
 use crate::vm::heap::layout::{Kind as FieldKind, WORD_BYTES};
 use crate::vm::helper::{i32toi64, klass, vec_to_i64};
 use crate::vm::jni::java_thread::JavaThread;
@@ -556,7 +556,7 @@ fn invoke_resolved_method(
 /// a class is copied or looked up. A method that the table has not, and the method of an
 /// array, is looked for by the name of the class.
 fn method_of_the_receiver(receiver: i32, full_method_signature: &str) -> Result<Arc<JavaMethod>> {
-    if let Some(ClassKey::Instance(klass_id)) = HEAP.class_key(receiver) {
+    if let Some(klass_id) = HEAP.klass_id(receiver) {
         if let Some(method) = CLASSES
             .by_id(klass_id)?
             .vtable()?

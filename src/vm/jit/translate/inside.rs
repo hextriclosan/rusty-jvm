@@ -321,8 +321,10 @@ fn write_a_call(
             (inside.gives_up, inside.leaves) = (others, false);
             let reference = code.value_of(code.of_the_stack(arguments_at));
             let known_of_others = code.known.clone();
-            let described_by = code.instance_of(reference, pc, depth);
+            let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
             let told = code.told_of_the_method(described_by, told_by);
+            // the code goes on with a method for an instance only: an array has none
+            code.known.note_an_instance(reference, 0);
             known.clone_from(&code.known);
             let inside = code.inside.as_mut().expect("the call is one inside");
             inside.gives_up = gives_up;

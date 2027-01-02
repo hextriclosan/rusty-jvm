@@ -192,8 +192,8 @@ pub(super) fn call(
     true
 }
 
-/// [`call`] for `invokevirtual` and `invokeinterface`: the code asks the object for its class, and
-/// makes the call of the method that this class has, if the instruction has run it
+/// [`call`] for `invokevirtual` and `invokeinterface`: what describes the object tells its class, and
+/// the code makes the call of the method that this class has, if the instruction has run it
 /// ([`methods_of_objects`]). Of one class or two the code has the method in itself. Where there are
 /// more, a table has the method for the class, and the code calls whatever it finds there. The VM
 /// makes the call for every other object, and for null, which throws.
@@ -225,8 +225,7 @@ pub(super) fn call_on_an_object(
     let before = code.known.clone();
     // the operand stack is in the frame, as it was before the call: the code can leave
     code.has_put = false;
-    let is_known = code.known.words(reference).is_some();
-    if !is_known {
+    if code.known.words(reference).is_none() {
         let is_null = code.builder.ins().icmp_imm_s(IntCC::Equal, reference, 0);
         let is_an_object = code.builder.create_block();
         code.builder
@@ -235,15 +234,6 @@ pub(super) fn call_on_an_object(
         code.builder.switch_to_block(is_an_object);
     }
     let (_, described_by) = code.object_of(reference, &mut None, pc, depth);
-    if !is_known {
-        let instance = code.to_an_object.kind_of_an_instance;
-        let is_no_instance = code.is_not_of_the_kind(described_by, instance);
-        let asks_its_class = code.builder.create_block();
-        code.builder
-            .ins()
-            .brif(is_no_instance, by_the_vm, &[], asks_its_class, &[]);
-        code.builder.switch_to_block(asks_its_class);
-    }
     let told = code.told_of_the_method(described_by, met.told_by);
     let calls = |code: &mut Code<'_, '_>, is_it: Value, method: Callee| {
         let calls = code.builder.create_block();

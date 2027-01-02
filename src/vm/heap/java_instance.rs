@@ -150,7 +150,7 @@ impl JavaInstance {
 
     /// What tells the class of this instance from every other class.
     pub(crate) fn class_key(&self) -> ClassKey {
-        ClassKey::Instance(self.klass_id())
+        ClassKey::of_layout(self.layout)
     }
 
     /// For a class mirror, the id of the class it mirrors; `None` for any other object.
@@ -1396,15 +1396,6 @@ impl HeapValue<'_> {
         }
     }
 
-    /// Where what describes the object is: the one [`Layout`] of its class, or the one
-    /// [`ArrayType`] of its type. It is the first thing in the object, and there for good.
-    pub(crate) fn described_at(self) -> usize {
-        match self {
-            HeapValue::Object(instance) => ptr::from_ref(instance.layout) as usize,
-            HeapValue::Arr(array) => ptr::from_ref(array.of) as usize,
-        }
-    }
-
     /// A copy of the object, with the same fields or elements: what `Object.clone()` makes.
     pub(crate) fn copy(self) -> Block {
         match self {
@@ -1414,15 +1405,40 @@ impl HeapValue<'_> {
     }
 }
 
-/// What tells the class of an object from every other class, for as long as the VM runs: no
-/// class is ever unloaded, and no type of arrays forgotten. It is at hand with the object, where
-/// the name of the class is a class away, and a text to compare.
+/// What tells the class of an object from every other class, for as long as the VM runs: where what
+/// describes the object is. An object begins with that address. No class is ever unloaded, and no
+/// type of arrays forgotten. It is at hand with the object, where the name of the class is a class
+/// away, and a text to compare.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ClassKey {
-    /// Of an instance: the id of its class.
+    /// Of an instance: where the [`Layout`] of its class is, one place for all its instances.
     Instance(usize),
     /// Of an array: where its [`ArrayType`] is kept, one place for all the arrays of the type.
     Array(usize),
+}
+
+impl ClassKey {
+    /// How many of the last bits of an address say little of its place in a table: two things that
+    /// describe objects are further from each other than this, so those that were made one after
+    /// the other have places of their own.
+    pub(crate) const BITS_BELOW_A_PLACE: u32 = 6;
+
+    /// Of the instances that `layout` describes.
+    pub(crate) fn of_layout(layout: &'static Layout) -> Self {
+        ClassKey::Instance(ptr::from_ref(layout) as usize)
+    }
+
+    /// The address: what compiled code reads from the object, and compares.
+    pub(crate) fn address(self) -> usize {
+        let (ClassKey::Instance(address) | ClassKey::Array(address)) = self;
+        address
+    }
+
+    /// Which place of a table with `places` places, a power of two, is that of the class. Others
+    /// have the same one.
+    pub(crate) fn place(self, places: usize) -> usize {
+        (self.address() >> Self::BITS_BELOW_A_PLACE) % places
+    }
 }
 
 #[cfg(test)]
@@ -1512,8 +1528,7 @@ mod tests {
             assert_eq!(described_by, std::ptr::from_ref(of_a_point).cast());
             let kind = described_by.add(Layout::KIND_AT).read();
             assert_eq!(kind, KIND_OF_AN_INSTANCE);
-            let class = described_by.add(Layout::CLASS_AT).cast::<usize>().read();
-            assert_eq!(ClassKey::Instance(class), instance.class_key());
+            assert_eq!(described_by as usize, instance.class_key().address());
             let words = described_by.add(Layout::WORDS_AT).cast::<usize>().read();
             assert_eq!(words, of_a_point.words());
             assert_eq!(words, 3);

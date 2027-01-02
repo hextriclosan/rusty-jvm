@@ -141,9 +141,9 @@ struct LaterClasses {
     /// The methods that the constant calls on objects of all its classes, each once, with how many
     /// of the classes have it.
     methods: RwLock<Vec<(Arc<JavaMethod>, usize)>>,
-    /// For compiled code: what it finds for a class, by the last bits of the id of the class. Two
-    /// classes with the same last bits take the place from each other: whoever finds another class
-    /// there asks the VM.
+    /// For compiled code: what it finds for a class, by the place of the class ([`ClassKey::place`]).
+    /// Two classes with the same place take it from each other: whoever finds another class there
+    /// asks the VM.
     places: Box<[AtomicPtr<Found>]>,
     /// What the places have had, by the class. It stays for good: code can be about to read it.
     found: Mutex<HashMap<usize, Box<Found>>>,
@@ -157,7 +157,7 @@ pub(crate) const PLACES_OF_CLASSES: usize = 128;
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Found {
-    /// The id of the class.
+    /// Where what describes the instances of the class is ([`ClassKey::address`]).
     class: usize,
     /// The method that the constant calls on an object of it.
     method: Option<&'static FrameMethod>,
@@ -171,7 +171,7 @@ impl Found {
     pub(crate) const METHOD_AT: usize = std::mem::offset_of!(Found, method);
 }
 
-/// What a place has that no class has taken: no class has this id.
+/// What a place has that no class has taken: nothing that describes an object is there.
 static NOTHING_FOUND: Found = Found {
     class: usize::MAX,
     method: None,
@@ -200,18 +200,18 @@ impl LaterClasses {
         }
     }
 
-    /// Has compiled code find `method` for the class of the id `class`.
-    fn have_the_code_find(&self, class: usize, method: &'static FrameMethod) {
+    /// Has compiled code find `method` for the class `class`.
+    fn have_the_code_find(&self, class: ClassKey, method: &'static FrameMethod) {
         let mut found = self.found.lock();
-        let found = found.entry(class).or_insert_with(|| {
+        let found = found.entry(class.address()).or_insert_with(|| {
             Box::new(Found {
-                class,
+                class: class.address(),
                 method: Some(method),
             })
         });
         // what the place leads to is written by now, for whoever reads the place
         let found = std::ptr::from_ref(&**found).cast_mut();
-        self.places[class % PLACES_OF_CLASSES].store(found, Ordering::Release);
+        self.places[class.place(PLACES_OF_CLASSES)].store(found, Ordering::Release);
     }
 }
 
@@ -465,7 +465,7 @@ impl MethodRef {
     /// Has compiled code find `method`, which is called by this constant on an object of the class
     /// `class`, from now on: it looked for the class in the table, and found another there, or none.
     pub(crate) fn have_the_code_find(&self, class: ClassKey, method: &'static FrameMethod) {
-        if let (Some(later), ClassKey::Instance(class)) = (self.of_later_classes.get(), class) {
+        if let (Some(later), ClassKey::Instance(_)) = (self.of_later_classes.get(), class) {
             later.have_the_code_find(class, method);
         }
     }
@@ -507,7 +507,8 @@ mod tests {
     fn should_have_the_code_find_the_methods_of_many_classes() {
         let called = method_ref("()D");
         let [one, other] = ["Circle", "Square"].map(|class| method(class, "area", "()D"));
-        let class = ClassKey::Instance;
+        // each class has a place of its own
+        let class = |number: usize| ClassKey::Instance(number << ClassKey::BITS_BELOW_A_PLACE);
         called.keep_of_class(class(3), &one);
         called.keep_of_class(class(4), &other);
         // two classes are at hand, and the code asks for nothing else
@@ -530,10 +531,11 @@ mod tests {
             std::slice::from_raw_parts(table as *const AtomicPtr<Found>, PLACES_OF_CLASSES)
         };
         // what the code finds: the method, if the place is that of the class
-        let found = |id: usize| {
-            let found = places[id % PLACES_OF_CLASSES].load(Ordering::Acquire);
+        let found = |number: usize| {
+            let class = class(number);
+            let found = places[class.place(PLACES_OF_CLASSES)].load(Ordering::Acquire);
             let found = unsafe { &*found };
-            let method = found.method.filter(|_| found.class == id);
+            let method = found.method.filter(|_| found.class == class.address());
             method.map(std::ptr::from_ref)
         };
         // nothing until the code has asked
@@ -544,7 +546,7 @@ mod tests {
         assert_eq!(found(4), Some(std::ptr::from_ref(of_other)));
         assert_eq!(found(5), None);
 
-        // a class with the same last bits takes the place, and gives it back when asked
+        // a class with the same place takes it, and gives it back when asked
         called.have_the_code_find(class(4 + PLACES_OF_CLASSES), of_one);
         assert_eq!(found(4), None);
         assert_eq!(

@@ -115,9 +115,6 @@ impl Layout {
     /// Where a layout has the `Class` object of its class, 32 bits, or zero: the code asks an
     /// object for it where the program calls `getClass`.
     pub(crate) const MIRROR_AT: usize = std::mem::offset_of!(Layout, mirror);
-    /// Where a layout has the id of its class: the code asks an object for it at a call that
-    /// goes by the class of the object.
-    pub(crate) const CLASS_AT: usize = std::mem::offset_of!(Layout, klass_id);
     /// Where a layout has whether the instances are finalized: the code asks where it has the
     /// constructor of `Object` in itself.
     pub(crate) const HAS_FINALIZER_AT: usize = std::mem::offset_of!(Layout, has_finalizer);

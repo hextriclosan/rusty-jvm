@@ -568,7 +568,7 @@ pub(super) fn method_to_have_inside(
 /// How compiled code tells which method a call on an object runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ToldBy {
-    /// By the id of the class of the object: the call has met one class or two.
+    /// By what describes the object, which is one for a class: the call has met one class or two.
     TheClass,
     /// By the method itself, which the table at this place has for the class of the object
     /// (`MethodRef::of_many_classes`): the call has met more.
@@ -578,8 +578,9 @@ pub(super) enum ToldBy {
 /// The methods that a call on an object runs, as the interpreter has met them.
 pub(super) struct MethodsOfObjects {
     pub(super) told_by: ToldBy,
-    /// Each method that the code can call by itself ([`runs_in_a_frame`]), with what tells it: the id
-    /// of a class, or where the method is. Those that the most classes have come first.
+    /// Each method that the code can call by itself ([`runs_in_a_frame`]), with what tells it: where
+    /// what describes the instances of a class is, or where the method is. Those that the most
+    /// classes have come first.
     pub(super) methods: Vec<(u64, &'static FrameMethod)>,
     /// Whether these are all that the call has met.
     pub(super) all: bool,
@@ -608,7 +609,7 @@ pub(super) fn methods_of_objects(called: &'static MethodRef) -> MethodsOfObjects
             .iter()
             .flatten()
             .filter_map(|(class, method)| match class {
-                ClassKey::Instance(class) => Some((*class as u64, callable(method)?)),
+                ClassKey::Instance(address) => Some((*address as u64, callable(method)?)),
                 ClassKey::Array(_) => None,
             })
             .collect();
@@ -638,13 +639,13 @@ pub(super) fn has_met_a_class(called: &MethodRef) -> bool {
     called.of_the_first_classes()[0].is_some()
 }
 
-/// The method that a call by `called` runs on an instance of the class `class`, if the call has met
+/// The method that a call by `called` runs on an object of the class `class`, if the call has met
 /// that class, and if it is a method that the code can call by itself ([`runs_in_a_frame`]).
 pub(super) fn method_of_the_class(
     called: &'static MethodRef,
-    class: usize,
+    class: ClassKey,
 ) -> Option<&'static FrameMethod> {
-    let method = called.of_class(ClassKey::Instance(class))?;
+    let method = called.of_class(class)?;
     if !runs_in_a_frame(&method, called.argument_chunks() + 1) {
         return None;
     }
@@ -1211,8 +1212,6 @@ pub(super) struct WayToAnObject {
     pub(super) kind_of_an_array: u8,
     /// Where what describes an instance has the number of its words.
     pub(super) number_of_words_at: i32,
-    /// Where what describes an instance has the id of its class.
-    pub(super) class_at: i32,
     /// Where what describes an instance has whether the instance is finalized: a byte, one or
     /// zero.
     pub(super) has_finalizer_at: i32,
@@ -1245,7 +1244,6 @@ pub(super) fn way_to_an_object() -> WayToAnObject {
         kind_of_an_instance: KIND_OF_AN_INSTANCE,
         kind_of_an_array: KIND_OF_AN_ARRAY,
         number_of_words_at: Layout::WORDS_AT as i32,
-        class_at: Layout::CLASS_AT as i32,
         has_finalizer_at: Layout::HAS_FINALIZER_AT as i32,
         words_at: JavaInstance::WORDS_AT as i32,
         element_bytes_at: ArrayType::ELEMENT_BYTES_AT as i32,
@@ -1328,8 +1326,8 @@ pub(super) unsafe extern "C" fn cast(
     let kept = match reference as u32 as i32 {
         0 => Some(null_is_one != 0),
         reference => HEAP
-            .class_key_and_what_describes(reference)
-            .and_then(|(of, described_at)| class.is_instance_for_compiled_code(of, described_at)),
+            .class_key(reference)
+            .and_then(|of_object| class.is_instance_for_compiled_code(of_object)),
     };
     match kept {
         Some(true) => IS_ONE,

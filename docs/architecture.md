@@ -684,9 +684,9 @@ flowchart TD
     HAND & MAP & KEEP --> FRAME["new StackFrame<br/>of the method"]
 ```
 
-The class of an object is told by a `ClassKey`: the id of the class of an instance, or the
-place where the type of an array is kept. It is at hand with the object, where the name of the
-class is a text to copy and to hash.
+The class of an object is told by a `ClassKey`: the address of what describes the object, which
+is the `Layout` of the class of an instance, or the type of an array. An object begins with it, so it
+is at hand with the object, where the name of the class is a text to copy and to hash.
 
 Nearly every instruction is run on objects of one class or of two, and finds their methods in
 the constant itself. An instruction that is run on objects of many classes, as
