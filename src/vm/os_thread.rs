@@ -14,6 +14,13 @@ type Id = nix::libc::pid_t;
 #[cfg(windows)]
 type Id = u32;
 
+impl OsThread {
+    /// The number that the system has for the thread.
+    pub(crate) fn id(self) -> i64 {
+        i64::from(self.0)
+    }
+}
+
 /// For how long a thread had a processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CpuTime {

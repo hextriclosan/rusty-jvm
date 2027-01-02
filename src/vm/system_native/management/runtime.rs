@@ -8,6 +8,7 @@ use crate::vm::helper::create_array_of_strings;
 use crate::vm::jit;
 use crate::vm::method_area::loaded_classes::CLASSES;
 use crate::vm::method_area::lookup::lookup_for_static_field;
+use crate::vm::properties::classpath::classpath;
 use crate::vm::system_native::properties_provider::properties::jdk_feature_version;
 #[cfg(unix)]
 use crate::vm::{
@@ -60,6 +61,22 @@ pub(crate) fn start_the_agent(arguments: &Arguments) -> Result<()> {
         Executor::invoke_static_method("jdk/internal/agent/Agent", "startAgent:()V", &[])?;
     }
     Ok(())
+}
+
+/// What the VM was started with, as `jcmd` prints it.
+pub(crate) fn command_line() -> String {
+    let start = START.get();
+    let options = start.map_or_else(String::new, |start| start.options.join(" "));
+    let options = match options.as_str() {
+        "" => String::new(),
+        options => format!("jvm_args: {options}\n"),
+    };
+    let command = start.map_or("", |start| start.command.as_str());
+    format!(
+        "VM Arguments:\n{options}java_command: {command}\njava_class_path (initial): {}\n\
+         Launcher Type: SUN_STANDARD\n",
+        classpath()
+    )
 }
 
 /// `jdk.internal.vm.VMSupport.initAgentProperties(Ljava/util/Properties;)Ljava/util/Properties;`

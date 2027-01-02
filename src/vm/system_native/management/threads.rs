@@ -106,7 +106,8 @@ pub(crate) fn is_thread_cpu_time_enabled(_this: i32) -> Result<bool> {
     Ok(CPU_TIME_ENABLED.load(Ordering::Relaxed))
 }
 
-/// `sun.management.ThreadImpl.getThreads()[Ljava/lang/Thread;`
+/// `sun.management.ThreadImpl.getThreads()[Ljava/lang/Thread;` and
+/// `java.lang.Thread.getThreads()[Ljava/lang/Thread;`
 pub(crate) fn get_threads() -> Result<i32> {
     let (live, _held) = live_threads()?;
     Ok(HEAP.create_array_with_values(THREADS, &live))
@@ -181,9 +182,9 @@ pub(crate) fn get_thread_user_cpu_time1(ids_ref: i32, times_ref: i32) -> Result<
 
 /// The lock a thread waits for, and the thread that owns it, both by reference and 0 for none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Lock {
-    object_ref: i32,
-    owner_ref: i32,
+pub(crate) struct Lock {
+    pub(crate) object_ref: i32,
+    pub(crate) owner_ref: i32,
 }
 
 /// Whether the object `reference` refers to is a lock of `java.util.concurrent` that has one
@@ -198,7 +199,7 @@ fn is_synchronizer(reference: i32) -> bool {
 
 /// The state of the thread `thread_ref`, and the lock it waits for, as `ThreadInfo` tells them: a
 /// monitor, or what the thread gave to `LockSupport.park`.
-fn state_and_lock(thread_ref: i32) -> Result<(i32, Lock)> {
+pub(crate) fn state_and_lock(thread_ref: i32) -> Result<(i32, Lock)> {
     let status = threads::status_of(thread_ref)?;
     if let Some(awaited) = monitor::awaited_by(thread_ref) {
         let owner = monitor::owner_of(awaited.object_ref);
@@ -390,7 +391,7 @@ pub(crate) fn dump_threads0(
 
 /// The threads that wait for one another in a circle, where `waits_for` tells which thread owns
 /// what a thread waits for. In the order of `threads`.
-fn in_circles(threads: &[i32], waits_for: &HashMap<i32, i32>) -> Vec<i32> {
+pub(crate) fn in_circles(threads: &[i32], waits_for: &HashMap<i32, i32>) -> Vec<i32> {
     let is_in_a_circle = |start: i32| {
         let mut seen = HashSet::new();
         let mut thread = start;

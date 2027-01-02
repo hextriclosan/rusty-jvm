@@ -118,7 +118,7 @@ cargo install --locked --git https://github.com/hextriclosan/rusty-jvm rusty-jvm
 | ♻️ **Memory** | a garbage collector with `-Xmx` and `-Xms`, weak, soft and phantom references, finalizers |
 | ⚡ **Machine code** | a just-in-time compiler for hot methods, on [Cranelift](https://cranelift.dev) |
 | 🔌 **Native code** | JNI: load a library, call it, and be called by it |
-| 🔍 **Tools** | JConsole connects to a running program |
+| 🔍 **Tools** | JConsole, `jstack` and `jcmd` connect to a running program |
 
 <p align="center">
   <img src="docs/images/jconsole-overview.png" alt="JConsole with the heap, the threads, the classes and the CPU usage of a program on rusty-jvm" width="720"><br>

@@ -80,6 +80,7 @@ use crate::vm::jni::handles;
 use crate::vm::jni::java_thread::{FramesOnFile, InFlight, JavaThread};
 use crate::vm::jni::local_frames::LocalFrames;
 use crate::vm::stack::stack_frames_util::{FramePlace, StackElement, StackFramesUtil};
+use crate::vm::threads;
 use parking_lot::{
     Condvar, Mutex, MutexGuard, ReentrantMutex, ReentrantMutexGuard, WaitTimeoutResult,
 };
@@ -678,6 +679,24 @@ pub(crate) fn stop_the_world() -> StoppedWorld {
     roots.retain(|reference| *reference != 0);
     drop(world);
     StoppedWorld { roots, _safe: safe }
+}
+
+/// Has `look` look at each live thread while the world is stopped, and returns what it gives: all of
+/// them as they are at one moment. It gets the `java.lang.Thread`, where the frames of the thread
+/// are, the oldest first, and the objects whose monitors they hold, each with the index of its frame.
+///
+/// `look` may read the heap, as the collector does. It runs no Java, makes no object and waits for
+/// nothing. A reference that it keeps is a number and no more: nothing holds the object.
+pub(crate) fn look_at_the_threads<R>(
+    mut look: impl FnMut(i32, Vec<FramePlace>, Vec<(usize, i32)>) -> R,
+) -> Vec<R> {
+    let world = stop_the_world();
+    let threads = threads::live_threads().into_iter();
+    let threads = threads.map(|thread_ref| {
+        let frames = world.frames_of(thread_ref).unwrap_or_default();
+        look(thread_ref, frames, world.monitors_of(thread_ref))
+    });
+    threads.collect()
 }
 
 /// The stack of the thread `thread_ref` is the `java.lang.Thread` of, newest frame first and

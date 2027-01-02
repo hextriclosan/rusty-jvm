@@ -129,15 +129,27 @@ static WINDOWS_ENCODING: LazyLock<String> =
 /// The feature version of the JDK under `JAVA_HOME`, from the `JAVA_VERSION` of its `release` file:
 /// 27 for `JAVA_VERSION="27.0.1"`.
 pub(crate) fn jdk_feature_version() -> Option<u32> {
-    let release = std::fs::read_to_string(JAVA_HOME.get()?.join("release")).ok()?;
-    feature_version_of(&release)
+    feature_version_of(&release()?)
+}
+
+/// The version of the JDK, such as `26.0.2`.
+pub(crate) fn jdk_version() -> Option<String> {
+    version_of(&release()?).map(str::to_string)
+}
+
+fn release() -> Option<String> {
+    std::fs::read_to_string(JAVA_HOME.get()?.join("release")).ok()
+}
+
+fn version_of(release: &str) -> Option<&str> {
+    let version = release
+        .lines()
+        .find_map(|line| line.strip_prefix("JAVA_VERSION="))?;
+    Some(version.trim_matches('"'))
 }
 
 fn feature_version_of(release: &str) -> Option<u32> {
-    let version = release
-        .lines()
-        .find_map(|line| line.strip_prefix("JAVA_VERSION="))?
-        .trim_matches('"');
+    let version = version_of(release)?;
     version.split(['.', '-', '+']).next()?.parse().ok()
 }
 
@@ -445,7 +457,37 @@ pub(crate) fn user_home() -> &'static str {
     &USER_HOME
 }
 
-static TMP_DIR: LazyLock<String> = LazyLock::new(|| env::temp_dir().display().to_string());
+/// The directory of the system for temporary files, whatever `TMPDIR` says: as on HotSpot, whose
+/// tools look there for the files of a VM.
+#[cfg(not(target_os = "macos"))]
+static TMP_DIR: LazyLock<String> = LazyLock::new(|| {
+    if cfg!(windows) {
+        env::temp_dir().display().to_string()
+    } else {
+        "/tmp".to_string()
+    }
+});
+
+#[cfg(target_os = "macos")]
+static TMP_DIR: LazyLock<String> = LazyLock::new(|| {
+    use nix::libc::{confstr, _CS_DARWIN_USER_TEMP_DIR};
+
+    let mut path = [0u8; nix::libc::PATH_MAX as usize];
+    // SAFETY: the call writes `path.len()` bytes at most.
+    let length = unsafe {
+        confstr(
+            _CS_DARWIN_USER_TEMP_DIR,
+            path.as_mut_ptr().cast(),
+            path.len(),
+        )
+    };
+    match length {
+        0 => "/tmp/".to_string(),
+        // with the zero at its end
+        length => String::from_utf8_lossy(&path[..length.min(path.len()) - 1]).into_owned(),
+    }
+});
+
 pub(crate) fn tmp_dir() -> &'static str {
     &TMP_DIR
 }

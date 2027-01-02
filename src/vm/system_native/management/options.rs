@@ -82,6 +82,18 @@ impl VmOption {
     }
 }
 
+/// Each option with its value, as `-XX:MaxHeapSize=4294967296`.
+pub(crate) fn all_as_given() -> String {
+    let options = OPTIONS.map(|option| format!("-XX:{}={}", option.name, (option.value)()));
+    format!("{}\n", options.join(" "))
+}
+
+/// The option of the name `name` with its value.
+pub(crate) fn as_given(name: &str) -> Option<String> {
+    let option = OPTIONS.iter().find(|option| option.name == name)?;
+    Some(format!("-XX:{}={}\n", option.name, (option.value)()))
+}
+
 /// `com.sun.management.internal.Flag.initialize()V`
 pub(crate) fn initialize() -> Result<()> {
     Ok(())
